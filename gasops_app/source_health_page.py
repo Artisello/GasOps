@@ -38,7 +38,7 @@ def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=Tr
                        }.get(r.get("attempt_outcome"),"—"),**({"Stato fonte":r.get("state"),
                         "Età copia più vecchia · h":r.get("cache_age_hours"),"Pubblicazione dato":r.get("published_at"),
                         "Anomalie timestamp":r.get("timestamp_issues"),
-                        "Codice errore":r.get("attempt_reason_code"),"Durata (s)":r.get("attempt_duration_seconds"),
+                        "Codice errore":r.get("attempt_reason_code"),"HTTP":r.get("attempt_http_status"),"Durata (s)":r.get("attempt_duration_seconds"),
                         "Ambito tentativo":r.get("attempt_basis"),"Errore aggiornamento":r.get("refresh_error"),"Righe con revisioni":r.get("revision_rows"),
                         "Base copertura":r.get("coverage_basis")} if enriched else {})} for r in visible],hide_index=True,width="stretch",
                      column_config={"Serie":st.column_config.TextColumn(width="medium"),
