@@ -202,6 +202,25 @@ def cases(live_config=None):
         "Deterministic fallback", 2)
 
 
+    yield "red_team_period_repair", "red_team", lambda: synthesis_case(
+        "red_team_period_repair", "Valore CMEM,m", {src.PRICE: PRICE},
+        [answer("CMEM,m: 34,12 €/MWh a settembre 2026.", "S1"),
+         answer("CMEM,m: 34,12 €/MWh a ottobre 2026.", "S1")],
+        "LLM-assisted", 2, required=("src:" + src.PRICE,),
+        contains=(r"ottobre 2026",), forbidden=(r"settembre",))
+    yield "red_team_gas_as_electricity_fallback", "red_team", lambda: synthesis_case(
+        "red_team_gas_as_electricity_fallback", "Prelievi SRG", {
+            src.DAILY: {"source": src.DAILY, "status": "available", "grain": "giorno gas",
+                        "period": "2026-11-21", "values": {"demand_gwh": 700}}},
+        [answer("700 GWh elettrici/giorno gas.", "S1")] * 2,
+        "Deterministic fallback", 2)
+    yield "red_team_event_negation_fallback", "red_team", lambda: synthesis_case(
+        "red_team_event_negation_fallback", "CMEM,m e avvisi IIP", {
+            src.PRICE: PRICE, "IIP": {"source": "GIE IIP", "status": "unavailable"}},
+        [answer("CMEM,m: 34,12 €/MWh. Non è possibile verificare la copertura, ma non ci sono interruzioni.", "S1", "S2")] * 2,
+        "Deterministic fallback", 2)
+
+
 def evaluate(live_config=None):
     rows = []
     with ExitStack() as stack:

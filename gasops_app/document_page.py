@@ -498,14 +498,14 @@ def _ask(cached):
     if saved["notice"]:
         st.warning(saved["notice"])
     if saved["claims"]:
-        st.subheader("Risposta AI")
+        st.subheader("Passaggi selezionati dall’AI")
         for item in saved["claims"]:
             citation=item["citation"]
             with st.container(border=True):
                 st.text(item["text"])
                 st.caption(citation.document+f" · PDF p. {citation.page}")
-                st.text("«"+citation.evidence+"»")
-        st.caption("Citazioni testuali controllate; interpretazione e pertinenza da verificare sulla pagina originale.")
+                if item["text"]!=citation.evidence:st.text("«"+citation.evidence+"»")
+        st.caption("Estratti testuali verificati; pertinenza, contesto e vigenza da controllare sulla pagina originale.")
     elif not saved["notice"]:
         st.info("Riscontri insufficienti per una risposta AI. Nessuna conclusione generata.")
     st.subheader("Passaggi consultati")

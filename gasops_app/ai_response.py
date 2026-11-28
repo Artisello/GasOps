@@ -1,5 +1,6 @@
 """Bounded evidence projection and structured response validation."""
 from decimal import Decimal, InvalidOperation
+from datetime import date
 import re
 from .supervisor import ModelUnavailable
 from .models import AGENT_LABELS, Agent
@@ -44,7 +45,7 @@ def _unit(raw):
         match=re.match(_UNIT,raw.strip(),re.I)
         if match:
             unit=re.sub(r"\s+","",match[0].lower())
-            return "gwh" if unit.startswith(("gwh/","gwhelettrici")) else "sm3" if unit=="sm³" else _EURO_UNITS.get(unit,unit)
+            return "gwh_electric" if unit.startswith("gwhelettrici") else "gwh" if unit.startswith("gwh/") else "sm3" if unit=="sm³" else _EURO_UNITS.get(unit,unit)
     return None
 
 
@@ -121,10 +122,11 @@ def _measurements(data, inherited=None, grain=None, *, metrics=None):
                 yield from _measurements(value,field_unit or unit,field_grain,metrics=metrics)
             elif type(value) in (int,float):
                 field_unit=field_unit or _SEMANTIC_FIELDS.get(key) or (unit if key=="value" else None)
+                if field_unit=="gwh" and unit=="gwh_electric":field_unit="gwh_electric"
                 if field_unit:
                     amount=Decimal(str(value))
                     if amount.is_finite():
-                        yield field_unit,amount,field_grain if field_unit=="gwh" and field_grain in ("mese","giorno gas") else None
+                        yield field_unit,amount,field_grain if field_unit in ("gwh","gwh_electric") and field_grain in ("mese","giorno gas") else None
     elif isinstance(data,list):
         for item in data:
             yield from _measurements(item,inherited,grain,metrics=metrics)
@@ -142,7 +144,7 @@ def _source_measurements(name,item):
     # snapshots lacking a grain; a generic date is not sufficient.
     default="mese" if family==MONTHLY else "giorno gas" if family in (DAILY,*POWER) else None
     metrics={m.field:m for m in METRIC_CATALOG.get(family,())}
-    return set(_measurements(item,grain=default,metrics=metrics))
+    return set(_measurements(item,inherited="gwh_electric" if family in POWER else None,grain=default,metrics=metrics))
 
 
 def _statement_measurements(text,grain=None):
@@ -152,7 +154,7 @@ def _statement_measurements(text,grain=None):
                 unit=_unit(match["unit"])
                 explicit=_grain(match["unit"])
                 for amount,_ in _decimal_forms(match["number"]):
-                    yield unit,amount,(explicit or grain) if unit=="gwh" else None
+                    yield unit,amount,(explicit or grain) if unit in ("gwh","gwh_electric") else None
             except InvalidOperation:
                 continue
 
@@ -161,15 +163,17 @@ def model_context(context):
     """Expose usable tuples and keep source gaps as metadata only."""
     def usable(value):
         if isinstance(value,dict):
+            if re.search(r"\bGME\b|Gestore dei Mercati Energetici",str(value.get("source","")),re.I):
+                return None
             # A multi-series snapshot can be available overall while one
             # constituent quote is stale. Filter at the model boundary only.
             if value.get("status") in ("unavailable","stale","failed"):
                 keep={"source","scope","status","period","gas_day","grain","unit",
                       "acquired","reason","kind","limitation","definition"}
                 return {k:usable(v) for k,v in value.items() if k in keep}
-            return {k:usable(v) for k,v in value.items()}
+            return {k:item for k,v in value.items() if not re.search(r"\bGME\b|Gestore dei Mercati Energetici",k,re.I) and (item:=usable(v)) is not None}
         if isinstance(value,list):
-            return [usable(v) for v in value]
+            return [item for v in value if (item:=usable(v)) is not None]
         return value
 
     safe={}
@@ -178,7 +182,8 @@ def model_context(context):
         # attaches market prices to a Run in the future.
         if re.search(r"\bGME\b|Gestore dei Mercati Energetici",key+" "+str(item.get("source","")),re.I):
             continue
-        safe[key]=usable(item)
+        cleaned=usable(item)
+        if cleaned is not None:safe[key]=cleaned
     return safe
 
 
@@ -215,10 +220,10 @@ def verify_metric_bindings(sections, public):
     sources. Complex agent calculations and ambiguous prose still go through
     the existing numeric checks. No extra inference call.
     """
-    from .assistant_sources import METRIC_CATALOG, metric_value
+    from .assistant_sources import METRIC_CATALOG, metric_value, ACER, PRICE, query_days, query_months
     for section in sections:
-        refs=section["references"]
-        if not refs or not all(ref.startswith("src:") for ref in refs):
+        refs=[ref for ref in section["references"] if ref.startswith("src:")]
+        if not refs or len(refs)!=len(section["references"]):
             continue
         text=section["text"]
         for match in _CLAIM.finditer(text):
@@ -242,12 +247,40 @@ def verify_metric_bindings(sections, public):
                 forms=_decimal_forms(match["number"])
             except InvalidOperation:
                 continue
+            # Bind a single explicit period to a single directly labelled
+            # quantity in the same clause. Multi-claim comparisons are left
+            # to the existing deterministic comparison path.
+            bounds=[0]+[m.end() for m in re.finditer(r"(?<=[.!?;])\s+|\n+",text)]+[len(text)]
+            left=max(b for b in bounds if b<=match.start())
+            right=min(b for b in bounds if b>=match.end())
+            clause=text[left:right]
+            days=query_days(clause)
+            months=query_months(clause)
+            single=len(list(_CLAIM.finditer(clause)))==1
+            period=days[0] if single and days and len(days)==1 and not months else None
+            month=months[0] if single and not days and len(months)==1 else None
             values=[]
             for source,metric in candidates:
                 for ref in refs:
                     key=ref[4:]
-                    if key==source or source=="AGSI+" and key.startswith("AGSI+ ·"):
-                        value=metric_value(source,public.get(key,{}),metric)
+                    if key==source or source=="AGSI+" and (key.startswith("AGSI+ ·") or key=="AGSI+ Germania"):
+                        item=public.get(key,{})
+                        # Bind the explicit Italian storage label to a known Italian scope.
+                        if source=="AGSI+" and re.search(r"\briempimento degli stoccaggi italiani\s*(?:(?:è|sono)\s*(?:pari\s+a\s*)?|[:=])?\s*$",prefix,re.I):
+                            if str(item.get("scope","")).casefold() not in ("it","italia","italy"):continue
+                        observation=item.get("values",{}).get(metric.field,{}) if source==ACER else item
+                        if period or month:
+                            raw=observation.get("period") or observation.get("gas_day")
+                            try:
+                                actual=date.fromisoformat(raw)
+                            except (ValueError,TypeError):
+                                continue
+                            # CMEM,m and Eurostat monthly values are not daily quotes.
+                            monthly=source==PRICE or _grain(metric.unit)=="mese" or _grain(item.get("grain"))=="mese"
+                            if period and actual!=period:continue
+                            if period and monthly and period.day!=1:continue
+                            if month and (not monthly or actual!=month):continue
+                        value=metric_value(source,item,metric)
                         if value is not None:
                             values.append(Decimal(str(value)))
             if not any(abs(amount-value)<=Decimal("0.5").scaleb(-places)
@@ -262,7 +295,7 @@ def verify_event_semantics(sections, public):
     for section in sections:
         # Keep this narrow: "nessun evento documentato" and explicit limits
         # are valid, unlike a categorical count of actual active outages.
-        for sentence in re.split(r"(?<=[.!?;])\s+|\n+",section["text"]):
+        for sentence in re.split(r"(?<=[.!?;])\s+|\n+|\b(?:ma|però|tuttavia)\b",section["text"],flags=re.I):
             if re.search(r"\b(?:non\s+(?:è|sono|si\s+può|possiamo)|non\s+dimostra|non\s+significa|non\s+implica|non\s+prova|non\s+equivale)\b",sentence,re.I):
                 # Do not exempt the specific categorical phrase "non ci sono".
                 if not re.search(r"\bnon\s+ci\s+sono\b",sentence,re.I):
@@ -272,10 +305,28 @@ def verify_event_semantics(sections, public):
                     raise InvalidSynthesis("La copertura degli avvisi non dimostra l’assenza di eventi o indisponibilità.")
 
 
+def verify_observation_semantics(sections,tools,public):
+    """Narrow guard against promoting explicitly labelled model outputs to observations."""
+    nonobserved={"forecast","estimated","simulation","synthetic"}
+    for section in sections:
+        refs=section["references"]
+        if not refs:continue
+        def not_observed(ref):
+            if ref.startswith("src:"):
+                return str(public.get(ref[4:],{}).get("kind","")).casefold() in nonobserved
+            return ref in (Agent.FORECAST.value,Agent.SCENARIO.value)
+        if not all(not_observed(ref) for ref in refs):continue
+        for match in _CLAIM.finditer(section["text"]):
+            prefix=section["text"][max(0,match.start()-120):match.start()]
+            if re.search(r"\b(?:consum[oi]|preliev[oi]|domanda|carico|produzione|valore)\s+(?:effettiv[oaie]|osservat[oaie]|consuntiv[oaie]|real[ei])\s*(?:(?:è|sono)\s*(?:pari\s+a\s*)?|[:=])?\s*$",prefix,re.I):
+                raise InvalidSynthesis("Una previsione o simulazione non è un’osservazione consuntiva.")
+
+
 def verify_measurements(sections, tools, public):
     """Check unit-bearing figures against the sources cited in each section."""
     verify_price_semantics(sections,public)
     verify_event_semantics(sections,public)
+    verify_observation_semantics(sections,tools,public)
     verify_metric_bindings(sections,public)
     measurements={"src:"+name:_source_measurements(name,item) for name,item in public.items()}
     for agent,item in tools.items():
@@ -303,7 +354,7 @@ def verify_measurements(sections, tools, public):
                           any(abs(amount-value)<=Decimal("0.5").scaleb(-places) for amount,places in forms)}
                 if not matching:
                     raise InvalidSynthesis("La sintesi riporta un valore o un’unità non riscontrabili nelle fonti citate.")
-                if unit=="gwh" and grain and not any(g==grain for _,_,g in matching):
+                if unit in ("gwh","gwh_electric") and grain and not any(g==grain for _,_,g in matching):
                     raise InvalidSynthesis("La sintesi confonde una quantità giornaliera e mensile.")
 
 
