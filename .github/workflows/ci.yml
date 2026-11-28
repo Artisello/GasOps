@@ -21,8 +21,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -r requirements.txt
-      - run: python -m pip check
+      - name: Dependency compatibility
+        id: pip_check
+        run: python -m pip check
       - name: Offline assistant evaluation
+        id: assistant
         run: python -m scripts.evaluate_assistant --output assistant-evaluation.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -31,9 +34,34 @@ jobs:
           path: assistant-evaluation.json
           retention-days: 14
           if-no-files-found: warn
-      - run: python -m pytest -q
+      - name: Test suite
+        id: pytest
+        if: ${{ !cancelled() && steps.pip_check.outcome == 'success' }}
+        run: python -m pytest -q --junitxml=pytest-results.xml
       - name: Offline release readiness
-        run: python -m gasops_app.readiness
+        id: readiness
+        if: ${{ !cancelled() && steps.pip_check.outcome == 'success' }}
+        run: |
+          python -m gasops_app.readiness > readiness.json
+          cat readiness.json
+      - name: Commit-bound release acceptance
+        if: always()
+        env:
+          PIP_OUTCOME: ${{ steps.pip_check.outcome }}
+          ASSISTANT_OUTCOME: ${{ steps.assistant.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+          READINESS_OUTCOME: ${{ steps.readiness.outcome }}
+        run: |
+          python -m scripts.release_acceptance --sha "$(git rev-parse HEAD)" \
+            --pip "$PIP_OUTCOME" --assistant "$ASSISTANT_OUTCOME" \
+            --pytest "$PYTEST_OUTCOME" --readiness "$READINESS_OUTCOME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-acceptance
+          path: release-acceptance.json
+          retention-days: 14
+          if-no-files-found: warn
       - name: Record resolved environment (no secrets)
         run: python -m pip list --format=json > resolved-dependencies.json
       - uses: actions/upload-artifact@v4

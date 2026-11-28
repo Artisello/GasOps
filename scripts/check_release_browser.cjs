@@ -9,6 +9,7 @@ const {chromium}=require(process.env.GASOPS_PLAYWRIGHT_MODULE||'playwright-core'
 const args=Object.fromEntries(process.argv.slice(2).reduce((a,v,i,all)=>i%2?a:[...a,[v.slice(2),all[i+1]]],[]));
 const base=(args.url||'http://127.0.0.1:8770').replace(/\/$/,'');
 const output=path.resolve(args.output||'/tmp/igor-release-browser');
+const allowedOrigins=new Set([base,args['workbench-url'],args['private-url']].filter(Boolean).map(u=>new URL(u).origin));
 const report={url:base,routes:[],checks:[],blocked:0,errors:[]};
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const chooseRadio=(page,name)=>page.getByRole('radio',{name,exact:true}).locator('xpath=ancestor::label[1]').click();
@@ -65,7 +66,7 @@ async function main(){
   async function newPage(width=1440,height=1000){
    const context=await browser.newContext({viewport:{width,height}});
    await context.route('**/*',route=>{
-    if([base,args['workbench-url'],args['private-url']].filter(Boolean).some(u=>route.request().url().startsWith(u)))return route.continue();
+    if(allowedOrigins.has(new URL(route.request().url()).origin))return route.continue();
     report.blocked++;return route.abort();
    });
    const page=await context.newPage();
@@ -155,6 +156,7 @@ async function main(){
   assert.equal(await a.getByRole('combobox',{name:'Fonte dati',exact:true}).count(),0);
   await chooseRadio(a,'Report');
   assert.equal(await a.getByRole('combobox',{name:'Fonte dati',exact:true}).count(),0);
+  await a.getByRole('button',{name:/Altri report/}).click();
   await a.getByRole('button',{name:'Consumi',exact:true}).click();
   await a.getByText(/^Storico della sessione ·/).first().click();
   await a.getByRole('button',{name:'Svuota storico dell’assistente',exact:true}).waitFor();
