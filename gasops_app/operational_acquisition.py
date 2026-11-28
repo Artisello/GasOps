@@ -139,6 +139,8 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     throttled = set(event_throttled)
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
         family = "entsog" if source in ("network","srg") else "gie"
+        # A provider throttled by the event cycle is deferred, not falsely recorded as queried.
+        if family in event_throttled:continue
         if source=="network" and catalog is None and family not in throttled:
             try:
                 catalog = load_catalog(store)
