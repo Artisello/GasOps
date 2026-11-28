@@ -241,3 +241,24 @@ def test_health_keeps_session_price_if_persistent_arera_invalid(tmp_path,monkeyp
     assert rows[0]["acquired"]==now.isoformat()
     assert rows[1]["valid"]==1 and rows[1]["acquired"]==previous.isoformat()
     assert state[BUNDLES]["monthly"] is bundle
+
+
+def test_health_hydration_reuses_monthly_inspection_within_one_render(tmp_path,monkeypatch):
+    from gasops_app import live_sources
+    from gasops_app.source_health import session_health
+    now=datetime(2026,11,18,12,tzinfo=timezone.utc)
+    store=Store(tmp_path/"sources.sqlite3")
+    store.cache(eurostat.CACHE_KEY,now.isoformat(),json.dumps(_payload()))
+    calls=[]
+    original=live_sources.inspect
+    def counted(bundle,clock):
+        if bundle.origin.grain=="monthly":calls.append(bundle)
+        return original(bundle,clock)
+    monkeypatch.setattr(live_sources,"inspect",counted)
+    monkeypatch.setattr(requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    rows=session_health({},now,store=store)
+    assert rows[0]["valid"]==2
+    assert len(calls)==1
+    # Freshness and validation are recomputed in the next render.
+    session_health({},now+timedelta(minutes=1),store=store)
+    assert len(calls)==2

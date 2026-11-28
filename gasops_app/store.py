@@ -33,6 +33,26 @@ CREATE TABLE IF NOT EXISTS reviews (
 LLM_RESET_ID = "operator-reset-2026-11-19"
 
 
+def _prefix_end(prefix):
+    """Exclusive upper bound for a literal prefix under SQLite BINARY order."""
+    for i in range(len(prefix)-1,-1,-1):
+        cp=ord(prefix[i])
+        if cp<0x10ffff:
+            nxt=cp+1
+            if nxt==0xd800:nxt=0xe000
+            return prefix[:i]+chr(nxt)
+    return None
+
+
+def _bounded(db,name,max_bytes,fetched_at):
+    sql="SELECT fetched_at,payload FROM source_cache WHERE name=? AND length(CAST(payload AS BLOB))<=?"
+    args=[name,max_bytes]
+    if fetched_at is not None:
+        sql+=" AND fetched_at=?"
+        args.append(fetched_at)
+    return db.execute(sql,args).fetchone()
+
+
 class Store:
     def __init__(self, path: Path | None = None):
         state = Path(os.environ.get("GASOPS_STATE_DIR") or ROOT / ".gasops")
@@ -67,8 +87,13 @@ class Store:
         """Bound metadata reads. Ranged keys end their prefix with first:last."""
         if not prefix or not 1 <= limit <= 100:
             raise ValueError("Limite della cache non valido")
-        where = "substr(name,1,?)=?"
-        args = [len(prefix), prefix]
+        # BINARY primary-key range: preserve literal prefix semantics (no LIKE wildcards).
+        upper=_prefix_end(prefix)
+        where="name>=? COLLATE BINARY"
+        args=[prefix]
+        if upper is not None:
+            where+=" AND name<? COLLATE BINARY"
+            args.append(upper)
         if window is not None:
             first, last = window
             where += " AND substr(name,?,10)<=? AND substr(name,?,10)>=?"
@@ -77,6 +102,37 @@ class Store:
             return db.execute(f"""SELECT name, fetched_at, length(CAST(payload AS BLOB))
                 FROM source_cache WHERE {where}
                 ORDER BY fetched_at DESC, name LIMIT ?""", (*args, limit)).fetchall()
+
+    def cached_bounded(self, name, *, max_bytes, fetched_at=None):
+        """Read payload only if size and optional metadata edition still match."""
+        if not 0<=max_bytes<=16_000_000:raise ValueError("Limite payload non valido")
+        with closing(self._connect()) as db:
+            return _bounded(db,name,max_bytes,fetched_at)
+
+    def cached_exact_batch(self, names, *, max_bytes=4_000_000, per_entry=2_000_000):
+        """One short read transaction for a bounded set of exact public cache keys.
+        Preserve caller order and never allocate over-budget payloads.
+        """
+        names=tuple(dict.fromkeys(names))
+        if len(names)>100 or not 0<=max_bytes<=16_000_000 or not 0<=per_entry<=max_bytes:
+            raise ValueError("Limite batch non valido")
+        if not names:return {}
+        result={}
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            marks=",".join("?" for _ in names)
+            metadata={name:(at,size) for name,at,size in db.execute(
+                f"SELECT name,fetched_at,length(CAST(payload AS BLOB)) FROM source_cache WHERE name IN ({marks})",names)}
+            remaining=max_bytes
+            for name in names:
+                if name not in metadata:continue
+                at,size=metadata[name]
+                if size>min(remaining,per_entry):continue
+                raw=_bounded(db,name,min(remaining,per_entry),at)
+                if raw is not None:
+                    result[name]=raw
+                    remaining-=size
+        return result
 
     def cache(self, name: str, fetched_at: str, payload: str) -> None:
         with closing(self._connect()) as db, db:

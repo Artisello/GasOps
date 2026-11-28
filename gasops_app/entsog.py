@@ -281,12 +281,14 @@ def load_range(store, first, last, *, now=None, refresh=False):
 def cached_ranges(store, first, last, now):
     """Read only validated SRG windows overlapping the requested interval."""
     results = []
-    for key,_,size in store.cached_entries(RANGE_CACHE,window=(first,last),limit=24):
+    for key,edition,size in store.cached_entries(RANGE_CACHE,window=(first,last),limit=24):
         if size>1_000_000:
             continue
         try:
             left,right = map(date.fromisoformat,key[len(RANGE_CACHE):].split(":"))
-            at,raw = store.cached(key)
+            entry=store.cached_bounded(key,max_bytes=1_000_000,fetched_at=edition)
+            if entry is None:continue
+            at,raw=entry
             acquired = datetime.fromisoformat(at)
             if acquired.tzinfo is None or acquired>now:
                 continue

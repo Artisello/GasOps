@@ -127,3 +127,9 @@ def test_cache_is_bounded():
         cache.remember(state,(i,),("token",),{"value":i},NOW)
     assert len(state[cache.STATE])==cache.MAX_ENTRIES
     assert (0,) not in state[cache.STATE]
+
+
+def test_oversized_raw_dependency_disables_evidence_reuse(tmp_path,monkeypatch):
+    store,_,_=setup(tmp_path)
+    monkeypatch.setattr(cache,"MAX_RAW_BYTES",3)
+    assert cache.token(store,{},cache.groups((src.PRICE,),None)[0],NOW) is None
