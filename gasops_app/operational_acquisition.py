@@ -127,15 +127,16 @@ def inventory_error_code(reason):
 def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=()):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
+    event_throttled=set()
     if event_tasks:
         from .event_recovery import execute
         # Same verified catalogue as the regular network acquisition; no new lookup.
-        execute(store,event_tasks,saved,api_key=api_key,clock=clock,verify=lambda b:_verified(b,network.sources["opd"]))
+        event_throttled=execute(store,event_tasks,saved,api_key=api_key,clock=clock,verify=lambda b:_verified(b,network.sources["opd"]))
     attempts = saved.setdefault("attempts", {})
     health = saved.setdefault("connections", {})
     catalog = None
     next_request = 0.
-    throttled = set()
+    throttled = set(event_throttled)
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
         family = "entsog" if source in ("network","srg") else "gie"
         if source=="network" and catalog is None and family not in throttled:
