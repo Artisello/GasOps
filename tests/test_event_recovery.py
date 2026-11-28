@@ -1,0 +1,85 @@
+from datetime import datetime,timedelta,timezone
+import json
+
+import pytest
+
+from gasops_app import event_recovery as r,operational_acquisition as ops,public_data
+from gasops_app.gas_calendar import closed_gas_day
+from gasops_app.italian_network import load_network_assets,verified_bindings
+from gasops_app.italian_network_events import parse_interruptions
+from gasops_app.operational_sources import cached_iip
+from gasops_app.store import Store
+from gasops_app.system_status import build_status
+
+NOW=datetime(2026,11,28,12,tzinfo=timezone.utc)
+DAY=closed_gas_day(NOW)
+
+
+def test_plan_prioritizes_unqueried_points_and_bounds_work():
+    network=load_network_assets()
+    tasks=r.plan(network,{},NOW,api_key="fixture")
+    assert tasks[0][0]=="iip" and len(tasks)==r.MAX_POINTS+1
+    assert all(t[2]==DAY for t in tasks if t[1] is not None)
+    saved={"event_attempts":{key:{"period":str(day),"at":NOW.isoformat(),"outcome":"complete"} for key,_,day in tasks}}
+    next_tasks=r.plan(network,saved,NOW,api_key="fixture")
+    assert not {t[0] for t in tasks}&{t[0] for t in next_tasks}
+    assert all(t[0]!="iip" for t in r.plan(network,{},NOW))
+
+
+@pytest.mark.parametrize("meta,complete",[
+    ({"count":0,"total":0},True),
+    ({"total":0},False),
+    ({},False),
+    ({"count":0,"total":1},False),
+])
+def test_empty_response_requires_explicit_pagination(meta,complete):
+    b=next(iter(verified_bindings(load_network_assets())))
+    result=parse_interruptions(json.dumps({"interruptions":[],"meta":meta}),NOW,b,DAY,DAY)
+    assert result["partial"] is not complete
+    assert result["records"]==()
+
+
+def test_failure_journal_invalidates_older_exact_day_cache(tmp_path,monkeypatch):
+    network=load_network_assets()
+    b=next(iter(verified_bindings(network)))
+    key="interruptions:"+b.point_direction
+    store=Store(tmp_path/"events.sqlite3")
+    old=NOW-timedelta(minutes=1)
+    raw=json.dumps({"interruptions":[],"meta":{"count":0,"total":0}})
+    store.cache(f"italian-map-interruptions-v1:{b.point_direction}:{DAY}:{DAY}",old.isoformat(),raw)
+    monkeypatch.setattr(r,"load_interruptions",lambda *a,**k:(_ for _ in ()).throw(public_data.SourceUnavailable("HTTP 429",code="rate_limit",http_status=429)))
+    assert r.execute(store,((key,b,DAY),),{},clock=lambda:NOW)=={"entsog"}
+    saved=ops.journal(store)
+    assert saved["event_attempts"][key]["reason_code"]=="rate_limit"
+    assert saved["event_attempts"][key]["http_status"]==429
+    copies=r.cached_interruptions(store,network,DAY,NOW)
+    assert len(copies)==1 and copies[0]["acquired"]==old
+    status=build_status(network,(),{"operational_acquisition":saved},NOW,gas_day=DAY,interruptions=copies)
+    assert status.event_coverage.valid==0
+    assert status.event_monitoring["entsog_attempted"]==1
+    assert status.event_monitoring["entsog_stale"]==1
+    assert status.event_monitoring["active_event_count"] is None
+    status=build_status(network,(),{},NOW,gas_day=DAY,interruptions=copies)
+    assert status.event_coverage.valid==1
+
+
+def test_cache_only_iip_query_is_not_historical_coverage(tmp_path,monkeypatch):
+    store=Store(tmp_path/"iip.sqlite3")
+    monkeypatch.setattr(public_data,"utc_now",lambda:NOW)
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    store.cache("iip-active-v2-"+NOW.date().isoformat(),NOW.isoformat(),json.dumps({
+        "data":[],"meta":{"last_page":1,"current_page":1,"per_page":20,"total":0}}))
+    result=cached_iip(store,NOW)
+    assert result["pagination_verified"] and not result["partial"]
+    status=build_status(load_network_assets(),(),{"gie_iip":{"result":result}},NOW,gas_day=DAY)
+    assert status.event_monitoring["iip_query_status"]=="complete"
+    assert status.event_monitoring["iip_query_received_records"]==0
+    assert status.event_monitoring["iip_status"]=="window_unverified"
+    assert status.event_monitoring["iip_received_records"] is None
+    assert status.event_monitoring["active_event_count"] is None
+
+
+def test_failed_attempt_does_not_cross_gas_day():
+    saved={"event_attempts":{"interruptions:test":{"period":str(DAY),"at":NOW.isoformat(),"outcome":"failed"}}}
+    assert r.failed_after(saved,"interruptions:test",DAY,NOW-timedelta(minutes=1),NOW)
+    assert not r.failed_after(saved,"interruptions:test",DAY-timedelta(days=1),NOW-timedelta(minutes=1),NOW)

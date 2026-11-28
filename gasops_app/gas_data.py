@@ -263,7 +263,14 @@ def source_context(network,bundled,state,now,*,store=None,first=None,last=None,i
         if len(bindings)==1:
             inventory.append((provider,bindings[0].infrastructure_id,eic,result,provider+":"+eic in saved.get("failures",())))
     from .entsog import cached_ranges
-    return {"snapshots":snapshots,"inventory":inventory,"interruptions":[*interruptions,*events,*saved.get("interruptions",{}).values()],
+    from .operational_sources import cached_iip
+    from .event_recovery import cached_interruptions
+    day=closed_gas_day(now)
+    if store is not None and first<=day<=last:
+        for item in cached_interruptions(store,network,day,now):
+            if not any((old["point_direction"],old["first"],old["last"],old["acquired"])==(item["point_direction"],item["first"],item["last"],item["acquired"]) for old in events):
+                events.append(item)
+    return {"iip":cached_iip(store,now),"snapshots":snapshots,"inventory":inventory,"interruptions":[*interruptions,*events,*saved.get("interruptions",{}).values()],
             "srg":cached_ranges(store,first,last,now) if store is not None else (),
             "notices":notices,"first":first,"last":last}
 

@@ -124,16 +124,23 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=()):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
+    event_throttled=set()
+    if event_tasks:
+        from .event_recovery import execute
+        # Same verified catalogue as the regular network acquisition; no new lookup.
+        event_throttled=execute(store,event_tasks,saved,api_key=api_key,clock=clock,verify=lambda b:_verified(b,network.sources["opd"]),pause=pause)
     attempts = saved.setdefault("attempts", {})
     health = saved.setdefault("connections", {})
     catalog = None
     next_request = 0.
-    throttled = set()
+    throttled = set(event_throttled)
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
         family = "entsog" if source in ("network","srg") else "gie"
+        # A provider throttled by the event cycle is deferred, not falsely recorded as queried.
+        if family in event_throttled:continue
         if source=="network" and catalog is None and family not in throttled:
             try:
                 catalog = load_catalog(store)
@@ -223,7 +230,7 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=2,thread_name_prefix="gasops-sources"
 _RUNNING = {}
 
 
-def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None):
+def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False):
     if not network_allowed():
         return None
     key = store.path.resolve()
@@ -232,9 +239,11 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         if running is not None and not running.done():
             return running
         work = plan(network,journal(store),now,api_key=api_key,first=first,last=last,force=force,sources=sources)
-        if not work:
+        from .event_recovery import plan as event_plan
+        event_tasks=event_plan(network,journal(store),now,api_key=api_key,force=force) if events else ()
+        if not work and not event_tasks:
             _RUNNING.pop(key,None)
             return None
-        job = _EXECUTOR.submit(synchronize,store,network,work,now,api_key=api_key,detail=detail)
+        job = _EXECUTOR.submit(synchronize,store,network,work,now,api_key=api_key,detail=detail,event_tasks=event_tasks)
         _RUNNING[key] = job
         return job
