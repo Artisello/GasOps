@@ -393,7 +393,7 @@ def test_local_document_rag_keeps_verified_page_citation(monkeypatch):
     report=assistant_lookup.document_lookup_report("Preavviso nel PDF?",{},NOW,reasoner=model)
     assert report.mode=="LLM-assisted"
     assert report.assumptions["document_claims"][0]["citation"]["page"]==5
-    assert report.interpretation=="Il preavviso è di sette giorni."
+    assert report.interpretation==hit.evidence
 
 
 def test_explicit_period_parser_distinguishes_days_and_months():
