@@ -55,7 +55,7 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
     records=dict(previous.get("sources",{}))
     state[STATUS]={"attempted":now,"sources":records}
     bundles=dict(state.get(BUNDLES,{}))
-    from .public_data import acquisition_error_code, SourceNoObservation
+    from .public_data import acquisition_error_code, acquisition_diagnostic_fields, refresh_diagnostic_fields, SourceNoObservation
     evidence={}
     def validated(records,*,cached=False,failed=False):
         evidence.update(validated=True,records=int(records),reachable=True if not cached and not failed else None,
@@ -67,16 +67,17 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
             note=fn()
             records[name]={"status":"Da verificare" if note else "Acquisito","at":clock().isoformat(),"note":note or ""}
         except SourceNoObservation as error:
-            evidence.update(outcome="no_observation",reason_code="no_observation")
+            evidence.update(outcome="no_observation",reason_code="no_observation",http_status=None)
             records[name]={"status":"Da verificare","at":clock().isoformat(),"note":"Nessuna osservazione utilizzabile restituita."}
         except SourceUnavailable as error:
             evidence.update(outcome="no_observation" if isinstance(error,SourceNoObservation) else "failed",
-                            reason_code=evidence.get("reason_code") or acquisition_error_code(error))
+                            reason_code=evidence.get("reason_code") or acquisition_error_code(error),
+                            http_status=evidence.get("http_status") or acquisition_diagnostic_fields(error)["http_status"])
             records[name]={"status":"Da aggiornare","at":clock().isoformat(),
                            "note":str(error) if name.startswith("terna") else
                            "Fonte temporaneamente non disponibile. Ultimo dato valido conservato, se presente."}
         except Exception as error:
-            evidence.update(outcome="failed",reason_code=acquisition_error_code(error))
+            evidence.update(acquisition_diagnostic_fields(error),outcome="failed")
             records[name]={"status":"Da aggiornare","at":clock().isoformat(),
                            "note":"Fonte temporaneamente non disponibile. Ultimo dato valido conservato, se presente."}
         records[name]["duration_seconds"]=round(monotonic()-start,2)
@@ -97,18 +98,22 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
             result=loader(store,gie,scope,now=now,refresh=True)
             if result["scope"]!=scope or result["frame"].empty:
                 raise ValueError("Perimetro o copertura")
-            state[key]={"attempted":now,"result":result}
+            state[key]={"attempted":now,"result":result,
+                        "attempt_diagnostic":{"at":clock().isoformat(),**(refresh_diagnostic_fields(result) if result["failed"] else
+                        {"reason_code":"no_observation" if result.get("no_observation") else None,"http_status":None})}}
             validated(evidence.get("records",0)+len(result["frame"]),cached=bool(result.get("cached")),failed=result["failed"])
-            if result["failed"]:evidence["reason_code"]=acquisition_error_code(result.get("refresh_error",""))
+            if result["failed"]:evidence.update(refresh_diagnostic_fields(result))
             if result.get("no_observation"):evidence.update(outcome="no_observation",reason_code="no_observation")
             return "Cache non aggiornata." if result["failed"] else "Nessuna osservazione utilizzabile restituita." if result.get("no_observation") else ""
         except SourceNoObservation:
             saved=state.get(key,{})
-            state[key]={**saved,"attempted":now,"outcome":"no_observation"}
+            state[key]={**saved,"attempted":now,"outcome":"no_observation","error":None,
+                        "attempt_diagnostic":{"at":clock().isoformat(),"reason_code":"no_observation","http_status":None}}
             raise
-        except Exception:
+        except Exception as error:
             saved=state.get(key,{})
-            state[key]={**saved,"attempted":now,"error":"Aggiornamento non disponibile"}
+            state[key]={**saved,"attempted":now,"error":"Aggiornamento non disponibile","outcome":"failed",
+                        "attempt_diagnostic":{"at":clock().isoformat(),**acquisition_diagnostic_fields(error)}}
             raise
     def inventory(platform,loader):
         notes=[]
@@ -120,7 +125,7 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
                 acquired+=1
                 if note:notes.append(scope+": "+note)
             except Exception as error:
-                evidence["reason_code"]=acquisition_error_code(error)
+                evidence.update(acquisition_diagnostic_fields(error))
                 notes.append(scope+": aggiornamento non disponibile; eventuale copia precedente conservata.")
         if not acquired:
             if evidence.get("reason_code")=="no_observation":

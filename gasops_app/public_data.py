@@ -21,10 +21,17 @@ VALIDATION_ERRORS = (ValueError, TypeError, KeyError, IndexError, OverflowError)
 
 class SourceSchemaError(ValueError):
     """Controlled validation detail; messages must be static and contain no raw data."""
+    def __init__(self, message="", *, code=None):
+        super().__init__(message)
+        self.diagnostic_code=code
 
 
 class SourceUnavailable(RuntimeError):
     """La fonte non ha restituito dati validi e la cache non è utilizzabile."""
+    def __init__(self, message="", *, code=None, http_status=None):
+        super().__init__(message)
+        self.diagnostic_code=code
+        self.http_status=http_status
 
 
 class NoObservation(SourceSchemaError):
@@ -36,12 +43,20 @@ class SourceNoObservation(SourceUnavailable):
 
 
 DIAGNOSTIC_CODES=frozenset(("rate_limit","access_denied","timeout","connection","http_error",
-                            "validation_or_unavailable","no_observation","deferred","unknown"))
+                            "validation_or_unavailable","no_observation","deferred","unknown",
+    "invalid_json","invalid_encoding","redirect_blocked","response_too_large","provider_error",
+    "schema_missing_field","schema_invalid_shape","pagination_incomplete","pagination_invalid","pagination_metadata_missing",
+    "record_count_mismatch","scope_mismatch","period_mismatch","invalid_date","invalid_status",
+    "invalid_number","conflicting_records","credentials_missing","invalid_request"))
 
 
 def acquisition_error_code(error):
     """Classify controlled errors; never return arbitrary message text."""
     if isinstance(error,SourceNoObservation):return "no_observation"
+    code=getattr(error,"diagnostic_code",None)
+    if isinstance(code,str) and code in DIAGNOSTIC_CODES:return code
+    if isinstance(error,json.JSONDecodeError):return "invalid_json"
+    if isinstance(error,UnicodeError):return "invalid_encoding"
     if isinstance(error,requests.Timeout):return "timeout"
     if isinstance(error,requests.ConnectionError):return "connection"
     status=getattr(error,"status",None)
@@ -50,6 +65,7 @@ def acquisition_error_code(error):
     if status==429:return "rate_limit"
     if status in (401,403):return "access_denied"
     if type(status) is int:return "http_error"
+    if isinstance(error,requests.RequestException):return "connection"
     # Only controlled adapter messages can supply textual error codes.
     if isinstance(error,(SourceUnavailable,SourceSchemaError,str)):
         reason=str(error).casefold()
@@ -59,6 +75,23 @@ def acquisition_error_code(error):
         if "connessione" in reason:return "connection"
         if "http " in reason:return "http_error"
     return "validation_or_unavailable"
+
+
+def safe_http_status(value):
+    return value if type(value) is int and 100<=value<=599 else None
+
+
+def acquisition_diagnostic_fields(error):
+    status=getattr(error,"http_status",None) or getattr(error,"status",None)
+    if isinstance(error,requests.HTTPError) and error.response is not None:
+        status=error.response.status_code
+    return {"reason_code":acquisition_error_code(error),"http_status":safe_http_status(status)}
+
+
+def refresh_diagnostic_fields(result):
+    code=result.get("refresh_reason_code")
+    return {"reason_code":code if isinstance(code,str) and code in DIAGNOSTIC_CODES else acquisition_error_code(result.get("refresh_error","")),
+            "http_status":safe_http_status(result.get("refresh_http_status"))}
 
 
 def network_allowed():
@@ -112,19 +145,20 @@ def retrieve(
         raise SourceUnavailable(name + ": nessuna copia valida. Usa Aggiorna dati per consultare la fonte.")
 
     reason = "nessun dato verificato"
+    detail = {"reason_code":"validation_or_unavailable","http_status":None}
     for attempt in range(attempts):
         try:
             # Never forward API credentials to a redirect target.
             secure = {"headers": headers, "allow_redirects": False} if headers else {}
             with requests.get(url, params=params, timeout=timeout, stream=True, **secure) as response:
                 if headers and 300 <= response.status_code < 400:
-                    raise SourceSchemaError("Redirect autenticato non consentito")
+                    raise SourceSchemaError("Redirect autenticato non consentito",code="redirect_blocked")
                 response.raise_for_status()
                 body = bytearray()
                 for part in response.iter_content(chunk_size=16_384):
                     body.extend(part)
                     if len(body) > max_bytes:
-                        raise SourceSchemaError("Risposta superiore al limite di dimensione")
+                        raise SourceSchemaError("Risposta superiore al limite di dimensione",code="response_too_large")
             text = body.decode("utf-8-sig")
             result = parse(text, now)
         except NoObservation:
@@ -141,6 +175,7 @@ def retrieve(
                     pass
             raise SourceNoObservation(name+": nessuna osservazione utilizzabile restituita.") from None
         except (requests.RequestException, *VALIDATION_ERRORS) as error:
+            detail=acquisition_diagnostic_fields(error)
             # Do not expose URLs, response bodies, credentials, or raw exceptions.
             if isinstance(error, requests.Timeout):
                 reason = "tempo di risposta superato"
@@ -169,11 +204,12 @@ def retrieve(
             result = parse(existing[1], datetime.fromisoformat(existing[0]), cached=True, failed=True)
             # Diagnostics contain controlled messages only, never response bodies or credentials.
             if diagnostics and isinstance(result, dict):
-                return {**result, "refresh_error": reason}
+                return {**result, "refresh_error": reason, "refresh_reason_code":detail["reason_code"],
+                        "refresh_http_status":detail["http_status"]}
             return result
         except VALIDATION_ERRORS:
             LOG.warning("Nessuna cache verificata per %s", name)
 
     if diagnostics:
-        raise SourceUnavailable(f"{name}: {reason}.")
+        raise SourceUnavailable(f"{name}: {reason}.",code=detail["reason_code"],http_status=detail["http_status"])
     raise SourceUnavailable(f"{name} non disponibile. Puoi riprovare o aprire l’archivio JRC o i dati di esempio.")

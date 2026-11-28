@@ -15,7 +15,7 @@ from .italian_network_sources import load_catalog, load_facility, load_point
 from .models import utc_now
 from .italian_network_events import load_interruptions
 from .operational_sources import load_agsi, load_alsi, load_iip
-from .public_data import SourceUnavailable, SourceNoObservation, network_allowed, acquisition_error_code
+from .public_data import SourceUnavailable, SourceNoObservation, network_allowed, acquisition_error_code, acquisition_diagnostic_fields, refresh_diagnostic_fields
 
 HISTORY_DAYS = 90
 REVISION_DAYS = 7
@@ -145,6 +145,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
         started = monotonic()
         partial = False
         reason_code = None
+        http_status = None
         no_observation = False
         for _,key,binding,_,_,refresh in batch:
             count += 1
@@ -178,8 +179,10 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                     result = loader(store,api_key,"IT",first=first,last=last,now=now,refresh=refresh)
                     ok = not result["failed"]
                     no_observation = bool(result.get("no_observation"))
-                    if not ok:reason_code=inventory_error_code(result.get("refresh_error",""))
-                    if "HTTP 429" in (result.get("refresh_error") or ""):
+                    if not ok:
+                        detail_fields=refresh_diagnostic_fields(result)
+                        reason_code,http_status=detail_fields["reason_code"],detail_fields["http_status"]
+                    if reason_code=="rate_limit":
                         throttled.add(family)
                     column = "stock_twh" if source=="agsi" else "sendout_gwh_d"
                     observed = set() if no_observation else set(result["frame"].loc[result["frame"][column].notna(),"gas_day"])
@@ -187,9 +190,10 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                 ok = True
                 no_observation = True
             except FAILURES as error:
-                reason_code=acquisition_error_code(error)
+                detail_fields=acquisition_diagnostic_fields(error)
+                reason_code,http_status=detail_fields["reason_code"],detail_fields["http_status"]
                 ok = False
-                if isinstance(error,SourceUnavailable) and "HTTP 429" in str(error):
+                if reason_code=="rate_limit":
                     throttled.add(family)
             good += ok
             partial |= ok and not all(day in observed for day in _days(first,last))
@@ -200,7 +204,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                 attempts[key] = dict(sorted(prior.items(),key=lambda item:(item[1][0],item[0]))[-180:])
         if last.isoformat()>=health.get(source,{}).get("last",""):
             health[source] = {"first":str(first),"last":str(last),"at":at,"valid":good,"expected":count,"failed":good<count,"partial":partial}
-            health[source].update(reason_code=reason_code,no_observation=no_observation,
+            health[source].update(reason_code=reason_code,http_status=http_status,no_observation=no_observation,
                 duration_seconds=round(monotonic()-started,2),
                 outcome="failed" if good<count else "no_observation" if no_observation else "partial" if partial else "acquired")
         store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))

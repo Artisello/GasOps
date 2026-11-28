@@ -12,7 +12,7 @@ import pandas as pd
 
 from .data import ROME
 from .models import utc_now
-from .public_data import NoObservation, SourceNoObservation, SourceSchemaError, SourceUnavailable, retrieve
+from .public_data import NoObservation, SourceNoObservation, SourceSchemaError, SourceUnavailable, retrieve, acquisition_diagnostic_fields
 
 AGSI_URL = "https://agsi.gie.eu/api"
 AGSI_SOURCE = "https://agsi.gie.eu/"
@@ -71,7 +71,7 @@ def number(value, *, signed=False):
     if value is None or str(value).strip() in ("", "-", "N/A", "n/a"):
         return None
     if isinstance(value,bool):
-        raise SourceSchemaError("Valore numerico non valido.")
+        raise SourceSchemaError("Valore numerico non valido.",code="invalid_number")
     if isinstance(value,str):
         value=value.strip()
         # Official GIE v007 examples use decimal commas as well as dots.
@@ -81,23 +81,23 @@ def number(value, *, signed=False):
     try:
         v=float(value)
     except (ValueError,TypeError):
-        raise SourceSchemaError("Valore numerico non valido.") from None
+        raise SourceSchemaError("Valore numerico non valido.",code="invalid_number") from None
     if not math.isfinite(v) or (not signed and v<0):
-        raise SourceSchemaError("Valore numerico non valido.")
+        raise SourceSchemaError("Valore numerico non valido.",code="invalid_number")
     return v
 
 
 def _gie_payload(text):
     payload=json.loads(text)
     if not isinstance(payload,dict):
-        raise SourceSchemaError("Risposta GIE non riconosciuta")
+        raise SourceSchemaError("Risposta GIE non riconosciuta",code="schema_invalid_shape")
     if payload.get("error"):
         error=str(payload.get("error","")).lower()+" "+str(payload.get("message","")).lower()
         if "access denied" in error or "api key" in error or "unauthor" in error:
-            raise SourceSchemaError("Accesso GIE negato: verifica chiave e abilitazioni")
+            raise SourceSchemaError("Accesso GIE negato: verifica chiave e abilitazioni",code="access_denied")
         if "too many" in error or "rate limit" in error:
-            raise SourceSchemaError("Limite richieste GIE raggiunto")
-        raise SourceSchemaError("Il servizio GIE ha segnalato un errore")
+            raise SourceSchemaError("Limite richieste GIE raggiunto",code="rate_limit")
+        raise SourceSchemaError("Il servizio GIE ha segnalato un errore",code="provider_error")
     return payload
 
 
@@ -107,17 +107,26 @@ def _inventory_rows(text, platform):
     if isinstance(data,dict):
         data=[data]
     if not isinstance(data,list):
-        raise SourceSchemaError("Formato record "+platform+" non valido")
+        raise SourceSchemaError("Formato record "+platform+" non valido",code="schema_invalid_shape")
     if not data:
         if str(payload.get("last_page")) in ("0","1") and str(payload.get("total",0))=="0":
             raise NoObservation("Nessuna osservazione "+platform)
-        raise SourceSchemaError("Copertura vuota "+platform+" non verificabile")
-    if int(payload.get("last_page",0))!=1:
-        raise SourceSchemaError("Risposta "+platform+" paginata o incompleta")
+        raise SourceSchemaError("Copertura vuota "+platform+" non verificabile",code="pagination_invalid")
+    if payload.get("last_page") is None:
+        raise SourceSchemaError("Numero pagine GIE assente",code="pagination_metadata_missing")
+    try:
+        pages=_page_count(payload.get("last_page"),"last_page")
+        total=_page_count(payload["total"],"total") if payload.get("total") is not None else None
+    except (ValueError,TypeError):
+        raise SourceSchemaError("Metadati di paginazione "+platform+" non validi",code="pagination_invalid") from None
+    if pages==0:
+        raise SourceSchemaError("Numero pagine incompatibile con record presenti",code="pagination_invalid")
+    if pages!=1:
+        raise SourceSchemaError("Risposta "+platform+" paginata o incompleta",code="pagination_incomplete")
     if len(data)>92 or any(not isinstance(row,dict) for row in data):
-        raise SourceSchemaError("Record "+platform+" non validi")
-    if payload.get("total") is not None and int(payload["total"])!=len(data):
-        raise SourceSchemaError("Conteggio record "+platform+" incoerente")
+        raise SourceSchemaError("Record "+platform+" non validi",code="schema_invalid_shape")
+    if total is not None and total!=len(data):
+        raise SourceSchemaError("Conteggio record "+platform+" incoerente",code="record_count_mismatch")
     return data
 
 
@@ -126,19 +135,26 @@ def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None,
     today=acquired.astimezone(ROME).date()
     rows={}
     for item in data:
+        if not {"code","gasDayStart"}<=item.keys():
+            raise SourceSchemaError("Identità o data GIE assenti",code="schema_missing_field")
         if str(item["code"]).upper()!=scope:
-            raise SourceSchemaError("Perimetro AGSI non riconosciuto.")
-        day=date.fromisoformat(item["gasDayStart"])
+            raise SourceSchemaError("Perimetro AGSI non riconosciuto.",code="scope_mismatch")
+        try:
+            day=date.fromisoformat(item["gasDayStart"])
+        except (ValueError,TypeError):
+            raise SourceSchemaError("Data GIE non valida",code="invalid_date") from None
         if not (first or today-timedelta(days=91)) <= day <= (last or today-timedelta(days=1)):
-            raise SourceSchemaError("Giorno-gas AGSI fuori intervallo.")
+            raise SourceSchemaError("Giorno-gas AGSI fuori intervallo.",code="period_mismatch")
+        if "status" not in item:
+            raise SourceSchemaError("Stato AGSI assente",code="schema_missing_field")
         status=item["status"]
         if status not in ("C","E","N"):
-            raise SourceSchemaError("Stato AGSI non riconosciuto.")
+            raise SourceSchemaError("Stato AGSI non riconosciuto.",code="invalid_status")
         row={"gas_day":day, "status":status}
         for source,target in STORAGE_COLUMNS.items():
             row[target]=None if status=="N" else number(item.get(source))
         if day in rows and rows[day]!=row:
-            raise SourceSchemaError("Pubblicazioni AGSI in conflitto.")
+            raise SourceSchemaError("Pubblicazioni AGSI in conflitto.",code="conflicting_records")
         rows[day]=row
     frame=pd.DataFrame(list(rows.values())).sort_values("gas_day").reset_index(drop=True)
     if not frame["stock_twh"].notna().any():
@@ -215,14 +231,19 @@ def parse_alsi(text, acquired, *, scope, cached=False, failed=False, first=None,
     today=acquired.astimezone(ROME).date()
     rows={}
     for item in data:
+        if not {"code","gasDayStart"}<=item.keys():
+            raise SourceSchemaError("Identità o data GIE assenti",code="schema_missing_field")
         if str(item["code"]).upper()!=scope:
-            raise SourceSchemaError("Perimetro ALSI non riconosciuto.")
-        day=date.fromisoformat(item["gasDayStart"])
+            raise SourceSchemaError("Perimetro ALSI non riconosciuto.",code="scope_mismatch")
+        try:
+            day=date.fromisoformat(item["gasDayStart"])
+        except (ValueError,TypeError):
+            raise SourceSchemaError("Data GIE non valida",code="invalid_date") from None
         if not (first or today-timedelta(days=91)) <= day <= (last or today-timedelta(days=1)):
-            raise SourceSchemaError("Giorno-gas ALSI fuori intervallo.")
+            raise SourceSchemaError("Giorno-gas ALSI fuori intervallo.",code="period_mismatch")
         status=item.get("status")
         if status not in (None,"C","E","N"):
-            raise SourceSchemaError("Stato ALSI non riconosciuto.")
+            raise SourceSchemaError("Stato ALSI non riconosciuto.",code="invalid_status")
         stock=item.get("inventory")
         # v007 documents scalar inventory in 10^3 m3 LNG; newer responses
         # may separate liquid volume (lng) and energy (gwh).
@@ -237,7 +258,7 @@ def parse_alsi(text, acquired, *, scope, cached=False, failed=False, first=None,
                            "dtrs_gwh_d":item.get("dtrs")}.items():
             row[name]=None if status=="N" else number(value)
         if day in rows and rows[day]!=row:
-            raise SourceSchemaError("Pubblicazioni ALSI in conflitto.")
+            raise SourceSchemaError("Pubblicazioni ALSI in conflitto.",code="conflicting_records")
         rows[day]=row
     frame=pd.DataFrame(list(rows.values())).sort_values("gas_day").reset_index(drop=True)
     measure_columns=[c for c in frame.columns if c not in ("gas_day","status")]
@@ -256,15 +277,17 @@ def load_alsi(store,api_key,scope="IT",*,now=None,refresh=False,first=None,last=
 
 def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
     storage = platform == "AGSI+"
-    if scope not in (("IT","DE","EU") if storage else ("IT","EU")) or not api_key or not api_key.strip():
-        raise ValueError("Chiave GIE o perimetro non valido.")
+    if not isinstance(api_key,str) or not api_key.strip():
+        raise SourceSchemaError("Chiave GIE non configurata.",code="credentials_missing")
+    if scope not in (("IT","DE","EU") if storage else ("IT","EU")):
+        raise SourceSchemaError("Perimetro GIE non valido.",code="invalid_request")
     now = now or utc_now()
     latest = now.astimezone(ROME).date()-timedelta(days=1)
     ranged = first is not None or last is not None
     last = last or latest
     first = first or last-timedelta(days=89)
     if not 0 <= (last-first).days < 90 or last > latest:
-        raise ValueError("Periodo GIE non valido.")
+        raise SourceSchemaError("Periodo GIE non valido.",code="invalid_request")
     params = {"from":first.isoformat(),"to":last.isoformat(),"size":100,"page":1}
     params.update({"country":scope} if scope!="EU" else {"type":"eu"})
     parser = parse_agsi if storage else parse_alsi
@@ -292,7 +315,9 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
         raise
     except SourceUnavailable as error:
         if previous:
-            return {**previous,"failed":True,"refresh_error":str(error)}
+            detail=acquisition_diagnostic_fields(error)
+            return {**previous,"failed":True,"refresh_error":str(error),
+                    "refresh_reason_code":detail["reason_code"],"refresh_http_status":detail["http_status"]}
         raise
     return result if result.get("cached") or result.get("failed") else {**result,"first":first,"last":last}
 

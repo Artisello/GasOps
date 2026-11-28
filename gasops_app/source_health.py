@@ -157,7 +157,7 @@ def observation_health(frame,first,last,now):
 def acquisition_diagnostic(now,*candidates):
     """Project existing attempts without treating stored observations as API probes."""
     from .freshness import timestamp
-    from .public_data import DIAGNOSTIC_CODES
+    from .public_data import DIAGNOSTIC_CODES, safe_http_status
     known={"acquired","partial","failed","cached","no_observation","review","completed_unverified","deferred"}
     options=[]
     for basis,record in candidates:
@@ -175,10 +175,10 @@ def acquisition_diagnostic(now,*candidates):
         duration=record.get("duration_seconds")
         duration=float(duration) if type(duration) in (float,int) and finite(duration) and duration>=0 else None
         options.append((at,{"attempt":at.isoformat(),"attempt_basis":basis,"attempt_outcome":outcome,
-                            "attempt_reason_code":code,"attempt_duration_seconds":duration}))
+                            "attempt_reason_code":code,"attempt_http_status":safe_http_status(record.get("http_status")),"attempt_duration_seconds":duration}))
     return max(options,key=lambda pair:pair[0])[1] if options else {
         "attempt":None,"attempt_basis":None,"attempt_outcome":"not_recorded",
-        "attempt_reason_code":None,"attempt_duration_seconds":None}
+        "attempt_reason_code":None,"attempt_http_status":None,"attempt_duration_seconds":None}
 
 
 def point_attempt(state,point,day,now):
@@ -297,7 +297,10 @@ def _inventory(state,now,platform,field,name):
     if diagnostic.get("outcome") in ("no_observation","partial") and missing and not result["refresh_failed"]:
         result["publication_status"]="Ultimo giorno non restituito"
     result["refresh_outcome"]=diagnostic.get("outcome")
-    result["refresh_reason_code"]=diagnostic.get("reason_code")
+    from .public_data import DIAGNOSTIC_CODES, safe_http_status
+    code=diagnostic.get("reason_code") or (r or {}).get("refresh_reason_code")
+    result["refresh_reason_code"]=code if isinstance(code,str) and code in DIAGNOSTIC_CODES else None
+    result["refresh_http_status"]=safe_http_status(diagnostic.get("http_status") if diagnostic.get("at") else (r or {}).get("refresh_http_status"))
     return result
 
 
@@ -365,10 +368,17 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             platform="AGSI+" if key=="agsi" else "ALSI"
             saved=state.get(platform+"_IT",{})
             r=saved.get("result") or {}
+            if saved.get("attempt_diagnostic"):
+                # The manual batch may include other countries; a scoped attempt
+                # must not inherit another country’s error.
+                records=[entry for entry in records if entry[0]!="manual_source_batch"]
             records.append(("national_inventory_window",r.get("refresh_diagnostic")))
             if saved.get("attempted"):
-                records.append(("national_inventory_request",{"at":saved["attempted"],
-                    "outcome":"no_observation" if saved.get("outcome")=="no_observation" or r.get("no_observation") else
+                records.append(("national_inventory_request",{"at":saved.get("attempt_diagnostic",{}).get("at",saved["attempted"]),
+                    "reason_code":saved.get("attempt_diagnostic",{}).get("reason_code",r.get("refresh_reason_code")),
+                    "http_status":saved.get("attempt_diagnostic",{}).get("http_status",r.get("refresh_http_status")),
+                    "outcome":"failed" if saved.get("outcome")=="failed" else
+                              "no_observation" if saved.get("outcome")=="no_observation" or r.get("no_observation") else
                               "failed" if saved.get("error") or r.get("failed") else
                               "cached" if r.get("cached") else "completed_unverified"}))
         if key in ("terna","acer"):
