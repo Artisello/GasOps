@@ -466,8 +466,8 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     forecast = _forecast(state, day, now, policy)
     measures = {"imports": imports, "lng": lng, "withdrawal": withdrawal, "exports": exports,
         "conventional": conventional, "power": power, "injection": injection,
-        "production": _missing(day, "MASE:daily", "MASE", "Consuntivo giornaliero non associato; il modulo MASE usa dati mensili"),
-        "linepack": _missing(day, "SNAM:physical-linepack", "Snam · misure fisiche", "Mancano misure fisiche ai due estremi del giorno gas", unit="GWh")}
+        "production": _missing(day, "MASE:daily", "MASE", "Serve un consuntivo energetico giornaliero Snam/Jarvis con perimetro dichiarato; MASE mensile non sostituisce il dato"),
+        "linepack": _missing(day, "SNAM:physical-linepack", "Snam · misure fisiche", "Servono giacenze fisiche energetiche ai due estremi del giorno gas, stesso perimetro; linepack atteso e residuo contabile non sostituiscono le misure", unit="GWh")}
     failed_points = set(state.get("italian_network_data_v1", {}).get("failures", {}))
     for key, bindings in (("imports", group("entry", "entry")), ("lng", group("lng", "entry")), ("exports", group("entry", "exit"))):
         m = measures[key]
