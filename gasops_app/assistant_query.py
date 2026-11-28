@@ -234,7 +234,7 @@ def acquire(store,plan,now,gie_key=""):
                 scope="Italia";raw={"value":result.rows.items()}
             elif source=="AGSI+":
                 result=load_agsi(store,gie_key,"IT",now=now,first=first,last=last)
-                if result["scope"]!="IT":
+                if result.get("no_observation") or result["scope"]!="IT":
                     raise ValueError("Perimetro non compatibile")
                 frame=result["frame"]
                 source_name,url=result["source"],result["source_url"]
