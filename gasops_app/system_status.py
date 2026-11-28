@@ -301,7 +301,10 @@ def _forecast(state, day, now, policy):
 def _event_records(network, state, interruptions, day, now, policy):
     from .data import ROME
     saved = state.get("italian_network_data_v1", {})
+    from .event_recovery import scoped_attempt,failed_after
+    journal=state.get("operational_acquisition",{})
     expected = {b.point_direction for b in verified_bindings(network)}
+    attempts={point:attempt for point in sorted(expected) if (attempt:=scoped_attempt(journal,"interruptions:"+point,day,now))}
     copies = {}
     for item in (*interruptions,*saved.get("interruptions",{}).values()):
         at=_stamp(item.get("acquired"))
@@ -309,14 +312,20 @@ def _event_records(network, state, interruptions, day, now, policy):
         if point not in expected or not at or at>now or not item["first"]<=day<=item["last"]:
             continue
         prior=copies.get(point)
-        if prior is None or at>=prior["acquired"]:
+        if prior is None or at>prior["acquired"]:
             copies[point]=item
+        elif at==prior["acquired"]:
+            # Equal acquisition timestamps cannot resolve contradictory copies.
+            if item["records"]!=prior["records"]:
+                copies[point]={**prior,"partial":True,"failed":bool(prior.get("failed") or item.get("failed"))}
+            else:
+                copies[point]={**prior,"partial":bool(prior.get("partial") or item.get("partial")),"failed":bool(prior.get("failed") or item.get("failed"))}
     complete=set()
     stale=set()
     missing_values=0
     start,stop=gas_day_bounds(day)
     for point,item in copies.items():
-        expired=now-item["acquired"]>timedelta(hours=policy.network_ttl_hours) or bool(item.get("failed"))
+        expired=now-item["acquired"]>timedelta(hours=policy.network_ttl_hours) or bool(item.get("failed")) or failed_after(journal,"interruptions:"+point,day,item["acquired"],now)
         if expired:stale.add(point)
         unknown=sum(r.get("value") is None for r in item["records"]
                     if r["period_from"]<stop and r["period_to"]>start)
@@ -327,19 +336,24 @@ def _event_records(network, state, interruptions, day, now, policy):
     iip_result=iip_saved.get("result")
     iip_state="unavailable"
     iip_records=None
+    query_status="unavailable";query_received=None
+    today=now.astimezone(ROME).date()
+    iip_attempt=scoped_attempt(journal,"iip",today,now)
     if iip_result:
         at=_stamp(iip_result.get("acquired"))
         a,z=_day(iip_result.get("request_from")),_day(iip_result.get("request_to"))
         # The active-message query uses civil dates; both ends of a gas day
         # must fall within the requested civil-date window.
         in_window=bool(a and z and a<=start.astimezone(ROME).date() and stop.astimezone(ROME).date()<=z)
-        if not at or at>now:iip_state="unavailable"
-        elif iip_result.get("failed") or iip_saved.get("error") or now-at>timedelta(hours=policy.event_ttl_hours):
-            iip_state="stale"
-        elif not in_window:iip_state="window_unverified"
+        if not at or at>now:query_status="unavailable"
+        elif iip_result.get("failed") or iip_saved.get("error") or now-at>timedelta(hours=policy.event_ttl_hours) or failed_after(journal,"iip",today,at,now):
+            query_status="stale"
         elif not iip_result.get("pagination_verified") or iip_result.get("partial") is not False or iip_result.get("reported_total")!=len(iip_result["messages"]):
-            iip_state="partial"
-        else:iip_state="complete"
+            query_status="partial"
+        else:query_status="complete"
+        if query_status=="complete" or query_status=="partial" and iip_result["messages"]:
+            query_received=len(iip_result["messages"])
+        iip_state="window_unverified" if not in_window and query_status in ("complete","partial") else query_status
         if iip_state=="complete" or iip_state=="partial" and iip_result["messages"]:
             iip_records=len(iip_result["messages"])
         unique={json.dumps(m,sort_keys=True,default=str):m for m in iip_result["messages"]}
@@ -361,7 +375,11 @@ def _event_records(network, state, interruptions, day, now, policy):
     monitoring={"status":status,"documented_count":len(events),
                 "active_event_count":None,
                 "entsog_queried":len(copies),"entsog_complete":len(complete),"entsog_expected":len(expected),
-                "entsog_stale":len(stale),"iip_status":iip_state,"iip_received_records":iip_records,
+                "entsog_stale":len(stale),"entsog_attempted":len(attempts),"entsog_attempts":attempts,
+                "iip_status":iip_state,"iip_received_records":iip_records,
+                "iip_query_status":query_status,"iip_query_received_records":query_received,"iip_attempt":iip_attempt,
+                "iip_request_from":iip_result.get("request_from") if iip_result else None,
+                "iip_request_to":iip_result.get("request_to") if iip_result else None,
                 "unresolved":unresolved,
                 "limitation":"Eventi documentati nelle copie consultate; nessuna conclusione sul totale degli eventi attivi o sull’assenza di indisponibilità nazionali."}
     return events,Coverage(len(complete),len(expected)),unresolved,monitoring
