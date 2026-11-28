@@ -253,6 +253,9 @@ def _demand(state, day, now, inspections, policy):
     except (ValueError, TypeError, KeyError):
         return tuple(missing(expected) for expected in (3,2,1)), None
     frame, source = checked.usable, bundle.origin
+    from .entsog_publication import srg_class
+    flags=bundle.rows.loc[bundle.rows.period==day.isoformat(),"source_flag"]
+    published=len(flags)==1 and srg_class(flags.iloc[0])=="confirmed"
     def measure(fields):
         if pd.Timestamp(day) not in frame.index or not set(fields) <= set(source.fields):
             return missing(len(fields))
@@ -263,9 +266,9 @@ def _demand(state, day, now, inspections, policy):
         failed = state.get("operational_connections",{}).get("srg",{}).get("failed")
         return Measure(sum(values), "GWh/d", day, source_id, label, source.published_at, retrieved,
             "historical" if day < closed_gas_day(now) else "observed",
-            "stale" if failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours) else "fresh",
+            "stale" if failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours) else "fresh" if published else "partial",
             Coverage(len(fields), len(fields)), "SRG · aggregati settoriali",
-            ("Perimetro SRG, non domanda nazionale certificata",), (bundle.fingerprint,))
+            ("Perimetro SRG, non domanda nazionale certificata",)+(() if published else ("Stato pubblicazione aggregati SRG non confermato",)), (bundle.fingerprint,))
     conventional = measure(("distribution_gwh", "industry_gwh"))
     power = measure(("power_gwh",))
     total = measure(("distribution_gwh", "industry_gwh", "power_gwh"))
