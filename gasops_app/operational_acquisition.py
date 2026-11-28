@@ -191,8 +191,13 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                         reason_code,http_status=detail_fields["reason_code"],detail_fields["http_status"]
                     if reason_code=="rate_limit":
                         throttled.add(family)
-                    column = "stock_twh" if source=="agsi" else "sendout_gwh_d"
-                    observed = set() if no_observation else set(result["frame"].loc[result["frame"][column].notna(),"gas_day"])
+                    columns = ("stock_twh","withdrawal_gwh_d","injection_gwh_d") if source=="agsi" else ("sendout_gwh_d",)
+                    frame=result["frame"]
+                    # A published stock alone does not complete the daily storage-flow acquisition.
+                    valid=frame.reindex(columns=columns).notna().all(axis=1)
+                    if source=="agsi" and "flow_review" in frame:
+                        valid &= ~frame["flow_review"].fillna(True)
+                    observed = set() if no_observation else set(frame.loc[valid,"gas_day"])
             except SourceNoObservation:
                 ok = True
                 no_observation = True
