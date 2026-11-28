@@ -112,3 +112,18 @@ def test_price_source_health_uses_canonical_arera_label():
     rows=session_health({},datetime(2026,11,28,12,tzinfo=timezone.utc))
     assert any(r["source"]=="ARERA · CMEM,m" for r in rows)
     assert all(r["source"]!="ARERA · PSV" for r in rows)
+
+
+def test_agsi_health_distinguishes_stock_and_gross_flow_publications():
+    d=date(2026,11,17)
+    frame=pd.DataFrame([{"gas_day":d,"status":"C","stock_twh":None,"withdrawal_gwh_d":20,
+                         "injection_gwh_d":0,"flow_review":False}])
+    state={"AGSI+_IT":{"result":{"scope":"IT","frame":frame,"acquired":NOW,"failed":False,"cached":True}}}
+    row=next(r for r in h.session_health(state,NOW) if r["source"]=="GIE · AGSI+")
+    assert row["metric_coverage"]["stock"]["available"]==0
+    assert row["metric_coverage"]["withdrawal"]["confirmed"]==1
+    assert row["metric_coverage"]["injection"]["available"]==1
+    frame["flow_review"]=True
+    row=next(r for r in h.session_health(state,NOW) if r["source"]=="GIE · AGSI+")
+    assert row["metric_coverage"]["withdrawal"]["available"]==1
+    assert row["metric_coverage"]["withdrawal"]["confirmed"]==0
