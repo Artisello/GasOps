@@ -756,6 +756,16 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
         status.update(label="Verifica i dati di ingresso", state="error")
         status.write(str(error))
         return None
+    if full:
+        from .operational_reporting import capture, KEY, VERSION
+        from .gas_calendar import closed_gas_day
+        captured_at=utc_now()
+        try:
+            report.assumptions[KEY]=capture(report,database(),st.session_state,captured_at)
+        except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError,sqlite3.Error):
+            LOG.warning("Operational snapshot unavailable; no substitute values")
+            report.assumptions[KEY]={"version":VERSION,"status":"unavailable","captured_at":captured_at.isoformat(),
+                "gas_day":closed_gas_day(captured_at).isoformat(),"reason":"Fotografia operativa non disponibile; nessun valore sostitutivo."}
     # Record why AI was not used on this run, not the state of a later rerun.
     if model is None:
         report.assumptions["ai_mode_reason"] = ("Modalità locale selezionata" if ai_policy=="off" or ai_configured()
