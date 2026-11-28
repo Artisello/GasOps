@@ -173,7 +173,7 @@ def _charts(context: MarketContext, horizon: int, page: str, height: int = 330, 
         horizon_text = "14 giorni gas" if origin.grain == "daily" else "6 mesi"
         if points:
             model = MODELLI[projection.model]
-            note = " · scelto dallo storico" if context.model == AUTOMATIC and projection.model in context.forecast_scores else ""
+            note = (" · selezione cronologica" if projection.selection_validation.get("status")=="evaluated" else " · riferimento di ripiego") if context.model == AUTOMATIC else ""
             st.caption(f"{model}{note} · orizzonte di {horizon_text}")
             if context.facts.get("period") and origin.grain=="daily":
                 lead=(pd.Timestamp(projection.points[0].period)-pd.Timestamp(context.facts["period"])).days
@@ -568,8 +568,7 @@ def _model_comparison(context: MarketContext) -> None:
         heading("Confronto dei modelli")
         if scores:
             ordered = sorted(scores, key=lambda model: scores[model].mae)
-            st.caption(f"Errore medio sul periodo successivo, sugli stessi {scores[ordered[0]].periods} periodi storici. "
-                       "Valori più bassi indicano stime più vicine ai consumi osservati.")
+            st.caption(f"Confronto descrittivo sull’intero storico comune ({scores[ordered[0]].periods} periodi a un passo); non è la verifica indipendente della selezione.")
             st.dataframe([{
                 "Modello": MODELLI[name], "Errore medio (GWh)": round(scores[name].mae, 1) if name in scores else None,
                 "RMSE (GWh)": round(scores[name].rmse, 1) if name in scores else None,
@@ -580,10 +579,29 @@ def _model_comparison(context: MarketContext) -> None:
                 hide_index=True, width="stretch")
         else:
             st.caption("Servono almeno 12 osservazioni confrontabili per confrontare gli errori dei modelli.")
+        validation=projection.selection_validation
+        if validation.get("status")=="evaluated":
+            st.caption(f'Selezione: {validation["selection_n"]} periodi · verifica successiva: {validation["test_n"]} periodi')
+            left,right=st.columns(2)
+            left.metric("MAE verifica (GWh)",numero(validation["test_mae"],1))
+            right.metric("MAE stagionale (GWh)",numero(validation["baseline_test_mae"],1))
+            if not validation["beats_baseline"]:
+                st.warning("Il modello scelto non supera il riferimento stagionale nella verifica.")
+            if validation["deterioration"]:
+                st.caption("Errore aumentato oltre la soglia diagnostica (1,5×); non prova di drift.")
+        elif validation.get("status")=="insufficient":
+            st.caption(validation["reason"])
         with st.expander("Come leggere la fascia e verificare gli errori"):
+            if validation.get("status")=="evaluated":
+                band=validation.get("one_step_band")
+                if band:
+                    st.caption(f'Fascia empirica a un passo ({band["period"]}): {numero(band["lower"],1)}–{numero(band["upper"],1)} GWh · {band["samples"]} errori storici; obiettivo 80%, non garanzia.')
+                if validation["coverage_n"]:
+                    st.caption(f'Copertura empirica progressiva in verifica: {validation["empirical_coverage"]:.1%} su {validation["coverage_n"]} periodi.')
+                st.caption(validation["limitation"])
             if projection.interval_kind == "posterior":
                 st.write("La fascia all’80% descrive l’incertezza stimata dal modello bayesiano. "
-                         "Le previsioni sono state ricostruite usando solo i dati disponibili prima di ogni periodo.")
+                         "Backtest ricostruito sui periodi precedenti con dati storici revisionabili; non previsioni archiviate.")
                 if projection.interval_coverage is not None:
                     included = round(projection.interval_coverage * projection.coverage_samples)
                     st.caption(f"Nel test storico, la fascia ha incluso {included} osservazioni su "
