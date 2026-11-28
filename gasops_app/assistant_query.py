@@ -13,6 +13,7 @@ import re
 import pandas as pd
 
 from . import assistant_sources as src
+from .assistant_multifactor import INTENT as MULTIFACTOR, metric as query_metric
 from .data import ROME
 from .gas_calendar import closed_gas_day
 from .models import Kind, Origin, Run
@@ -36,6 +37,7 @@ EXCLUDED=r"\b(?:prevision\w*|forecast|simul\w*|scenario|stress|settlement|pdf|do
 
 def operation(question):
     # "totale medio" describes an average of a total series, not a sum.
+    if MULTIFACTOR.search(question):return "multifactor"
     found=[key for key,pattern in OPS.items() if re.search(pattern,question,re.I)]
     if "mean" in found and "sum" in found and re.search(r"\btotale\s+medi[oa]\b",question,re.I):
         found.remove("sum")
@@ -47,7 +49,7 @@ def operation(question):
 def query_intent(question):
     if question.startswith("/") or re.search(EXCLUDED,question,re.I):
         return False
-    if not CHART_REQUEST.search(question) and not any(re.search(p,question,re.I) for p in OPS.values()):
+    if not MULTIFACTOR.search(question) and not CHART_REQUEST.search(question) and not any(re.search(p,question,re.I) for p in OPS.values()):
         return False
     if RELATIVE.search(question) or re.search(r"\bultim[ie]\s+\d+\s+(?:settiman\w*|ann\w*)\b",question,re.I):
         return True
@@ -176,7 +178,15 @@ def build_plan(question,now):
     if not op:
         raise ValueError("Richiedi una sola operazione: media, totale, minimo, massimo, variazione, deviazione standard, correlazione o grafico.")
     grain,first,last=interval(question,now)
-    keys=metric_keys(question,grain)
+    if op=="multifactor":
+        from .assistant_multifactor import select
+        keys=select(question,grain,metric_keys)
+        n=len(pd.date_range(first,last,freq="MS" if grain=="month" else "D"))
+        if n<30:raise ValueError("Servono almeno 30 periodi completi per la regressione multipla.")
+        if any(source==src.WEATHER for source,_ in keys) and last>now.astimezone(ROME).date()-timedelta(days=7):
+            raise ValueError("ERA5 ha un ritardo di pubblicazione: indica un intervallo concluso almeno sette giorni fa.")
+    else:
+        keys=metric_keys(question,grain)
     if len(keys)>3:
         raise ValueError("Seleziona al massimo tre indicatori.")
     if op=="correlation" and (len(keys)!=2 or grain!="gas_day"):
@@ -242,10 +252,20 @@ def acquire(store,plan,now,gie_key=""):
                 origin=result["acquired"].isoformat()
                 scope="Italia · perimetro GIE"
                 raw={field:zip(frame.gas_day,frame[field]) for field in fields if field in frame}
+            elif source==src.WEATHER and plan["operation"]=="multifactor":
+                from .weather_gas import fetch
+                from .weather import SOURCE
+                frame,at,cached,failed=fetch(store,first,last,"era5")
+                if failed or at>now:raise ValueError("Meteo non aggiornato")
+                source_name,url="Open-Meteo · ERA5",SOURCE
+                status="Rianalisi storica · acquisito "+at.isoformat()
+                origin=at.isoformat()
+                scope="Proxy tre città, pesi uguali; giorno gas"
+                raw={field:zip(frame.index.date,frame[field]) for field in fields if field in frame}
             else:
                 raise ValueError("Fonte non supportata")
             for field in fields:
-                metric=next(m for m in src.METRIC_CATALOG[source] if m.field==field)
+                metric=query_metric(source,field)
                 key=source+"|"+field
                 values=unique_series(raw.get(field,()))
                 items[key]=Series(key,metric.label,metric.unit,plan["grain"],scope,source_name,url or "",
@@ -263,7 +283,7 @@ def calculate(plan,items,issues):
     op=plan["operation"]
     for source,field in plan["metrics"]:
         key=source+"|"+field
-        metric=next(m for m in src.METRIC_CATALOG[source] if m.field==field)
+        metric=query_metric(source,field)
         item=items.get(key)
         count=len(expected.intersection(item.values.index)) if item is not None else 0
         if item is not None and (item.grain!=plan["grain"] or item.unit!=metric.unit or not item.values.index.is_unique):
@@ -285,7 +305,7 @@ def calculate(plan,items,issues):
                 continue
             valid.append(key)
             s=stats(item,first,last)
-            if (op in ("series","change","correlation") or plan.get("chart")) and len(v)>=2:
+            if (op in ("series","change","correlation","multifactor") or plan.get("chart")) and len(v)>=2:
                 series.append({"id":key,"metric":metric.label,"unit":metric.unit,"scope":item.scope,
                                "source":item.source,"status":item.status,"provenance":item.origin,
                                "points":[{"period":d,"value":float(value)} for d,value in v.items()]})
@@ -302,7 +322,7 @@ def calculate(plan,items,issues):
                 row["change_pct"]=s["change_pct"] if metric.quantity!="ratio" and s["change_pct"] is not None and math.isfinite(s["change_pct"]) else None
                 if metric.quantity=="ratio":row["unit"]="p.p."
                 row["first_value"]=s["first_value"];row["last_value"]=s["last_value"]
-            elif op not in ("correlation","series"):
+            elif op not in ("correlation","series","multifactor"):
                 row["value"]=s[op]
         if row["value"] is not None and not math.isfinite(row["value"]):
             row["value"]=None
@@ -312,6 +332,9 @@ def calculate(plan,items,issues):
     if series:result["chart_series"]=series
     if op=="correlation" and len(valid)==2:
         result["correlations"]=analyse(items,valid,first,last)["correlations"]
+    if op=="multifactor":
+        from .assistant_multifactor import fit
+        result["multifactor"]=fit(series,out)
     return result
 
 
@@ -325,7 +348,7 @@ def query_report(question,store,now,*,gie_key=""):
     items,issues=acquire(store,plan,now,gie_key)
     payload=calculate(plan,items,issues)
     digest=sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    found=bool(payload["correlations"] or (plan["operation"]=="series" and payload.get("chart_series")) or any(row["value"] is not None for row in payload["rows"]))
+    found=bool(payload.get("multifactor",{}).get("status")=="available" or payload["correlations"] or (plan["operation"]=="series" and payload.get("chart_series")) or any(row["value"] is not None for row in payload["rows"]))
     return Run(question=question,source=Origin(name="Motore analitico · fonti selezionate",kind=Kind.HISTORICAL,
         grain="monthly" if plan["grain"]=="month" else "daily",fields=(),description="Calcoli deterministici sulle serie validate.",
         retrieved_at=now,latest_period=plan["to"]),input_sha256=digest,
