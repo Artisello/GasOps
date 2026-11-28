@@ -184,7 +184,7 @@ def _query_report(report):
     plan=payload["plan"]
     labels={"mean":"Media aritmetica","sum":"Totale","min":"Minimo","max":"Massimo",
             "change":"Variazione primo–ultimo","std":"Deviazione standard campionaria",
-            "correlation":"Correlazione di Pearson","series":"Serie storica"}
+            "correlation":"Correlazione di Pearson","series":"Serie storica","multifactor":"Regressione multipla"}
     op=plan["operation"]
     label=labels[op]
     monthly=plan["grain"]=="month"
@@ -196,6 +196,22 @@ def _query_report(report):
             st.caption(str(item["n"])+" coppie · associazione, non causalità")
         if not payload["correlations"]:
             st.info("Correlazione non calcolabile: servono almeno 14 coppie complete e due serie non costanti.")
+    if op=="multifactor":
+        fit=payload.get("multifactor",{})
+        if fit.get("status")!="available":
+            st.info(fit.get("reason","Analisi multifattoriale non disponibile."))
+        else:
+            st.caption(fit["target"]+" · "+str(fit["train_n"])+" periodi di stima, "+str(fit["test_n"])+" di verifica")
+            left,right=st.columns(2)
+            left.metric("MAE verifica",numero(fit["test_mae"],2)+" "+fit["unit"])
+            right.metric("MAE riferimento",numero(fit["baseline_mae"],2)+" "+fit["unit"])
+            st.caption("Riferimento: media del campione di stima · R² verifica: "+numero(fit["test_r2"],3))
+            if fit["test_mae"]>=fit["baseline_mae"]:
+                st.warning("Il modello non migliora il riferimento nella finestra di verifica.")
+            st.dataframe([{"Fattore":f["metric"],"Beta standardizzato":round(f["beta_standardized"],3),
+                          "Coefficiente":numero(f["coefficient"],3)+" "+fit["unit"]+" per "+f["unit"],
+                          "VIF":round(f["vif"],2)} for f in fit["factors"]],hide_index=True,width="stretch")
+            st.caption(fit["limitation"])
     for row in payload["rows"]:
         if row["value"] is not None:
             value=numero(row["value"],2)+" "+row["unit"]
@@ -206,7 +222,7 @@ def _query_report(report):
             st.info(row["metric"]+" · "+row["reason"])
         st.caption(row["source"]+" · "+row["scope"]+" · "+str(row["n"])+"/"+str(row["expected"])+" osservazioni")
     from .assistant_charts import render_query
-    render_query(payload,report.id)
+    if op!="multifactor":render_query(payload,report.id)
     with st.expander("Fonti e metodo"):
         for row in payload["rows"]:
             st.caption(row["metric"]+" · "+row["status"])
@@ -434,7 +450,7 @@ def assistant_page():
             st.caption("Non inserire dati riservati con un provider remoto. Gli estratti dei PDF rimangono locali senza consenso esplicito.")
             for command,example in COMMANDS.items():
                 st.markdown("**"+command+"** · "+example)
-            st.caption("Esempi: /scorte 20/11/2026 · /mase 2025 · Media dei prelievi SRG negli ultimi 30 giorni · Totale delle importazioni negli ultimi 12 mesi · Grafico CMEM,m degli ultimi 12 mesi.")
+            st.caption("Esempi: /scorte 20/11/2026 · /mase 2025 · Media dei prelievi SRG negli ultimi 30 giorni · Totale delle importazioni negli ultimi 12 mesi · Grafico CMEM,m degli ultimi 12 mesi · Regressione multipla dei prelievi SRG su HDD e riempimento degli stoccaggi dal 2026-09-01 al 2026-10-31.")
     question=None if local else st.chat_input("Chiedi qualcosa sul gas…",key="assistant_question",max_chars=600)
     requested=DAILY_BRIEFING if full else shortcut or (question.strip() if question else "")
     previous_turn=_previous_turn()
