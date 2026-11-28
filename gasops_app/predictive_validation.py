@@ -29,9 +29,10 @@ def common_rows(projections):
     for model,fit in projections.items():
         if not fit.points:continue
         rows={}
-        duplicates=set()
+        duplicates=set();seen=set()
         for p in fit.backtest:
-            if p.period in rows:duplicates.add(p.period)
+            if p.period in seen:duplicates.add(p.period)
+            seen.add(p.period)
             if not _adjacent(p.train_end,p.period) or not all(isfinite(x) and x>=0 for x in (p.actual,p.estimate)):
                 continue
             rows[p.period]=p
@@ -92,4 +93,4 @@ def select(projections):
         "deterioration":deterioration,"deterioration_threshold":1.5,
         "empirical_coverage":mean(covered) if covered else None,"coverage_n":len(covered),
         "one_step_band":band,
-        "limitation":"Modello scelto sul primo blocco; verifica sul successivo. Previsioni ricostruite su dati revisionabili, non vintage archiviate. Fascia empirica a un passo; copertura futura non garantita. Peggioramento euristico, non prova di drift."}
+        "limitation":"Modelli con previsione attuale disponibile; selezione sul primo blocco e verifica sul successivo. Backtest ricostruito su dati revisionabili, non vintage archiviate. Fascia empirica a un passo; copertura futura non garantita. Peggioramento euristico, non prova di drift."}
