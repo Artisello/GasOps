@@ -44,7 +44,7 @@ def _unit(raw):
         match=re.match(_UNIT,raw.strip(),re.I)
         if match:
             unit=re.sub(r"\s+","",match[0].lower())
-            return "gwh" if unit.startswith(("gwh/","gwhelettrici")) else "sm3" if unit=="sm³" else _EURO_UNITS.get(unit,unit)
+            return "gwh_electric" if unit.startswith("gwhelettrici") else "gwh" if unit.startswith("gwh/") else "sm3" if unit=="sm³" else _EURO_UNITS.get(unit,unit)
     return None
 
 
@@ -121,10 +121,11 @@ def _measurements(data, inherited=None, grain=None, *, metrics=None):
                 yield from _measurements(value,field_unit or unit,field_grain,metrics=metrics)
             elif type(value) in (int,float):
                 field_unit=field_unit or _SEMANTIC_FIELDS.get(key) or (unit if key=="value" else None)
+                if field_unit=="gwh" and unit=="gwh_electric":field_unit="gwh_electric"
                 if field_unit:
                     amount=Decimal(str(value))
                     if amount.is_finite():
-                        yield field_unit,amount,field_grain if field_unit=="gwh" and field_grain in ("mese","giorno gas") else None
+                        yield field_unit,amount,field_grain if field_unit in ("gwh","gwh_electric") and field_grain in ("mese","giorno gas") else None
     elif isinstance(data,list):
         for item in data:
             yield from _measurements(item,inherited,grain,metrics=metrics)
@@ -142,7 +143,7 @@ def _source_measurements(name,item):
     # snapshots lacking a grain; a generic date is not sufficient.
     default="mese" if family==MONTHLY else "giorno gas" if family in (DAILY,*POWER) else None
     metrics={m.field:m for m in METRIC_CATALOG.get(family,())}
-    return set(_measurements(item,grain=default,metrics=metrics))
+    return set(_measurements(item,inherited="gwh_electric" if family in POWER else None,grain=default,metrics=metrics))
 
 
 def _statement_measurements(text,grain=None):
@@ -152,7 +153,7 @@ def _statement_measurements(text,grain=None):
                 unit=_unit(match["unit"])
                 explicit=_grain(match["unit"])
                 for amount,_ in _decimal_forms(match["number"]):
-                    yield unit,amount,(explicit or grain) if unit=="gwh" else None
+                    yield unit,amount,(explicit or grain) if unit in ("gwh","gwh_electric") else None
             except InvalidOperation:
                 continue
 
@@ -161,15 +162,17 @@ def model_context(context):
     """Expose usable tuples and keep source gaps as metadata only."""
     def usable(value):
         if isinstance(value,dict):
+            if re.search(r"\bGME\b|Gestore dei Mercati Energetici",str(value.get("source","")),re.I):
+                return None
             # A multi-series snapshot can be available overall while one
             # constituent quote is stale. Filter at the model boundary only.
             if value.get("status") in ("unavailable","stale","failed"):
                 keep={"source","scope","status","period","gas_day","grain","unit",
                       "acquired","reason","kind","limitation","definition"}
                 return {k:usable(v) for k,v in value.items() if k in keep}
-            return {k:usable(v) for k,v in value.items()}
+            return {k:item for k,v in value.items() if not re.search(r"\bGME\b|Gestore dei Mercati Energetici",k,re.I) and (item:=usable(v)) is not None}
         if isinstance(value,list):
-            return [usable(v) for v in value]
+            return [item for v in value if (item:=usable(v)) is not None]
         return value
 
     safe={}
@@ -178,7 +181,8 @@ def model_context(context):
         # attaches market prices to a Run in the future.
         if re.search(r"\bGME\b|Gestore dei Mercati Energetici",key+" "+str(item.get("source","")),re.I):
             continue
-        safe[key]=usable(item)
+        cleaned=usable(item)
+        if cleaned is not None:safe[key]=cleaned
     return safe
 
 
@@ -217,8 +221,8 @@ def verify_metric_bindings(sections, public):
     """
     from .assistant_sources import METRIC_CATALOG, metric_value
     for section in sections:
-        refs=section["references"]
-        if not refs or not all(ref.startswith("src:") for ref in refs):
+        refs=[ref for ref in section["references"] if ref.startswith("src:")]
+        if not refs or len(refs)!=len(section["references"]):
             continue
         text=section["text"]
         for match in _CLAIM.finditer(text):
@@ -303,7 +307,7 @@ def verify_measurements(sections, tools, public):
                           any(abs(amount-value)<=Decimal("0.5").scaleb(-places) for amount,places in forms)}
                 if not matching:
                     raise InvalidSynthesis("La sintesi riporta un valore o un’unità non riscontrabili nelle fonti citate.")
-                if unit=="gwh" and grain and not any(g==grain for _,_,g in matching):
+                if unit in ("gwh","gwh_electric") and grain and not any(g==grain for _,_,g in matching):
                     raise InvalidSynthesis("La sintesi confonde una quantità giornaliera e mensile.")
 
 
