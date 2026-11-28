@@ -112,11 +112,15 @@ def _inventory_rows(text, platform):
         if str(payload.get("last_page")) in ("0","1") and str(payload.get("total",0))=="0":
             raise NoObservation("Nessuna osservazione "+platform)
         raise SourceSchemaError("Copertura vuota "+platform+" non verificabile",code="pagination_invalid")
+    if payload.get("last_page") is None:
+        raise SourceSchemaError("Numero pagine GIE assente",code="pagination_metadata_missing")
     try:
         pages=_page_count(payload.get("last_page"),"last_page")
         total=_page_count(payload["total"],"total") if payload.get("total") is not None else None
     except (ValueError,TypeError):
         raise SourceSchemaError("Metadati di paginazione "+platform+" non validi",code="pagination_invalid") from None
+    if pages==0:
+        raise SourceSchemaError("Numero pagine incompatibile con record presenti",code="pagination_invalid")
     if pages!=1:
         raise SourceSchemaError("Risposta "+platform+" paginata o incompleta",code="pagination_incomplete")
     if len(data)>92 or any(not isinstance(row,dict) for row in data):
