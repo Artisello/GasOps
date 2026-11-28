@@ -142,6 +142,8 @@ def adaptive_select(projections):
         history=common[i-ADAPTIVE_WINDOW:i]
         chosen,_=_adaptive_choice(candidates,history)
         p=candidates[chosen][day]
+        if history[-1]>p.train_end:
+            return None,{**insufficient,"reason":"Origini del backtest non compatibili con le date di selezione."}
         error=abs(p.actual-p.estimate)
         bound=radius(errors)
         if bound is not None:covered.append(error<=bound)
