@@ -300,3 +300,20 @@ def test_health_inconsistent_publication_is_explicit_not_relabelled(network):
     assert h["partial"] and h["data_status"]=="Partial"
     assert h["valid"]==1
     assert frame.observed_at.iloc[0]==(NOW-timedelta(minutes=1)).isoformat()
+
+
+@pytest.mark.parametrize("indicator,status,label,partial",[
+    ("Physical Flow","Confirmed","Confirmed",False),
+    ("Physical Flow","Provisional","Provisional",True),
+    ("Physical Flow","Non indicato","Stato non indicato",True),
+    ("Firm Technical","Non indicato","Non applicabile",False),
+    ("Nomination","Non indicato","Non applicabile",False),
+])
+def test_health_separates_numeric_coverage_and_publication(network,indicator,status,label,partial):
+    frame=dataset(network,[obs(network,indicator=indicator,publication_status=status)])
+    result=observation_health(frame,DAY,DAY,NOW)
+    assert result["valid"]==result["expected"]==1
+    assert result["publication_status"]==label
+    assert result["partial"]==partial
+    result_partial=observation_health(dataset(network,[obs(network,indicator=indicator,publication_status=status)],partial=True),DAY,DAY,NOW)
+    assert result_partial["partial"]

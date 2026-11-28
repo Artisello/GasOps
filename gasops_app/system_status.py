@@ -18,6 +18,7 @@ from .italian_network import (applicable_observations, evidence_status, map_kpis
 from .italian_network_events import iip_events, verified_events
 from .models import Agent, Kind, Run
 from .source_health import session_health, stamp
+from .entsog_publication import classify
 
 BALANCE = (
     ("imports", "Importazioni", "supply"), ("lng", "Send-out GNL", "supply"),
@@ -173,7 +174,7 @@ def _network_measure(bindings, observations, snapshots, day, now, policy, code, 
     for s in snapshots:
         if s.point_direction in points and s.first <= day <= s.last:
             latest[s.point_direction] = s
-    confirmed = all(r.publication_status.casefold() in ("confirmed", "final", "definitive") for r in records)
+    confirmed = all(classify(r.indicator,r.publication_status)=="confirmed" for r in records)
     estimated = any(r.publication_status.casefold() == "estimated" for r in records)
     missing_points = len(values) < len(bindings)
     partial_response = any(s.partial for s in latest.values())
@@ -252,6 +253,9 @@ def _demand(state, day, now, inspections, policy):
     except (ValueError, TypeError, KeyError):
         return tuple(missing(expected) for expected in (3,2,1)), None
     frame, source = checked.usable, bundle.origin
+    from .entsog_publication import srg_class
+    flags=bundle.rows.loc[bundle.rows.period==day.isoformat(),"source_flag"]
+    published=len(flags)==1 and srg_class(flags.iloc[0])=="confirmed"
     def measure(fields):
         if pd.Timestamp(day) not in frame.index or not set(fields) <= set(source.fields):
             return missing(len(fields))
@@ -262,9 +266,9 @@ def _demand(state, day, now, inspections, policy):
         failed = state.get("operational_connections",{}).get("srg",{}).get("failed")
         return Measure(sum(values), "GWh/d", day, source_id, label, source.published_at, retrieved,
             "historical" if day < closed_gas_day(now) else "observed",
-            "stale" if failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours) else "fresh",
+            "stale" if failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours) else "fresh" if published else "partial",
             Coverage(len(fields), len(fields)), "SRG · aggregati settoriali",
-            ("Perimetro SRG, non domanda nazionale certificata",), (bundle.fingerprint,))
+            ("Perimetro SRG, non domanda nazionale certificata",)+(() if published else ("Stato pubblicazione aggregati SRG non confermato",)), (bundle.fingerprint,))
     conventional = measure(("distribution_gwh", "industry_gwh"))
     power = measure(("power_gwh",))
     total = measure(("distribution_gwh", "industry_gwh", "power_gwh"))
@@ -501,7 +505,7 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         current_flow=applicable_observations(observations,binding.point_direction,day,"Physical Flow")
         eligible=(day<=closed and binding.point_direction not in failed_points and latest is not None
                   and not latest.failed and not latest.partial and bool(current_flow)
-                  and all(r.publication_status.casefold() in ("confirmed","final","definitive") for r in current_flow)
+                  and all(classify(r.indicator,r.publication_status)=="confirmed" for r in current_flow)
                   and (day<closed or all(now-r.retrieved_at<=timedelta(hours=policy.network_ttl_hours) for r in current_flow)))
         if flow is not None and eligible and len(baseline) >= policy.baseline_min_days and median(baseline) > 0:
             delta = 100*abs(flow-median(baseline))/median(baseline)

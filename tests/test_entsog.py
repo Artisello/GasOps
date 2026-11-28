@@ -157,3 +157,17 @@ def test_recent_partial_still_rejects_bad_schema_and_conflicting_days():
     payload["meta"]["count"]=6
     with pytest.raises(ValueError,match="Conteggio"):
         parse_month(payload,DAY,DAY+timedelta(days=1),NOW,allow_partial=True)
+
+
+def test_srg_publication_is_bound_to_selected_revision():
+    old=[dict(record(p),lastUpdateDateTime="2026-11-17T07:00:00Z") for p in POINTS]
+    latest=[dict(r,flowStatus="Confirmed",lastUpdateDateTime="2026-11-17T08:00:00Z") for r in old]
+    a=parse_month({"operationalData":old},DAY,DAY,NOW)
+    b=parse_month({"operationalData":old+latest},DAY,DAY,NOW)
+    assert "publication_provisional" in combine([a],DAY,DAY).rows.iloc[0].source_flag
+    assert "publication_confirmed" in combine([a,b],DAY,DAY).rows.iloc[0].source_flag
+    tied=dict(latest[0],flowStatus="Provisional")
+    c=parse_month({"operationalData":latest+[tied]},DAY,DAY,NOW)
+    assert "publication_mixed" in combine([c],DAY,DAY).rows.iloc[0].source_flag
+    assert "publication_mixed" in combine([b,c],DAY,DAY).rows.iloc[0].source_flag
+    assert inspect(combine([c],DAY,DAY),NOW).usable.iloc[0].demand_gwh==3

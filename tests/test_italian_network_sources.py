@@ -197,3 +197,14 @@ def test_iip_exact_facility_matching_cancellation_and_virtual_groups_are_not_geo
     assert unresolved == 3
     events,_=iip_events(network,result,DAY-timedelta(days=15),DAY-timedelta(days=10))
     assert not events
+
+
+def test_publication_ties_are_not_promoted_and_later_revision_is_resolved(binding):
+    old=row(binding,flowStatus="Provisional",lastUpdateDateTime="2026-11-21T10:00:00Z")
+    tied=dict(old,flowStatus="Confirmed")
+    newer=dict(tied,lastUpdateDateTime="2026-11-21T11:00:00Z")
+    result=src.parse_observations([old,tied],binding,DAY,DAY,NOW)[0]
+    assert result.publication_status=="Confirmed | Provisional" and result.value==2
+    pages=[src.parse_observations([r],binding,DAY,DAY,NOW)[0] for r in (old,tied)]
+    assert src.coalesce_records(pages)[0].publication_status=="Confirmed | Provisional"
+    assert src.parse_observations([old,newer],binding,DAY,DAY,NOW)[0].publication_status=="Confirmed"

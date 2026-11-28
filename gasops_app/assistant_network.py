@@ -67,7 +67,9 @@ def collect_network(store, state, now, question, *, day=None):
         return {**source,"scope":measure.scope,"gas_day":measure.gas_day.isoformat(),
                 "acquired":measure.retrieved_at.isoformat(),
                 "status":"stale" if measure.freshness=="stale" and day is None else
-                         "partial" if measure.coverage.valid<measure.coverage.expected else "available",
+                         "partial" if measure.freshness=="partial" or measure.coverage.valid<measure.coverage.expected else "available",
+                "quality_review":measure.freshness=="partial" or bool(measure.warnings),
+                "publication_note":"; ".join(measure.warnings),
                 "coverage":f"{measure.coverage.valid}/{measure.coverage.expected} punti",
                 "values":{measure.source:{"flow_gwh_d":float(measure.value)}}}
 
@@ -83,6 +85,7 @@ def collect_network(store, state, now, question, *, day=None):
     labels={item.id:item.name for item in points}
     values,acquisitions={},[]
     previous_copy=False
+    publication_review=False
     for binding in bindings:
         info=point_intelligence(network,binding.infrastructure_id,observations,chosen,now,
                                 direction=binding.direction,snapshots=snapshots,failures=failed)
@@ -99,11 +102,13 @@ def collect_network(store, state, now, question, *, day=None):
         if any(value is not None for value in flat.values()):
             values[label]={name:float(value) for name,value in flat.items() if value is not None}
             acquisitions.append(info["status"]["oldest"])
+            publication_review |= bool(info["status"].get("partial"))
     if not values:
         result={**missing,"scope":" · ".join(labels.values()),"gas_day":chosen.isoformat()}
         if previous_copy:
             result.update(status="stale",reason="Ultima copia ENTSOG non recente o aggiornamento non riuscito.")
         return result
     return {**source,"gas_day":chosen.isoformat(),"acquired":min(acquisitions).isoformat(),
-            "status":"partial" if len(values)<len(bindings) else "available",
+            "status":"partial" if len(values)<len(bindings) or publication_review else "available",
+            "quality_review":publication_review,
             "coverage":f"{len(values)}/{len(bindings)} punti/direzioni","values":values}

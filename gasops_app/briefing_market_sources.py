@@ -78,7 +78,12 @@ def market_context(bundle,now,*,day=None):
          "kind":"observed","limitation":"Somma dei prelievi dei tre aggregati SRG, non domanda netta, totale nazionale o saldo fisico. Variazione: medie su finestre di sette giorni con almeno cinque coppie." if daily else "Bilancio nazionale mensile; IC_CAL_MG è consumo interno calcolato, non disponibilità fisica. Variazione delle scorte: positiva in accumulo."}
     if daily and "source_flag" in bundle.rows:
         flags=bundle.rows.loc[bundle.rows.period.astype(str).str[:10]==facts["period"],"source_flag"]
-        out["quality_review"]=out["quality_review"] or bool(flags.astype(str).str.contains("discordante|conflitto").any())
+        from .entsog_publication import srg_class,summary
+        classes=[srg_class(v) for v in flags]
+        publication,_=summary(classes)
+        out["publication_status"]=publication
+        out["quality_review"]=out["quality_review"] or not classes or any(c!="confirmed" for c in classes) or bool(flags.astype(str).str.contains("discordante|conflitto").any())
+        out["limitation"]+=" Stato di pubblicazione del giorno: "+publication+"; non equivale a certificazione del bilancio."
     if not daily:
         prices=frame["price_eur_mwh"].dropna()
         provider=next((p for p in o.companions if "price_eur_mwh" in p.fields),None)
