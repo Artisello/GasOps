@@ -24,7 +24,7 @@ def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=Tr
         if r["status"].startswith("Non disponibile") or r["status"]=="Disattivato":return "Non disponibili"
         return "Da verificare"
     visible=[r for r in rows if view=="Tutte" or group(r)==view]
-    if filterable:st.caption(f"{len(visible)}/{len(rows)} serie · stato riferito ai controlli della sessione")
+    if filterable:st.caption(f"{len(visible)}/{len(rows)} serie · sessione e cache persistente")
     if visible:
         enriched=any("state" in r for r in visible)
         st.dataframe([{"Serie":r["source"],"Qualità":r["status"],"Ultimo periodo valido":r["latest"],
@@ -51,24 +51,26 @@ def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=Tr
 def panel():
     now=utc_now()
     st.subheader("Qualità e affidabilità dei dati")
-    st.caption("Controllo della sessione · distinto dal report del monitor automatico")
+    st.caption("Sessione e cache persistente · nessuna nuova interrogazione dei provider")
+    state=dict(st.session_state)
     try:
         from .italian_network_page import assets,bundled_interruptions
         from .gas_data import collect
         from .session import database
         from .operational_acquisition import journal
         store=database()
-        state=dict(st.session_state,operational_acquisition=journal(store))
+        from .source_hydration import hydrate
+        state=hydrate(dict(st.session_state,operational_acquisition=journal(store)),store,now)
         network,_,snapshots=assets()
         frame=collect(network,snapshots,state,now,store=store,interruptions=(bundled_interruptions(),))
         rows=session_health(state,now,gas_rows=frame)
     except (OSError,ValueError,KeyError):
-        rows=session_health(st.session_state,now)
+        rows=session_health(state,now)
         st.caption("Dati della mappa non disponibili per il controllo.")
     render_rows(rows)
     with st.expander("Coerenza tra acquisizioni · ENTSOG"):
         st.caption("Stesso aggregato termoelettrico SRG, stesso giorno gas: serie mercato vs contesto Terna. Non confronto gas/elettricità e non fonte indipendente.")
-        try:paired=compare_srg(st.session_state,now)
+        try:paired=compare_srg(state,now)
         except (ValueError,KeyError,TypeError,AttributeError,ArithmeticError):paired=[]
         if paired:
             bad=sum(r["status"]=="Discordante" for r in paired)
