@@ -1,5 +1,6 @@
 """Bounded evidence projection and structured response validation."""
 from decimal import Decimal, InvalidOperation
+from datetime import date
 import re
 from .supervisor import ModelUnavailable
 from .models import AGENT_LABELS, Agent
@@ -219,7 +220,7 @@ def verify_metric_bindings(sections, public):
     sources. Complex agent calculations and ambiguous prose still go through
     the existing numeric checks. No extra inference call.
     """
-    from .assistant_sources import METRIC_CATALOG, metric_value
+    from .assistant_sources import METRIC_CATALOG, metric_value, ACER, PRICE, query_days, query_months
     for section in sections:
         refs=[ref for ref in section["references"] if ref.startswith("src:")]
         if not refs or len(refs)!=len(section["references"]):
@@ -246,12 +247,37 @@ def verify_metric_bindings(sections, public):
                 forms=_decimal_forms(match["number"])
             except InvalidOperation:
                 continue
+            # Bind a single explicit period to a single directly labelled
+            # quantity in the same clause. Multi-claim comparisons are left
+            # to the existing deterministic comparison path.
+            bounds=[0]+[m.end() for m in re.finditer(r"(?<=[.!?;])\s+|\n+",text)]+[len(text)]
+            left=max(b for b in bounds if b<=match.start())
+            right=min(b for b in bounds if b>=match.end())
+            clause=text[left:right]
+            days=query_days(clause)
+            months=query_months(clause)
+            single=len(list(_CLAIM.finditer(clause)))==1
+            period=days[0] if single and days and len(days)==1 and not months else None
+            month=months[0] if single and not days and len(months)==1 else None
             values=[]
             for source,metric in candidates:
                 for ref in refs:
                     key=ref[4:]
                     if key==source or source=="AGSI+" and key.startswith("AGSI+ ·"):
-                        value=metric_value(source,public.get(key,{}),metric)
+                        item=public.get(key,{})
+                        observation=item.get("values",{}).get(metric.field,{}) if source==ACER else item
+                        if period or month:
+                            raw=observation.get("period") or observation.get("gas_day")
+                            try:
+                                actual=date.fromisoformat(raw)
+                            except (ValueError,TypeError):
+                                continue
+                            # CMEM,m and Eurostat monthly values are not daily quotes.
+                            monthly=source==PRICE or _grain(metric.unit)=="mese" or _grain(item.get("grain"))=="mese"
+                            if period and actual!=(period.replace(day=1) if monthly and period.day==1 else period):continue
+                            if period and monthly and period.day!=1:continue
+                            if month and (not monthly or actual!=month):continue
+                        value=metric_value(source,item,metric)
                         if value is not None:
                             values.append(Decimal(str(value)))
             if not any(abs(amount-value)<=Decimal("0.5").scaleb(-places)
@@ -266,7 +292,7 @@ def verify_event_semantics(sections, public):
     for section in sections:
         # Keep this narrow: "nessun evento documentato" and explicit limits
         # are valid, unlike a categorical count of actual active outages.
-        for sentence in re.split(r"(?<=[.!?;])\s+|\n+",section["text"]):
+        for sentence in re.split(r"(?<=[.!?;])\s+|\n+|\b(?:ma|però|tuttavia)\b",section["text"],flags=re.I):
             if re.search(r"\b(?:non\s+(?:è|sono|si\s+può|possiamo)|non\s+dimostra|non\s+significa|non\s+implica|non\s+prova|non\s+equivale)\b",sentence,re.I):
                 # Do not exempt the specific categorical phrase "non ci sono".
                 if not re.search(r"\bnon\s+ci\s+sono\b",sentence,re.I):
