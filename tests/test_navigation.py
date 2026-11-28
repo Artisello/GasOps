@@ -35,3 +35,20 @@ def test_sidebar_navigation_home_unique_and_current_route(monkeypatch,active,dem
     assert len([key for key in keys if key.endswith("_active")])==1
     assert keys[order.index(active)].endswith("_active")
     assert groups==[("Altri strumenti",active in (4,5,6,8,9))]
+
+
+def test_unassigned_route_remains_discoverable(monkeypatch):
+    pages=[SimpleNamespace(url_path=path) for path in ("","operations","future-route")]
+    rendered=[];groups=[]
+    @contextmanager
+    def container(**kwargs):yield
+    @contextmanager
+    def expander(label,*,expanded=False):
+        groups.append(expanded)
+        yield
+    monkeypatch.setattr(navigation.st,"container",container)
+    monkeypatch.setattr(navigation.st,"expander",expander)
+    monkeypatch.setattr(navigation.st,"page_link",lambda page,**kwargs:rendered.append(page.url_path))
+    navigation.sidebar_navigation(pages,pages[-1])
+    assert rendered==["","operations","future-route"]
+    assert groups==[True]
