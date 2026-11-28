@@ -52,3 +52,42 @@ def audit(row):
                 "tolerance_gwh_d":float(TOLERANCE),
                 "consistency":state,
                 "opposite_sign_matches":bool(state=="discrepancy" and abs(reverse)<=TOLERANCE)}
+
+
+def audit_window(result,expected,now):
+    """One bounded row per expected date; never mix editions or aggregate scopes."""
+    from .freshness import timestamp
+    from collections import Counter
+    expected=tuple(sorted(set(expected)))[-14:]
+    result=result or {}
+    frame=result.get("frame") if result.get("scope")=="IT" else None
+    groups={}
+    if frame is not None and "gas_day" in frame:
+        groups={day:group.to_dict("records") for day,group in frame.loc[frame.gas_day.isin(expected)].groupby("gas_day")}
+    rows=[]
+    for day in expected:
+        at=timestamp(result.get("acquired_by_day",{}).get(day,result.get("acquired")))
+        items=groups.get(day,[])
+        entry={"gas_day":day.isoformat(),"retrieved_at":None,"publication_status":None}
+        if not items:
+            entry["consistency"]="not_received"
+        elif at is None or at>now:
+            entry["consistency"]="invalid_vintage"
+        else:
+            entry["retrieved_at"]=at.isoformat()
+            candidates=[]
+            for item in items:
+                status=item.get("status")
+                status=status if isinstance(status,str) and status in ("C","E","N") else None
+                candidates.append({"publication_status":status,**audit(item)})
+            if any(item!=candidates[0] for item in candidates[1:]):
+                entry["consistency"]="conflicting_records"
+            else:
+                entry.update(candidates[0])
+        rows.append(entry)
+    counts=Counter(row["consistency"] for row in rows)
+    return {"scope":"IT","unit":"GWh/d","tolerance_gwh_d":float(TOLERANCE),
+            "expected":len(expected),"checked":counts["consistent"]+counts["discrepancy"],
+            "counts":dict(sorted(counts.items())),
+            "opposite_sign_candidates":sum(row.get("opposite_sign_matches",False) for row in rows),
+            "rows":rows}
