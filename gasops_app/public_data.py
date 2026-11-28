@@ -21,14 +21,14 @@ VALIDATION_ERRORS = (ValueError, TypeError, KeyError, IndexError, OverflowError)
 
 class SourceSchemaError(ValueError):
     """Controlled validation detail; messages must be static and contain no raw data."""
-    def __init__(self, message, *, code=None):
+    def __init__(self, message="", *, code=None):
         super().__init__(message)
         self.diagnostic_code=code
 
 
 class SourceUnavailable(RuntimeError):
     """La fonte non ha restituito dati validi e la cache non è utilizzabile."""
-    def __init__(self, message, *, code=None, http_status=None):
+    def __init__(self, message="", *, code=None, http_status=None):
         super().__init__(message)
         self.diagnostic_code=code
         self.http_status=http_status
@@ -45,7 +45,7 @@ class SourceNoObservation(SourceUnavailable):
 DIAGNOSTIC_CODES=frozenset(("rate_limit","access_denied","timeout","connection","http_error",
                             "validation_or_unavailable","no_observation","deferred","unknown",
     "invalid_json","invalid_encoding","redirect_blocked","response_too_large","provider_error",
-    "schema_missing_field","schema_invalid_shape","pagination_incomplete","pagination_invalid",
+    "schema_missing_field","schema_invalid_shape","pagination_incomplete","pagination_invalid","pagination_metadata_missing",
     "record_count_mismatch","scope_mismatch","period_mismatch","invalid_date","invalid_status",
     "invalid_number","conflicting_records","credentials_missing","invalid_request"))
 
@@ -65,6 +65,7 @@ def acquisition_error_code(error):
     if status==429:return "rate_limit"
     if status in (401,403):return "access_denied"
     if type(status) is int:return "http_error"
+    if isinstance(error,requests.RequestException):return "connection"
     # Only controlled adapter messages can supply textual error codes.
     if isinstance(error,(SourceUnavailable,SourceSchemaError,str)):
         reason=str(error).casefold()
