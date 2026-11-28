@@ -16,6 +16,7 @@ from .data import Bundle, ROOT, ROME, jrc_archive, synthetic
 from .forecast import AUTOMATIC, MODEL_CHOICES, ModelChoice
 from .italiano import MODALITA, MODELLI
 from .llm import CompatibleReasoner, configuration
+from .provider_resilience import SynthesisCache, snapshot as provider_snapshot
 from .supervisor import ModelUnavailable
 from .mensile import load_monthly
 from .entsog import load as load_daily
@@ -177,7 +178,16 @@ def ai_controls(*, prefix="sidebar") -> None:
                            "Non è il saldo della quota del provider.")
             else:
                 st.caption("Contatore non disponibile: richieste AI bloccate. Se persiste, riavvia l’app.")
-        if st.button("Test connessione AI",key=prefix+"_llm_probe",disabled=not budget_ready):
+        provider=provider_snapshot(config)
+        cooldown=provider.get("cooldown_seconds",0)
+        if provider:
+            requests_left=provider.get("remaining_requests")
+            tokens_left=provider.get("remaining_tokens")
+            age=provider["header_age_seconds"]
+            st.caption(f"Ultima risposta Groq ({age} s fa) · richieste/giorno residue: {requests_left if requests_left is not None else 'N/D'} · token/min residui: {tokens_left if tokens_left is not None else 'N/D'}. Non sono quote in tempo reale.")
+        if cooldown:
+            st.caption(f"Groq in pausa per {cooldown} s · report locali disponibili.")
+        if st.button("Test connessione AI",key=prefix+"_llm_probe",disabled=not budget_ready or bool(cooldown)):
             try:
                 CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request).probe()
                 st.session_state["llm_probe_result"]=(config.model,True,"Connessione e risposta JSON con riferimento verificate (test sintetico).")
@@ -236,7 +246,14 @@ def assistant_reasoner() -> CompatibleReasoner | None:
         config=_configuration()
     except ValueError:
         return None
-    return CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request) if config else None
+    if not config:return None
+    cache=None
+    if config.groq:
+        cache=st.session_state.get("assistant_validated_synthesis_v1")
+        if not isinstance(cache,SynthesisCache):
+            cache=SynthesisCache()
+            st.session_state["assistant_validated_synthesis_v1"]=cache
+    return CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache)
 
 
 def activate_ai(model_name: str) -> None:

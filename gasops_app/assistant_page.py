@@ -46,6 +46,7 @@ def _clear():
     st.session_state.pop(SELECTED,None)
     st.session_state.pop(CONTEXT,None)
     st.session_state.pop("assistant_gme_readouts_v1",None)
+    st.session_state.pop("assistant_validated_synthesis_v1",None)
 
 
 def _previous_turn():

@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
+from hashlib import sha256
 import os
 from time import perf_counter
 from urllib.parse import urlsplit
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .models import Agent, Result, Run, Citation
+from . import provider_resilience as resilience
 from .market import demand_trend_question, demand_readout
 from .assistant_sources import citation_requirements, missing_citations, query_day
 from .supervisor import Call, Tool, ModelUnavailable
@@ -104,9 +106,13 @@ def _evidence(results: Mapping[Agent, Result], *, external=False) -> dict:
 
 
 class CompatibleReasoner:
-    def __init__(self, config: LLMConfig, reserve=None):
+    def __init__(self, config: LLMConfig, reserve=None, synthesis_cache=None):
         self.config = config
         self.reserve = reserve
+        self.synthesis_cache=synthesis_cache
+        self.synthesis_cache_hits=0
+        self.provider_blocked=0
+        self.completion_budget=0
         self.calls = 0
         self.usage_reports = []
         self.request_bytes = 0
@@ -141,6 +147,10 @@ class CompatibleReasoner:
                 body["max_completion_tokens"]=768 if self.config.model in {"openai/gpt-oss-120b","openai/gpt-oss-20b"} else 384
             else:
                 body["max_tokens"]=384
+        if (self.config.groq and self.config.model in {"openai/gpt-oss-120b","openai/gpt-oss-20b"}
+                and not tools and messages[0].get("content")==SYNTHESIS_SYSTEM
+                and "Rispondi in 2–4 frasi:" in messages[-1].get("content","").split("\n{",1)[0]):
+            body["max_completion_tokens"]=1536
         if tools:
             body["tools"] = [{
                 "type": "function",
@@ -151,6 +161,10 @@ class CompatibleReasoner:
         size=len(json.dumps(body).encode("utf-8"))
         if size>32_000 or self.calls>=3:
             raise ModelUnavailable("Limite interno della richiesta AI raggiunto.")
+        cooldown=resilience.snapshot(self.config).get("cooldown_seconds",0)
+        if cooldown:
+            self.provider_blocked+=1
+            raise ModelUnavailable(f"Limite del provider raggiunto. Pausa Groq: riprova tra {cooldown} s; calcoli locali disponibili.")
         if self.reserve is not None:
             try:
                 accepted=self.reserve()
@@ -159,12 +173,17 @@ class CompatibleReasoner:
             if not accepted:
                 raise ModelUnavailable("Quota interna AI raggiunta. Usa il report deterministico.")
         self.calls+=1
+        self.completion_budget+=body.get("max_completion_tokens",body.get("max_tokens",0))
         self.request_bytes+=size
         headers = {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
         started=perf_counter()
         try:
             with requests.post(self.config.endpoint, json=body, headers=headers, timeout=(3, 15),
                                allow_redirects=False, stream=True) as response:
+                resilience.observe(self.config,response.status_code,getattr(response,"headers",{}))
+                if response.status_code == 429 and self.config.groq:
+                    cooldown=resilience.snapshot(self.config).get("cooldown_seconds",0)
+                    raise ModelUnavailable(f"Limite del provider raggiunto. Pausa Groq: riprova tra {cooldown} s; calcoli locali disponibili.")
                 if response.status_code != 200:
                     reasons={401:"Chiave API non valida.",403:"Accesso al modello non autorizzato.",
                              429:"Limite del provider raggiunto.",402:"Credito API insufficiente.",
@@ -197,6 +216,9 @@ class CompatibleReasoner:
     def usage_summary(self):
         out={"calls":self.calls,"reported_calls":len(self.usage_reports),"request_bytes":self.request_bytes,
              "format_retries":self.format_retries,"provider_elapsed_ms":self.provider_elapsed_ms}
+        if self.provider_blocked:out["provider_blocked"]=self.provider_blocked
+        if self.synthesis_cache_hits:out["synthesis_cache_hits"]=self.synthesis_cache_hits
+        if self.completion_budget:out["completion_budget"]=self.completion_budget
         if self.usage_reports:
             for key in ("prompt_tokens","completion_tokens","total_tokens"):
                 out[key]=sum(r[key] for r in self.usage_reports)
@@ -365,8 +387,16 @@ class CompatibleReasoner:
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
             instruction+="\nFonti pertinenti obbligatorie: "+", ".join(required_codes)+". Per ognuna usa un dato specifico con periodo, unità e perimetro, oppure spiega la lacuna se non disponibile/non recente; cita il codice nei riferimenti. Non limitarti a elencare i nomi delle fonti. Non inventare correlazioni, causalità o confronti fra granularità diverse."
+        messages=[{"role":"system","content":SYNTHESIS_SYSTEM}, {"role":"user","content":f"{instruction}\n{evidence}"}]
+        cache=self.synthesis_cache if self.config.groq and not repair else None
+        cache_key=sha256(json.dumps([resilience.identity(self.config),str(as_of),messages],ensure_ascii=False,separators=(",",":")).encode()).hexdigest() if cache is not None else None
+        cached=cache.get(cache_key) if cache is not None else None
         try:
-            response = self._chat([{"role":"system","content":SYNTHESIS_SYSTEM}, {"role": "user", "content": f"{instruction}\n{evidence}"}])
+            if cached is not None:
+                self.synthesis_cache_hits+=1
+                response={"content":cached}
+            else:
+                response=self._chat(messages)
         except requests.Timeout:
             raise ModelUnavailable("Tempo di risposta del provider superato.") from None
         except requests.RequestException:
@@ -389,6 +419,7 @@ class CompatibleReasoner:
                 raise InvalidSynthesis("Sintesi AI priva di riferimenti alle fonti pertinenti.")
             verify_measurements(sections,allowed,public)
             self.last_sections=sections
+            if cache is not None and cached is None:cache.put(cache_key,content)
             narrative="\n\n".join(SECTION_TITLES[section["id"]]+": "+section["text"] for section in sections)
             return narrative,[Agent(ref) for ref in refs if ref in valid_ids]
         # Compatibility with older OpenAI-compatible models returning flat JSON.
@@ -403,6 +434,7 @@ class CompatibleReasoner:
         # Preserve public source references in the compatibility format too.
         if repair or any(ref in source_ids for ref in refs):
             self.last_sections=[{"id":ids[0],"text":narrative.strip(),"references":refs}]
+        if cache is not None and cached is None:cache.put(cache_key,content)
         return narrative.strip(),cited
 
     def plan_dataset(self, question, manifest):
