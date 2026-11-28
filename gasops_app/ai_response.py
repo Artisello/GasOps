@@ -302,10 +302,28 @@ def verify_event_semantics(sections, public):
                     raise InvalidSynthesis("La copertura degli avvisi non dimostra l’assenza di eventi o indisponibilità.")
 
 
+def verify_observation_semantics(sections,tools,public):
+    """Narrow guard against promoting explicitly labelled model outputs to observations."""
+    nonobserved={"forecast","estimated","simulation","synthetic"}
+    for section in sections:
+        refs=section["references"]
+        if not refs:continue
+        def not_observed(ref):
+            if ref.startswith("src:"):
+                return str(public.get(ref[4:],{}).get("kind","")).casefold() in nonobserved
+            return ref in (Agent.FORECAST.value,Agent.SCENARIO.value)
+        if not all(not_observed(ref) for ref in refs):continue
+        for match in _CLAIM.finditer(section["text"]):
+            prefix=section["text"][max(0,match.start()-120):match.start()]
+            if re.search(r"\b(?:consum[oi]|preliev[oi]|domanda|carico|produzione|valore)\s+(?:effettiv[oaie]|osservat[oaie]|consuntiv[oaie]|real[ei])\s*(?:(?:è|sono)\s*(?:pari\s+a\s*)?|[:=])?\s*$",prefix,re.I):
+                raise InvalidSynthesis("Una previsione o simulazione non è un’osservazione consuntiva.")
+
+
 def verify_measurements(sections, tools, public):
     """Check unit-bearing figures against the sources cited in each section."""
     verify_price_semantics(sections,public)
     verify_event_semantics(sections,public)
+    verify_observation_semantics(sections,tools,public)
     verify_metric_bindings(sections,public)
     measurements={"src:"+name:_source_measurements(name,item) for name,item in public.items()}
     for agent,item in tools.items():
