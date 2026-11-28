@@ -1,0 +1,205 @@
+"""Frozen operational briefing from the existing read-only system status.
+
+The briefing is an evidence snapshot, not an instruction to dispatch gas.
+No provider refresh, LLM invocation or extra model fit.
+"""
+from datetime import timedelta
+from math import isfinite
+
+from .gas_calendar import closed_gas_day
+from .models import Agent,Kind
+from .italiano import numero
+
+VERSION=1
+KEY="operational_report_v1"
+MAX_ALERTS=5
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _number(value):
+    try:
+        if isinstance(value,bool):return None
+        v=float(value)
+        return v if isfinite(v) else None
+    except (ValueError,TypeError,OverflowError):
+        return None
+
+
+def _measure(m):
+    return {"value":_number(m.value),"unit":m.unit,"period":_iso(m.gas_day),
+            "source":m.source,"source_id":m.source_id,"scope":m.scope,
+            "status":m.status,"freshness":m.freshness,
+            "valid":m.coverage.valid,"expected":m.coverage.expected,
+            "published":_iso(m.observed_at),"acquired":_iso(m.retrieved_at),
+            "evidence_ids":list(m.evidence_ids)}
+
+
+def _comparable(current,previous,day):
+    return (current["value"] is not None and previous["value"] is not None
+            and current["period"]==day.isoformat()
+            and previous["period"]==(day-timedelta(days=1)).isoformat()
+            and all(current[k]==previous[k] for k in ("source_id","scope","unit","expected"))
+            and all(r["status"] in ("observed","historical") and r["freshness"]=="fresh"
+                    and r["expected"]>0 and r["valid"]==r["expected"] for r in (current,previous)))
+
+
+def _indicators(status):
+    return {"demand":("Prelievi SRG",status.demand_actual),
+            "entry":("Ingressi frontiere mappate",status.entry_flow_observed),
+            "lng":("Send-out GNL",status.lng_sendout),
+            "storage":("Giacenza stoccaggi",status.storage_level)}
+
+
+def _alert(f):
+    return {"id":f.id,"category":f.category,"rule":f.rule,"text":f.description,
+            "value":_number(f.observed_value),"unit":f.unit,"threshold":_number(f.threshold),
+            "source_id":f.source_id,"acquired":_iso(f.retrieved_at),
+            "published":_iso(f.observed_at),"evidence_ids":list(f.evidence_ids)}
+
+
+def project(status,previous,now):
+    day=status.gas_day
+    if day!=closed_gas_day(now) or previous.gas_day!=day-timedelta(days=1):
+        raise ValueError("Giorni gas non allineati")
+    indicators=[]
+    earlier=_indicators(previous)
+    for key,(label,measure) in _indicators(status).items():
+        current,before=_measure(measure),_measure(earlier[key][1])
+        comparable=_comparable(current,before,day)
+        delta=current["value"]-before["value"] if comparable else None
+        if delta is not None and not isfinite(delta):delta=None
+        indicators.append({"id":key,"label":label,**current,
+                           "delta_d1":delta,"d1":before if comparable else None})
+    # Explicitly document the limited scope; no national event total.
+    monitoring=status.event_monitoring
+    counts={c:sum(f.category==c for f in status.attention) for c in ("quality","deviation","capacity","event")}
+    operational=[f for f in status.attention if f.category in ("deviation","capacity","event")]
+    ordered=sorted(operational,key=lambda f:({"event":0,"capacity":1,"deviation":2}[f.category],f.id))
+    components=[{"id":c.id,"label":c.label,**_measure(c.measure)} for c in status.components]
+    return {"version":VERSION,"status":"available" if status.source_coverage.valid or any(i["value"] is not None for i in indicators) else "unavailable",
+            "captured_at":now.isoformat(),"gas_day":day.isoformat(),"source_status":status.source_status,
+            "balance":{"valid":status.source_coverage.valid,"expected":status.source_coverage.expected,
+                       "reconcilable":status.reconcilable,"message":status.balance_message,
+                       "components":components},
+            "indicators":indicators,"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
+            "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
+            "events":{"status":monitoring.get("status","unavailable"),
+                      "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
+                      "iip_status":monitoring.get("iip_status","unavailable"),
+                      "documented_count":monitoring.get("documented_count"),"active_event_count":None},
+            "limitation":"Solo evidenze già acquisite; perimetro mappato, non bilancio nazionale certificato. Gli scostamenti non dimostrano cause o interruzioni."}
+
+
+def capture(run,store,state,now):
+    """Use one bounded cache read and the existing status/quality rules."""
+    day=closed_gas_day(now)
+    absent={"version":VERSION,"status":"unavailable","captured_at":now.isoformat(),"gas_day":day.isoformat()}
+    if run.source.kind not in (Kind.LIVE,Kind.HISTORICAL) or run.source.archive:
+        return {**absent,"reason":"Base dimostrativa o archivio storico: nessuna fotografia corrente associata."}
+    from .italian_network import load_network_assets
+    from .gas_data import source_context, MAP_STATE
+    from .balancing_cockpit import inventory_state
+    from .operational_acquisition import journal,failures
+    from .system_status import build_status
+    network=load_network_assets()
+    window=source_context(network,(),state,now,store=store,first=day-timedelta(days=29),last=day)
+    saved=journal(store)
+    base=inventory_state(window,state,None,history=True)
+    base["operational_acquisition"]=saved
+    def for_day(d):
+        local=dict(base)
+        local.pop("last_briefing",None)
+        local.pop("last_run",None)
+        failed=failures(saved,d)
+        old=base.get(MAP_STATE,{})
+        local[MAP_STATE]={**old,"failures":{**old.get("failures",{}),**dict.fromkeys(failed,True)}}
+        local["operational_connections"]={"srg":{"failed":"srg" in failed}}
+        for name,key in (("agsi","AGSI+_IT"),("alsi","ALSI_IT")):
+            if name in failed and key in local:
+                local[key]={**local[key],"error":"Aggiornamento non riuscito"}
+        # Forecasts in the status are not used in this projection: the
+        # report's own model output is shown separately.
+        return build_status(network,window["snapshots"],local,now,gas_day=d,interruptions=window["interruptions"])
+    return project(for_day(day),for_day(day-timedelta(days=1)),now)
+
+
+def lines(run):
+    """One shared compact, human-readable snapshot for UI and export."""
+    data=run.assumptions.get(KEY)
+    if not data:return []
+    out=["Giorno gas "+data["gas_day"]+" · fotografia "+data["captured_at"]]
+    if "balance" not in data:
+        return out+[data.get("reason","Fotografia operativa non disponibile.")]
+    b=data["balance"];e=data["events"]
+    out.append(f'Bilancio: {b["valid"]}/{b["expected"]} componenti disponibili. '+b["message"]+".")
+    for row in data["indicators"]:
+        if row["value"] is None:continue
+        label=row["label"]+": "+numero(row["value"],1)+" "+row["unit"]+" · "+row["period"]+" · "+row["source"]
+        if row["period"]!=data["gas_day"]:label+=" · periodo precedente"
+        if row["status"]=="estimated":label+=" · stima"
+        if row["freshness"]=="stale":label+=" · copia non recente o aggiornamento fallito"
+        elif row["freshness"]!="fresh":label+=" · dato da verificare"
+        if row["valid"]!=row["expected"]:label+=f' · {row["valid"]}/{row["expected"]} osservazioni'
+        if row["delta_d1"] is not None:label+=" · D−1 "+numero(row["delta_d1"],1,signed=True)+" "+row["unit"]
+        out.append(label)
+    state={"unavailable":"non disponibile","partial":"parziale","complete_mapped_scope":"verificato nel perimetro mappato"}.get(e["status"],"non verificato")
+    out.append(f'Monitoraggio eventi {state} · ENTSOG {e["valid"]}/{e["expected"]} punti/direzioni · IIP {e["iip_status"]}. Totale eventi attivi non determinabile.')
+    if data["attention_counts"]["quality"]:
+        out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
+    for item in data["attention"][:2]:
+        out.append("Attenzione: "+item["text"]+" · "+item["source_id"])
+    return out
+
+
+def priorities(run):
+    data=run.assumptions.get(KEY,{})
+    result=[]
+    if any(f.severity=="high" for f in run.findings):
+        result.append("Verificare i rilievi ad alta priorità dell’analisi.")
+    if data.get("status")!="available" or not data.get("balance",{}).get("reconcilable"):
+        result.append("Completare e verificare le componenti del bilancio mancanti o non confrontabili.")
+    if data.get("events",{}).get("status")!="complete_mapped_scope":
+        result.append("Verificare copertura ENTSOG e avvisi IIP; non inferire assenza di eventi.")
+    if data.get("attention"):
+        result.append("Controllare le evidenze degli scostamenti e degli avvisi pubblicati, senza dedurre cause non documentate.")
+    forecast=run.results.get(Agent.FORECAST)
+    validation=forecast.values.get("forecast",{}).get("selection_validation",{}) if forecast and forecast.status=="completed" else {}
+    if validation.get("status")=="evaluated" and (not validation.get("beats_baseline") or validation.get("deterioration")):
+        result.insert(0,"Verificare la previsione rispetto al riferimento stagionale e agli errori recenti.")
+    return result[:3]
+
+
+def forecast_line(run):
+    result=run.results.get(Agent.FORECAST)
+    if any(f.id in ("forecast-timing","forecast-interval","market-gap") and f.severity=="high" for f in run.findings):
+        return "Previsione: da verificare prima dell’utilizzo (validazione indipendente)."
+    forecast=result.values.get("forecast",{}) if result and result.status=="completed" else {}
+    points=forecast.get("points",[])
+    if not points or _number(points[0].get("estimate")) is None:
+        return "Previsione: non disponibile."
+    point=points[0]
+    unit="GWh/mese" if run.source.grain=="monthly" else "GWh/giorno gas"
+    label="Stima da dati storici o non recenti" if run.source.archive or run.source.refresh_failed or any(f.id=="stale" for f in run.findings) else "Stima"
+    if run.source.kind==Kind.SYNTHETIC:label="Stima dimostrativa"
+    text=label+": "+numero(point["estimate"],1)+" "+unit+" · "+point["period"]+" · "+run.source.name
+    validation=forecast.get("selection_validation",{})
+    if validation.get("status")=="evaluated":
+        text+=" · MAE verifica "+numero(validation["test_mae"],1)+" "+unit
+        if not validation.get("beats_baseline"):text+=" · non supera riferimento stagionale"
+    elif validation.get("status")=="insufficient":
+        text+=" · selezione non verificabile"
+    return text+"."
+
+
+def render(run):
+    import streamlit as st
+    st.markdown("**Lettura operativa · regole locali**")
+    for line in lines(run):st.text(line)
+    st.text(forecast_line(run))
+    st.markdown("**Priorità di verifica**")
+    for i,priority in enumerate(priorities(run),1):st.text(f"{i}. {priority}")
+    with st.expander("Evidenze della fotografia operativa"):
+        st.json(run.assumptions[KEY],expanded=False)

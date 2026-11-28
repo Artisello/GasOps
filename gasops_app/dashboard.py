@@ -394,7 +394,14 @@ def _briefing_panel(selection) -> None:
             if run.mode=="Deterministic" and run.assumptions.get("ai_mode_reason"):
                 st.caption(str(run.assumptions["ai_mode_reason"])+".")
             public=run.assumptions.get("public_operational_context") or {}
-            if actual_ai:
+            from .operational_reporting import KEY, render as operational_render
+            snapshot=run.assumptions.get(KEY)
+            if snapshot:
+                operational_render(run)
+                if actual_ai:
+                    with st.expander("Sintesi AI · interpretazione"):
+                        ai_readout(run,usage=False)
+            elif actual_ai:
                 st.markdown("**Sintesi AI**")
                 if run.ai_sections:
                     ids={section["id"] for section in run.ai_sections}
@@ -413,7 +420,7 @@ def _briefing_panel(selection) -> None:
                 st.markdown("**Priorità di verifica**")
                 for i,priority in enumerate(priorities,1):
                     st.text(f"{i}. {priority}")
-            with st.expander("Indicatori e dati del bollettino",expanded=not actual_ai):
+            with st.expander("Indicatori e dati del bollettino",expanded=not actual_ai and not snapshot):
                 st.caption("Snapshot alla generazione · i valori possono differire dalla panoramica aggiornata.")
                 _briefing_highlights(run)
                 _briefing_market_context(public)
