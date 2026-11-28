@@ -239,6 +239,9 @@ def merge_observations(snapshots):
                     versions = tuple({"value":str(o.value) if o.value is not None else None,
                         "observed_at":o.observed_at,"source_id":o.source_id} for o in (a,b) if o is not None)
                     row = replace(row,value=None,quality_status="conflict",revisions=(*row.revisions,*versions))
+                if a is not None and b is not None and a.value==b.value:
+                    from .entsog_publication import combine_status
+                    row=replace(row,publication_status=combine_status((a.publication_status,b.publication_status)))
                 combined.append(row)
             incoming = tuple(combined)
         releases[release] = incoming
@@ -300,16 +303,19 @@ def evidence_status(records, day, now, *, complete=False, failed=False, current_
                 if stamp.tzinfo is not None:publications.append(stamp.astimezone(timezone.utc))
             except (ValueError,AttributeError):pass
     historical=(current_day is not None and day<current_day) or now-oldest>timedelta(hours=12)
-    confirmed=all(o.publication_status.casefold() in ("confirmed","final","definitive") for o in records)
+    from .entsog_publication import classify,summary
+    classes=[classify(o.indicator,o.publication_status) for o in records]
+    publication,publication_counts=summary(classes)
+    confirmed=all(v in ("confirmed","not_applicable") for v in classes)
     future = newest > now or (current_day is not None and day > current_day)
     status="Storico" if historical else "Aggiornato" if complete and confirmed and not failed and not future else "Parziale"
     temporal=temporal_evidence(now=now,gas_day=day,current_day=current_day,valid=len(records),expected=len(records),
         period_from=min(o.period_from for o in records),period_to=max(o.period_to for o in records),
         published_at=max(publications) if publications else None,retrieved_at=oldest,
         failed=failed,partial=not complete or not confirmed or future,
-        publication_status="Confirmed" if confirmed else "Non confermato")
+        publication_status=publication)
     return {**temporal,"status":status,"oldest":oldest,"newest":newest,"age":max(timedelta(0),now-oldest),
-            "published_oldest":min(publications) if publications else None,
+            "publication_counts":publication_counts,"published_oldest":min(publications) if publications else None,
             "published_newest":max(publications) if publications else None,"failed":failed,"complete":complete}
 
 
