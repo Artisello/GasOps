@@ -14,6 +14,7 @@ from .public_data import SourceUnavailable,cached_only
 
 PRICE_STATE="health_arera_cache_v1"
 HYDRATED="health_hydrated_sources_v1"
+PRICE_BUNDLE="health_arera_prior_bundle_v1"
 ERRORS=(ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,OSError,sqlite3.Error,SourceUnavailable)
 
 
@@ -73,6 +74,7 @@ def hydrate(state,store,now):
     out=dict(state)
     bundles=dict(state.get(BUNDLES,{}))
     out[BUNDLES]=bundles
+    out[PRICE_BUNDLE]=bundles.get("monthly")
     hydrated=set()
     with cached_only():
         try:
@@ -111,6 +113,17 @@ def hydrate(state,store,now):
                 out["acer_lng_result_v1"]=item
                 hydrated.add("acer")
         except ERRORS:pass
+        for platform in ("AGSI+","ALSI"):
+            key=platform+"_IT"
+            saved=state.get(key,{})
+            if saved.get("result") is not None:continue
+            try:
+                from .gas_data import cached_national_inventory
+                item=cached_national_inventory(store,platform,now)
+                if item:
+                    out[key]={**saved,"result":{**item,"cached":True}}
+                    hydrated.add(platform)
+            except ERRORS:pass
         from .weather_source import STATE,enabled
         if enabled(state):
             weather=dict(state.get(STATE,{}))
