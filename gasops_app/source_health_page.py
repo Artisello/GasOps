@@ -53,6 +53,7 @@ def panel():
     st.subheader("Qualità e affidabilità dei dati")
     st.caption("Sessione e cache persistente · nessuna nuova interrogazione dei provider")
     state=dict(st.session_state)
+    inspections={}
     try:
         from .italian_network_page import assets,bundled_interruptions
         from .gas_data import collect
@@ -60,12 +61,12 @@ def panel():
         from .operational_acquisition import journal
         store=database()
         from .source_hydration import hydrate
-        state=hydrate(dict(st.session_state,operational_acquisition=journal(store)),store,now)
+        state=hydrate(dict(st.session_state,operational_acquisition=journal(store)),store,now,inspections=inspections)
         network,_,snapshots=assets()
         frame=collect(network,snapshots,state,now,store=store,interruptions=(bundled_interruptions(),))
-        rows=session_health(state,now,gas_rows=frame)
+        rows=session_health(state,now,gas_rows=frame,inspections=inspections)
     except (OSError,ValueError,KeyError):
-        rows=session_health(state,now)
+        rows=session_health(state,now,inspections=inspections)
         st.caption("Dati della mappa non disponibili per il controllo.")
     render_rows(rows)
     with st.expander("Coerenza tra acquisizioni · ENTSOG"):
