@@ -3,6 +3,7 @@ from datetime import date,timedelta
 from decimal import Decimal
 import json
 import re
+import sqlite3
 
 from .finance import SecurityStress,stress_configuration,scenario
 from .gas_calendar import closed_gas_day
@@ -29,7 +30,7 @@ def parse(question,now):
     monte=False
     patterns=(
         ("demand_pct",r"(?:domanda|prelievi SRG)\s*\+\s*"+NUM+r"\s*%"),
-        ("border_reduction_pct",r"(?:ingressi(?:\s+alle\s+frontiere)?|importazioni(?:\s+via\s+gasdotto)?)\s*[-−]\s*"+NUM+r"\s*%"),
+        ("border_reduction_pct",r"(?:ingressi(?:\s+alle\s+frontiere)?|importazioni\s+via\s+gasdotto)\s*[-−]\s*"+NUM+r"\s*%"),
         ("lng_reduction_pct",r"(?:GNL|send-out GNL|rigassificazione)\s*[-−]\s*"+NUM+r"\s*%"),
         ("cold_deviation_c",r"freddo\s+"+NUM+r"\s*°\s*C"),
         ("cold_sensitivity_pct_c",r"sensibilità\s+"+NUM+r"\s*%\s*/\s*°\s*C"),
@@ -122,7 +123,7 @@ def scenario_report(question,store,state,now):
     try:day,changes,monte=parse(question,now)
     except ValueError as error:return result(str(error))
     try:payload=calculate(cached_case(store,state,day,now),changes,monte)
-    except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError,ArithmeticError):
+    except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError,ArithmeticError,sqlite3.Error):
         return result("Base operativa non disponibile o incompatibile; nessun valore sostitutivo.",day=day)
     return result("Scenario ipotetico · "+payload["configuration"]["model_output"]["status"]+". "+LIMIT,payload,day)
 
@@ -130,7 +131,8 @@ def scenario_report(question,store,state,now):
 def render(report):
     import streamlit as st
     from .italiano import numero
-    from .visuals import plot,security_comparison
+    from .visuals import plot
+    from .balancing_charts import security_comparison
     payload=report.assumptions.get("security_scenario_evidence")
     if not payload:
         st.info(report.summary)
@@ -157,7 +159,7 @@ def render(report):
     # Compare only totals of compatible components; no plot of partial sums
     # as if they were total supply or demand.
     if all(output[k][f] is not None for k in ("baseline","stress") for f in ("supply","demand")):
-        plot(security_comparison(output),key="assistant_security_"+report.id)
+        plot(security_comparison(output,aggregate=True),key="assistant_security_"+report.id)
     if output["missing"]:
         st.info("Saldo completo non calcolabile: mancano componenti compatibili. Dettagli nelle evidenze.")
     risk=payload.get("monte_carlo")
