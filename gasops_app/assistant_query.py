@@ -14,6 +14,7 @@ import pandas as pd
 
 from . import assistant_sources as src
 from .assistant_multifactor import INTENT as MULTIFACTOR, metric as query_metric
+from .anomaly_detection import INTENT as ANOMALY
 from .data import ROME
 from .gas_calendar import closed_gas_day
 from .models import Kind, Origin, Run, utc_now
@@ -38,6 +39,7 @@ EXCLUDED=r"\b(?:prevision\w*|forecast|simul\w*|scenario|stress|settlement|pdf|do
 def operation(question):
     # "totale medio" describes an average of a total series, not a sum.
     if MULTIFACTOR.search(question):return "multifactor"
+    if ANOMALY.search(question):return "anomaly"
     found=[key for key,pattern in OPS.items() if re.search(pattern,question,re.I)]
     if "mean" in found and "sum" in found and re.search(r"\btotale\s+medi[oa]\b",question,re.I):
         found.remove("sum")
@@ -49,7 +51,7 @@ def operation(question):
 def query_intent(question):
     if question.startswith("/") or re.search(EXCLUDED,question,re.I):
         return False
-    if not MULTIFACTOR.search(question) and not CHART_REQUEST.search(question) and not any(re.search(p,question,re.I) for p in OPS.values()):
+    if not ANOMALY.search(question) and not MULTIFACTOR.search(question) and not CHART_REQUEST.search(question) and not any(re.search(p,question,re.I) for p in OPS.values()):
         return False
     if RELATIVE.search(question) or re.search(r"\bultim[ie]\s+\d+\s+(?:settiman\w*|ann\w*)\b",question,re.I):
         return True
@@ -187,6 +189,10 @@ def build_plan(question,now):
             raise ValueError("ERA5 ha un ritardo di pubblicazione: indica un intervallo concluso almeno sette giorni fa.")
     else:
         keys=metric_keys(question,grain)
+    if op=="anomaly":
+        minimum=43 if grain=="gas_day" else 13
+        if len(pd.date_range(first,last,freq="MS" if grain=="month" else "D"))<minimum:
+            raise ValueError(f"Servono almeno {minimum} periodi completi per includere lo storico di riferimento.")
     if len(keys)>3:
         raise ValueError("Seleziona al massimo tre indicatori.")
     if op=="correlation" and (len(keys)!=2 or grain!="gas_day"):
@@ -230,9 +236,9 @@ def acquire(store,plan,now,gie_key=""):
             if bundle is not None:
                 if bundle.origin.archive or bundle.origin.kind not in (Kind.LIVE,Kind.HISTORICAL):
                     raise ValueError("Origine non compatibile")
-                if plan["operation"]=="multifactor" and (bundle.origin.refresh_failed or bundle.origin.retrieved_at>max(now,utc_now())):
+                if plan["operation"] in ("multifactor","anomaly") and (bundle.origin.refresh_failed or bundle.origin.retrieved_at>max(now,utc_now())):
                     raise ValueError("Fonte non aggiornata")
-                frame=inspect(bundle,max(now,utc_now()) if plan["operation"]=="multifactor" else now).usable
+                frame=inspect(bundle,max(now,utc_now()) if plan["operation"] in ("multifactor","anomaly") else now).usable
                 source_name,url=bundle.origin.name,bundle.origin.url
                 status=("Ultima cache valida" if bundle.origin.refresh_failed else "Dato pubblicato; soggetto a revisione")+" · acquisito "+bundle.origin.retrieved_at.isoformat()
                 origin=bundle.fingerprint
@@ -240,7 +246,7 @@ def acquire(store,plan,now,gie_key=""):
                 raw={field:zip(frame.index.date,frame[field]) for field in fields if field in bundle.origin.fields}
             elif source==src.PRICE:
                 result=load_arera(store)
-                if plan["operation"]=="multifactor" and (result.source.refresh_failed or result.source.retrieved_at>max(now,utc_now())):
+                if plan["operation"] in ("multifactor","anomaly") and (result.source.refresh_failed or result.source.retrieved_at>max(now,utc_now())):
                     raise ValueError("Fonte non aggiornata")
                 source_name,url=result.source.name,result.source.url
                 status=("Ultima cache valida" if result.source.refresh_failed else "Riferimento mensile gas, non spot")+" · acquisito "+result.source.retrieved_at.isoformat()
@@ -251,7 +257,7 @@ def acquire(store,plan,now,gie_key=""):
                 if result.get("no_observation") or result["scope"]!="IT":
                     raise ValueError("Perimetro non compatibile")
                 frame=result["frame"]
-                if plan["operation"]=="multifactor":
+                if plan["operation"] in ("multifactor","anomaly"):
                     if result["failed"] or result["acquired"]>max(now,utc_now()):raise ValueError("Fonte non aggiornata")
                     if "review" in frame:frame=frame.loc[~frame["review"].fillna(True).astype(bool)]
                 source_name,url=result["source"],result["source_url"]
@@ -312,7 +318,7 @@ def calculate(plan,items,issues):
                 continue
             valid.append(key)
             s=stats(item,first,last)
-            if (op in ("series","change","correlation","multifactor") or plan.get("chart")) and len(v)>=2:
+            if (op in ("series","change","correlation","multifactor","anomaly") or plan.get("chart")) and len(v)>=2:
                 series.append({"id":key,"metric":metric.label,"unit":metric.unit,"scope":item.scope,
                                "source":item.source,"status":item.status,"provenance":item.origin,
                                "points":[{"period":d,"value":float(value)} for d,value in v.items()]})
@@ -329,7 +335,7 @@ def calculate(plan,items,issues):
                 row["change_pct"]=s["change_pct"] if metric.quantity!="ratio" and s["change_pct"] is not None and math.isfinite(s["change_pct"]) else None
                 if metric.quantity=="ratio":row["unit"]="p.p."
                 row["first_value"]=s["first_value"];row["last_value"]=s["last_value"]
-            elif op not in ("correlation","series","multifactor"):
+            elif op not in ("correlation","series","multifactor","anomaly"):
                 row["value"]=s[op]
         if row["value"] is not None and not math.isfinite(row["value"]):
             row["value"]=None
@@ -342,6 +348,9 @@ def calculate(plan,items,issues):
     if op=="multifactor":
         from .assistant_multifactor import fit
         result["multifactor"]=fit(series,out)
+    if op=="anomaly":
+        from .anomaly_detection import scan
+        result["anomalies"]=[scan(item,plan["grain"]) for item in series]
     return result
 
 
@@ -355,7 +364,7 @@ def query_report(question,store,now,*,gie_key=""):
     items,issues=acquire(store,plan,now,gie_key)
     payload=calculate(plan,items,issues)
     digest=sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    found=bool(payload.get("multifactor",{}).get("status")=="available" or payload["correlations"] or (plan["operation"]=="series" and payload.get("chart_series")) or any(row["value"] is not None for row in payload["rows"]))
+    found=bool(any(a["status"]=="available" for a in payload.get("anomalies",[])) or payload.get("multifactor",{}).get("status")=="available" or payload["correlations"] or (plan["operation"]=="series" and payload.get("chart_series")) or any(row["value"] is not None for row in payload["rows"]))
     return Run(question=question,source=Origin(name="Motore analitico · fonti selezionate",kind=Kind.HISTORICAL,
         grain="monthly" if plan["grain"]=="month" else "daily",fields=(),description="Calcoli deterministici sulle serie validate.",
         retrieved_at=now,latest_period=plan["to"]),input_sha256=digest,
