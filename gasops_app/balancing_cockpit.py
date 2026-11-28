@@ -185,6 +185,14 @@ def jarvis_audit(state,day,now):
 def inventory_state(context,state,day,*,history=False):
     """Project the newest national inventory and bounded SRG cache into P0 state."""
     combined=dict(state)
+    item=context.get("iip")
+    previous=state.get("gie_iip",{})
+    result=previous.get("result")
+    if item and (not result or item["acquired"]>result["acquired"]):
+        attempted=previous.get("attempted")
+        from .freshness import timestamp
+        at=timestamp(attempted)
+        combined["gie_iip"]={**previous,"result":item,"error":previous.get("error") if at and at>=item["acquired"] else None}
     for provider in ("AGSI+","ALSI"):
         candidates=[]
         for p,identifier,scope,result,failed in context["inventory"]:
