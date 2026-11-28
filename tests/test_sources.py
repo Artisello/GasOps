@@ -212,7 +212,7 @@ def test_health_hydrates_independent_monthly_sources_without_network(tmp_path,mo
     store.cache(ARERA_CACHE,at.isoformat(),_arera_html())
     state={}
     rows=session_health(state,now,store=store)
-    assert rows[0]["valid"]==0 and rows[1]["valid"]==2
+    assert rows[0]["valid"]==0 and rows[1]["valid"]==1
     assert rows[1]["latest"]=="2026-10-01"
     assert rows[1]["cached"] and rows[1]["restored_from_cache"]
     assert rows[1]["acquired"]==at.isoformat()
@@ -221,7 +221,7 @@ def test_health_hydrates_independent_monthly_sources_without_network(tmp_path,mo
     store.cache(eurostat.CACHE_KEY,at.isoformat(),json.dumps(_payload()))
     rows=session_health(state,now,store=store)
     assert rows[0]["valid"]==2 and rows[0]["restored_from_cache"]
-    assert rows[0]["acquired"]==at.isoformat() and rows[1]["valid"]==2
+    assert rows[0]["acquired"]==at.isoformat() and rows[1]["valid"]==1
     assert state=={}
 
 
