@@ -67,11 +67,12 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
             note=fn()
             records[name]={"status":"Da verificare" if note else "Acquisito","at":clock().isoformat(),"note":note or ""}
         except SourceNoObservation as error:
-            evidence.update(outcome="no_observation",reason_code="no_observation")
+            evidence.update(outcome="no_observation",reason_code="no_observation",http_status=None)
             records[name]={"status":"Da verificare","at":clock().isoformat(),"note":"Nessuna osservazione utilizzabile restituita."}
         except SourceUnavailable as error:
             evidence.update(outcome="no_observation" if isinstance(error,SourceNoObservation) else "failed",
-                            reason_code=evidence.get("reason_code") or acquisition_error_code(error))
+                            reason_code=evidence.get("reason_code") or acquisition_error_code(error),
+                            http_status=evidence.get("http_status") or acquisition_diagnostic_fields(error)["http_status"])
             records[name]={"status":"Da aggiornare","at":clock().isoformat(),
                            "note":str(error) if name.startswith("terna") else
                            "Fonte temporaneamente non disponibile. Ultimo dato valido conservato, se presente."}
@@ -97,18 +98,22 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
             result=loader(store,gie,scope,now=now,refresh=True)
             if result["scope"]!=scope or result["frame"].empty:
                 raise ValueError("Perimetro o copertura")
-            state[key]={"attempted":now,"result":result}
+            state[key]={"attempted":now,"result":result,
+                        "attempt_diagnostic":refresh_diagnostic_fields(result) if result["failed"] else
+                        {"reason_code":"no_observation" if result.get("no_observation") else None,"http_status":None}}
             validated(evidence.get("records",0)+len(result["frame"]),cached=bool(result.get("cached")),failed=result["failed"])
             if result["failed"]:evidence.update(refresh_diagnostic_fields(result))
             if result.get("no_observation"):evidence.update(outcome="no_observation",reason_code="no_observation")
             return "Cache non aggiornata." if result["failed"] else "Nessuna osservazione utilizzabile restituita." if result.get("no_observation") else ""
         except SourceNoObservation:
             saved=state.get(key,{})
-            state[key]={**saved,"attempted":now,"outcome":"no_observation"}
+            state[key]={**saved,"attempted":now,"outcome":"no_observation","error":None,
+                        "attempt_diagnostic":{"reason_code":"no_observation","http_status":None}}
             raise
-        except Exception:
+        except Exception as error:
             saved=state.get(key,{})
-            state[key]={**saved,"attempted":now,"error":"Aggiornamento non disponibile"}
+            state[key]={**saved,"attempted":now,"error":"Aggiornamento non disponibile","outcome":"failed",
+                        "attempt_diagnostic":acquisition_diagnostic_fields(error)}
             raise
     def inventory(platform,loader):
         notes=[]
