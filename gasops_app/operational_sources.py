@@ -307,7 +307,7 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
     try:
         result = retrieve(store,key=key,name=GIE_CREDIT[platform],url=AGSI_URL if storage else ALSI_SOURCE+"api",
             parse=parse,ttl=timedelta(hours=24),params=params,attempts=1,
-            headers={"x-key":(api_key or "").strip(),"Accept":"application/json"},timeout=(5,20),
+            headers={"x-key":api_key.strip(),"Accept":"application/json"},timeout=(5,20),
             diagnostics=True,refresh=refresh)
     except SourceNoObservation:
         if previous:
@@ -457,6 +457,9 @@ def load_iip(store,api_key,*,now=None,refresh=False):
                     timeout=(5,20),diagnostics=True,refresh=refresh,max_bytes=2_000_000)
     parts=[result]
     failure=False
+    failure_fields={}
+    if result["acquired"]>now and not network_allowed():
+        raise SourceSchemaError("IIP: cache futura")
     verified=result.get("pagination_verified",False)
     if verified and not result.get("failed"):
         for page in range(2,min(result["pages"],IIP_MAX_PAGES)+1):
@@ -468,12 +471,17 @@ def load_iip(store,api_key,*,now=None,refresh=False):
                     params={**params,"page":page},attempts=1,
                     headers={"x-key":(api_key or "").strip(),"Accept":"application/json"},
                     timeout=(5,20),diagnostics=True,refresh=refresh,max_bytes=2_000_000)
+                if part["acquired"]>now and not network_allowed():
+                    verified=False
+                    break
                 if not part.get("pagination_verified") or any(part[k]!=result[k] for k in ("pages","reported_total","server_page_size")):
                     verified=False
                     break
                 parts.append(part)
                 if part.get("failed"):break
-            except (ValueError,SourceUnavailable):
+            except (ValueError,SourceUnavailable) as error:
+                detail=acquisition_diagnostic_fields(error)
+                failure_fields={"refresh_reason_code":detail["reason_code"],"refresh_http_status":detail["http_status"]}
                 failure=True
                 break
     messages=[]
@@ -484,8 +492,11 @@ def load_iip(store,api_key,*,now=None,refresh=False):
             if identity not in seen:
                 messages.append(message)
                 seen.add(identity)
+    for part in parts:
+        if part.get("failed"):
+            failure_fields.update(refresh_reason_code=part.get("refresh_reason_code"),refresh_http_status=part.get("refresh_http_status"))
     complete=verified and len(parts)==max(1,result["pages"]) and len(messages)==result["reported_total"]
-    return {**result,"messages":messages,"record_keys":result["record_keys"] if len(parts)==1 else None,
+    return {**result,**failure_fields,"messages":messages,"record_keys":result["record_keys"] if len(parts)==1 else None,
         "acquired":min(p["acquired"] for p in parts),"cached":any(p.get("cached") for p in parts),
         "failed":failure or any(p.get("failed") for p in parts),"partial":not complete,
         "pagination_verified":verified,"pagination_complete":complete,"pages_loaded":len(parts),
