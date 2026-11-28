@@ -8,6 +8,7 @@ import re
 from .entsog import URL, SOURCE, _start, _last_completed, gas_timestamp
 from .entsog_network import INDICATORS, _amount, query_params
 from .italian_network import Observation
+from .entsog_publication import combine_status
 from .models import utc_now
 from .operational_sources import parse_agsi, parse_alsi, AGSI_URL, ALSI_SOURCE
 from .public_data import retrieve, SourceSchemaError, SourceUnavailable
@@ -126,7 +127,7 @@ def parse_observations(items, binding, first, last, acquired):
         observations.append(Observation(binding.infrastructure_id, binding.point_direction, indicator,
             Decimal(value) if value is not None else None, "GWh/d", start, end, day, acquired,
             row["observed_at"], "ENTSOG TP Transport Data", SOURCE, row["source_id"], quality,
-            row["publication_status"], tuple(revisions), source_period_from=row["source_period_from"],
+            combine_status(r["publication_status"] for r in latest), tuple(revisions), source_period_from=row["source_period_from"],
             source_period_to=row["source_period_to"]))
     return tuple(observations)
 
@@ -153,7 +154,7 @@ def coalesce_records(records):
         combined.append(replace(rows[-1], value=Decimal(value) if value is not None else None,
             quality_status="conflict" if len(values) > 1 else revision["quality_status"],
             observed_at=revision["observed_at"], source_id=revision["source_id"],
-            publication_status=revision["publication_status"], revisions=tuple(revisions),
+            publication_status=combine_status(r["publication_status"] for r in latest), revisions=tuple(revisions),
             source_period_from=revision["source_period_from"], source_period_to=revision["source_period_to"],
             retrieved_at=max(r.retrieved_at for r in rows)))
     return tuple(combined)
