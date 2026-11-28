@@ -35,7 +35,7 @@ def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=Tr
                            "not_recorded":"Non registrato","failed":"Fallito","acquired":"Acquisito",
                            "partial":"Parziale","cached":"Cache","no_observation":"Nessun dato",
                            "review":"Da verificare","completed_unverified":"Esito non verificato","deferred":"Rinviato"
-                       }.get(r.get("attempt_outcome"),"—"),**({"Stato fonte":r.get("state"),
+                       }.get(r.get("attempt_outcome"),"—"),**({"Stato fonte":r.get("state"),"Pubblicazione":r.get("publication_status"),
                         "Età copia più vecchia · h":r.get("cache_age_hours"),"Pubblicazione dato":r.get("published_at"),
                         "Anomalie timestamp":r.get("timestamp_issues"),
                         "Codice errore":r.get("attempt_reason_code"),"HTTP":r.get("attempt_http_status"),"Durata (s)":r.get("attempt_duration_seconds"),
