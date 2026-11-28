@@ -478,6 +478,7 @@ def assistant_page():
             for command,example in COMMANDS.items():
                 st.markdown("**"+command+"** · "+example)
             st.caption("Esempi: /scorte 20/11/2026 · /mase 2025 · Media dei prelievi SRG negli ultimi 30 giorni · Totale delle importazioni negli ultimi 12 mesi · Anomalie nei prelievi SRG negli ultimi 90 giorni · Grafico CMEM,m degli ultimi 12 mesi · Regressione multipla dei prelievi SRG su HDD e riempimento degli stoccaggi dal 2026-09-01 al 2026-10-31.")
+            st.caption("Scenario operativo: domanda +10%; ingressi -20%; GNL -15%; Monte Carlo")
     question=None if local else st.chat_input("Chiedi qualcosa sul gas…",key="assistant_question",max_chars=600)
     requested=DAILY_BRIEFING if full else shortcut or (question.strip() if question else "")
     previous_turn=_previous_turn()
