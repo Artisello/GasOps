@@ -566,11 +566,11 @@ def overview_panel():
     policy = system.policy()
     state = _status_state(context,data,now,chosen)
     status = build_status(network,snapshots,state,now,gas_day=chosen,
-                          interruptions=context["interruptions"],policy=policy)
+                          interruptions=context["interruptions"],policy=policy,health_store=store if chosen is not None and not archive else None)
     if chosen is None and not archive:
         state = _status_state(context,data,now,status.gas_day)
         status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
-                              interruptions=context["interruptions"],policy=policy)
+                              interruptions=context["interruptions"],policy=policy,health_store=store)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations

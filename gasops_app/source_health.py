@@ -45,7 +45,7 @@ def months(end,n=6):
 
 def row(label,scope,kind,values,expected,now,*,acquired=None,failed=False,review=False,
         age_limit=None,forecast=False,note="",attempt=None,period_limit=None,latest_override=None,counts=None,
-        cache_ttl=timedelta(hours=12)):
+        cache_ttl=timedelta(hours=12),cached=False):
     valid={d:v for d,v in values.items() if finite(v) and (period_limit is None or d<=period_limit)}
     latest=latest_override if latest_override is not None else max(valid,default=None)
     count=sum(d in valid for d in expected)
@@ -70,7 +70,7 @@ def row(label,scope,kind,values,expected,now,*,acquired=None,failed=False,review
     elif count<expected_count or review:status="Da verificare"
     else:status="Copertura verificata"
     temporal=temporal_evidence(now=now,gas_day=latest,retrieved_at=at,current_day=period_limit,
-        valid=count,expected=expected_count,failed=failed,partial=review or count<expected_count,
+        valid=count,expected=expected_count,failed=failed,partial=review or count<expected_count,cached=cached,
         ttl=cache_ttl)
     return {**temporal,"source":label,"scope":scope,"kind":kind,"status":status,"latest":latest.isoformat() if latest else None,
             "valid":count,"expected":expected_count,"acquired":at.isoformat() if at else None,
@@ -242,8 +242,33 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
         recent=bundle.rows.loc[bundle.rows.period.isin([d.isoformat() for d in expected]),"source_flag"]
         review=review or recent.astype(str).str.contains("metadati_totale_discordante|versioni_in_conflitto").any()
     return row(label,scope,"Osservato",values,expected,now,acquired=provider.retrieved_at,
-               failed=provider.refresh_failed,review=review,age_limit=timedelta(days=3 if daily else 93),
+               failed=provider.refresh_failed,review=review,cached=provider.cached,age_limit=timedelta(days=3 if daily else 93),
                attempt=attempt,period_limit=limit,note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata")
+
+
+def _arera_health(state,now,inspections):
+    from .source_hydration import PRICE_STATE,PRICE_BUNDLE
+    from .live_sources import BUNDLES,STATUS
+    prior=state.get(PRICE_BUNDLE)
+    if prior is not None:
+        previous={**state,BUNDLES:{**state.get(BUNDLES,{}),"monthly":prior}}
+    else:previous=state
+    original=_bundle(previous,"monthly",now,"price_eur_mwh","ARERA · CMEM,m","Italia",inspections)
+    prices=state.get(PRICE_STATE)
+    if prices is None:return original
+    end=(now.astimezone(ROME).date().replace(day=1)-timedelta(days=1)).replace(day=1)
+    vals={date.fromisoformat(k):v for k,v in prices.rows.items() if date.fromisoformat(k)<=end}
+    latest=max(vals,default=None)
+    if latest is None:return original
+    # Compare actual eligible period and acquisition, not Eurostat's timestamp.
+    at=prices.source.retrieved_at
+    if original["latest"] and original["acquired"] and (latest.isoformat(),at)<(original["latest"],stamp(original["acquired"])):
+        return original
+    # Monthly refresh is a joint Eurostat/ARERA batch, not a standalone ARERA probe.
+    return {**row("ARERA · CMEM,m","Italia","Osservato",vals,months(latest),now,
+               acquired=at,cached=True,age_limit=timedelta(days=93),period_limit=end,
+               note="Cache ufficiale ARERA indipendente dal bilancio Eurostat; ultimi 6 mesi disponibili"),
+            "restored_from_cache":True}
 
 
 def _weather(state,now,kind):
@@ -263,7 +288,7 @@ def _weather(state,now,kind):
     clean=f.loc[f["temperature_c"].map(finite)&f["hdd"].map(finite)]
     vals=_values(clean,"hdd")
     return row(label,"Milano/Roma/Napoli","Previsione" if forecast else "Storico",vals,expected,now,
-               acquired=item["acquired"],failed=item["failed"],forecast=forecast,
+               acquired=item["acquired"],failed=item["failed"],forecast=forecast,cached=bool(item.get("cached")),
                cache_ttl=timedelta(hours=6 if forecast else 24),
                age_limit=timedelta(hours=12) if forecast else timedelta(days=10),note="Temperatura e HDD entrambi presenti",
                period_limit=expected[-1])
@@ -291,7 +316,7 @@ def _inventory(state,now,platform,field,name):
     acquired=r.get("acquired_by_day",{}).get(latest,r["acquired"]) if r else None
     result=row(name,"Italia","Osservato",vals,expected,now,acquired=acquired,
                cache_ttl=timedelta(hours=24),
-               failed=bool(saved.get("error") or (r and r["failed"])),review=review,
+               failed=bool(saved.get("error") or (r and r["failed"])),review=review,cached=bool(r and r.get("cached")),
                age_limit=timedelta(days=3),attempt=attempt,period_limit=end,note="14 date pubblicabili; perimetro IT")
     missing=latest is None or latest<end
     if diagnostic.get("outcome") in ("no_observation","partial") and missing and not result["refresh_failed"]:
@@ -332,17 +357,20 @@ def _acer(state,now):
             d=date.fromisoformat(v["date"]);expected.append(d)
             if all(finite(v.get(k)) for k in ("nwe","south","eu","benchmark")):vals[d]=v["eu"]
     return row("ACER · LNG","Europa","Osservato",vals,expected,now,
-               acquired=r.acquired if r else None,failed=r.failed if r else False,
+               acquired=r.acquired if r else None,failed=r.failed if r else False,cached=bool(r and r.cached),
                age_limit=timedelta(days=4),attempt=state.get(STATUS,{}).get("sources",{}).get("acer"),
                period_limit=now.astimezone(ROME).date(),note="Ultime 14 righe ricevute, non calendario atteso della fonte")
 
 
-def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_rows=None,interruptions=()):
+def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_rows=None,interruptions=(),store=None):
+    if store is not None:
+        from .source_hydration import hydrate
+        state=hydrate(state,store,now)
     if inspections is None:inspections={}
     # The availability of a source is not its configured/connected status.
     adapters=[
         ("Eurostat · consumo","Italia",lambda:_bundle(state,"monthly",now,"demand_gwh","Eurostat · consumo","Italia",inspections)),
-        ("ARERA · CMEM,m","Italia",lambda:_bundle(state,"monthly",now,"price_eur_mwh","ARERA · CMEM,m","Italia",inspections)),
+        ("ARERA · CMEM,m","Italia",lambda:_arera_health(state,now,inspections)),
         ("ENTSOG · prelievi","SRG",lambda:_bundle(state,"daily",now,"demand_gwh","ENTSOG · prelievi","SRG · tre aggregati",inspections)),
         ("GIE · AGSI+","Italia",lambda:_inventory(state,now,"AGSI+","stock_twh","GIE · AGSI+")),
         ("GIE · ALSI","Italia",lambda:_inventory(state,now,"ALSI","sendout_gwh_d","GIE · ALSI")),
@@ -389,6 +417,15 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             at=state.get(STATE,{}).get("attempted")
             if at:records.append(("weather_batch",{"at":at,"outcome":"completed_unverified"}))
         rows[-1].update(acquisition_diagnostic(now,*records))
+        from .source_hydration import HYDRATED
+        restored_key={"Eurostat · consumo":"monthly","ENTSOG · prelievi":"daily","GIE · AGSI+":"AGSI+",
+                      "GIE · ALSI":"ALSI","ACER · LNG":"acer","Open-Meteo · ERA5":"era5","Open-Meteo · outlook":"forecast"}.get(name)
+        if restored_key and restored_key in state.get(HYDRATED,set()) and rows[-1]["valid"]:
+            rows[-1]["restored_from_cache"]=True
+        if rows[-1].get("restored_from_cache"):
+            rows[-1]["note"]+=" · Recupero locale, non nuova acquisizione."
+        if key=="terna" and not rows[-1]["valid"] and not state.get("terna_power_v1",{}).get("power"):
+            rows[-1]["note"]+=" · Consuntivi elettrici non persistiti; acquisizione nella sessione richiesta."
     if network is not None or gas_rows is not None:
         from .gas_data import collect
         first,last=dates(closed_gas_day(now))[0],closed_gas_day(now)

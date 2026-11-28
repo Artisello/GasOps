@@ -35,3 +35,24 @@ def test_missing_signed_and_idempotent():
 def test_invalid_csv(text):
     with pytest.raises(ValueError):
         parse_lng(text,NOW)
+
+
+def test_acer_health_recovers_persistent_csv_but_not_future_or_corrupt_data(tmp_path,monkeypatch):
+    from gasops_app.acer_market import CACHE_KEY
+    from gasops_app.source_health import session_health
+    from gasops_app.store import Store
+    from gasops_app.public_data import requests
+    from datetime import timedelta
+    store=Store(tmp_path/"acer.sqlite3")
+    monkeypatch.setattr(requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    def row():
+        return next(r for r in session_health({},NOW,store=store) if r["source"]=="ACER · LNG")
+    at=NOW-timedelta(hours=1)
+    store.cache(CACHE_KEY,at.isoformat(),HEAD+"2026-11-17,1,2,3,4\n")
+    result=row()
+    assert result["valid"]==1 and result["cached"] and result["restored_from_cache"]
+    assert result["acquired"]==at.isoformat() and result["attempt_outcome"]=="not_recorded"
+    store.cache(CACHE_KEY,NOW.isoformat(),"<html>not csv</html>")
+    assert row()["valid"]==0
+    store.cache(CACHE_KEY,(NOW+timedelta(hours=1)).isoformat(),HEAD+"2026-11-17,1,2,3,4\n")
+    assert row()["valid"]==0

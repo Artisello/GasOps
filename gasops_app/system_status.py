@@ -393,7 +393,7 @@ def _best_day(days, observations, demand_frame, state, now, closed, policy):
     return max(day for day,score in scores.items() if 5*score>=4*best)
 
 
-def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=(), policy=None):
+def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=(), policy=None, health_store=None):
     """Normalize only evidence in memory; preserve missing values and timestamps."""
     if _stamp(now) is None:
         raise ValueError("Timestamp con fuso richiesto")
@@ -542,5 +542,5 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         tuple(sorted({m.source_id for m in used})), "unavailable" if not used else "stale" if any(m.freshness == "stale" for m in used) else
         "partial" if coverage.valid < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
-        tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions)),
+        tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
         event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring)

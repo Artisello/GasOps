@@ -199,3 +199,45 @@ def test_foreign_market_question_never_runs_italian_tools(monkeypatch):
     monkeypatch.setattr(country.eurostat,"load",fail)
     missing=country.country_report(None,"Mercato tedesco","DE","Seasonal regression",None,clock=lambda:now)
     assert missing.assumptions["scope_unavailable"] and not missing.results
+
+
+def test_health_hydrates_independent_monthly_sources_without_network(tmp_path,monkeypatch):
+    from gasops_app.source_health import session_health
+    from gasops_app.mensile import ARERA_CACHE
+    from gasops_app.public_data import network_allowed
+    now=datetime(2026,11,18,12,tzinfo=timezone.utc)
+    at=now-timedelta(hours=2)
+    store=Store(tmp_path/"sources.sqlite3")
+    monkeypatch.setattr(requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    store.cache(ARERA_CACHE,at.isoformat(),_arera_html())
+    state={}
+    rows=session_health(state,now,store=store)
+    assert rows[0]["valid"]==0 and rows[1]["valid"]==1
+    assert rows[1]["latest"]=="2026-10-01"
+    assert rows[1]["cached"] and rows[1]["restored_from_cache"]
+    assert rows[1]["acquired"]==at.isoformat()
+    assert rows[1]["attempt_outcome"]=="not_recorded"
+    assert state=={} and network_allowed()
+    store.cache(eurostat.CACHE_KEY,at.isoformat(),json.dumps(_payload()))
+    rows=session_health(state,now,store=store)
+    assert rows[0]["valid"]==2 and rows[0]["restored_from_cache"]
+    assert rows[0]["acquired"]==at.isoformat() and rows[1]["valid"]==1
+    assert state=={}
+
+
+def test_health_keeps_session_price_if_persistent_arera_invalid(tmp_path,monkeypatch):
+    from gasops_app.source_health import session_health
+    from gasops_app.live_sources import BUNDLES
+    from gasops_app.mensile import ARERA_CACHE
+    now=datetime(2026,11,18,12,tzinfo=timezone.utc)
+    previous=now-timedelta(hours=3)
+    bundle=combine(eurostat.parse(_payload(),previous),parse_arera(_arera_html(),previous))
+    state={BUNDLES:{"monthly":bundle}}
+    store=Store(tmp_path/"sources.sqlite3")
+    store.cache(eurostat.CACHE_KEY,now.isoformat(),json.dumps(_payload()))
+    store.cache(ARERA_CACHE,now.isoformat(),"<html>not a table</html>")
+    monkeypatch.setattr(requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    rows=session_health(state,now,store=store)
+    assert rows[0]["acquired"]==now.isoformat()
+    assert rows[1]["valid"]==1 and rows[1]["acquired"]==previous.isoformat()
+    assert state[BUNDLES]["monthly"] is bundle
