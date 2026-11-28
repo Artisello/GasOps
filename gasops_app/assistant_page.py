@@ -367,11 +367,12 @@ def _report(report:Run,selection,*,fresh=False):
                     with st.popover("Dati di dettaglio · "+AGENT_LABELS[agent],icon=":material/info:"):
                         st.json(item.values,expanded=False)
             public=report.assumptions.get("public_operational_context") or {}
-            if public:
-                st.markdown("**Fonti operative aggiuntive**")
-                for row in source_rows(report):
-                    st.caption(str(row["source"])+" · "+str(row["status"])+" · "+str(row["period"] or "data non indicata")+" · "+("citata dall’AI" if row["cited"] else "non citata dall’AI"))
-                st.json(public,expanded=False)
+            additional=[row for row in source_rows(report) if not (row["required"] or row["cited"])] if public else []
+            if additional:
+                st.markdown("**Altre fonti consultate**")
+                for row in additional:
+                    st.caption(str(row["source"])+" · "+str(row["status"])+" · "+str(row["period"] or "data non indicata"))
+                # Full payload remains in Traccia tecnica e ipotesi and JSON export.
     reviewed=_review(report)
     with st.expander("Traccia tecnica e ipotesi"):
         st.html(steps(report,grid=True))
@@ -464,15 +465,15 @@ def assistant_page():
 
     history_slot=st.container()
     answer_slot=st.container(key="assistant_answer")
-    controls=st.columns([1,1,1,1.3],gap="small")
+    controls=st.columns([1,1],gap="small")
     shortcut=None
-    for col,(label,question) in zip(controls[:3],STARTERS):
-        if col.button(label,key="assistant_starter_"+label,width="stretch",help=question):
-            shortcut=question
-    full=controls[3].button("Bollettino",key="assistant_briefing",width="stretch",
+    full=controls[0].button("Bollettino",key="assistant_briefing",width="stretch",
                             help="Genera bollettino locale" if local else "Genera bollettino AI")
-    if not local:
-        with st.popover("Info · comandi",icon=":material/info:"):
+    with controls[1], st.popover("Esempi e comandi" if not local else "Altri report",icon=":material/info:",width="stretch"):
+        for label,example in STARTERS:
+            if st.button(label,key="assistant_starter_"+label,width="stretch",help=example):
+                shortcut=example
+        if not local:
             st.caption("Scrivi una domanda libera: I.G.O.R. sceglie le fonti pertinenti. Puoi anche confrontare due giorni o due mesi espliciti.")
             st.caption("Non inserire dati riservati con un provider remoto. Gli estratti dei PDF rimangono locali senza consenso esplicito.")
             for command,example in COMMANDS.items():
