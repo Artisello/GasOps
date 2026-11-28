@@ -262,12 +262,13 @@ def _arera_health(state,now,inspections):
     if latest is None:return original
     # Compare actual eligible period and acquisition, not Eurostat's timestamp.
     at=prices.source.retrieved_at
-    if original["latest"] and (latest.isoformat(),at.isoformat())<(original["latest"],original["acquired"] or ""):
+    if original["latest"] and original["acquired"] and (latest.isoformat(),at)<(original["latest"],stamp(original["acquired"])):
         return original
-    return row("ARERA · CMEM,m","Italia","Osservato",vals,months(latest),now,
+    # Monthly refresh is a joint Eurostat/ARERA batch, not a standalone ARERA probe.
+    return {**row("ARERA · CMEM,m","Italia","Osservato",vals,months(latest),now,
                acquired=at,cached=True,age_limit=timedelta(days=93),period_limit=end,
-               attempt=state.get(STATUS,{}).get("sources",{}).get("monthly"),
-               note="Cache ufficiale ARERA indipendente dal bilancio Eurostat; ultimi 6 mesi disponibili")
+               note="Cache ufficiale ARERA indipendente dal bilancio Eurostat; ultimi 6 mesi disponibili"),
+            "restored_from_cache":True}
 
 
 def _weather(state,now,kind):
@@ -416,6 +417,13 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             at=state.get(STATE,{}).get("attempted")
             if at:records.append(("weather_batch",{"at":at,"outcome":"completed_unverified"}))
         rows[-1].update(acquisition_diagnostic(now,*records))
+        from .source_hydration import HYDRATED
+        restored_key={"Eurostat · consumo":"monthly","ENTSOG · prelievi":"daily","GIE · AGSI+":"AGSI+",
+                      "GIE · ALSI":"ALSI","ACER · LNG":"acer","Open-Meteo · ERA5":"era5","Open-Meteo · outlook":"forecast"}.get(name)
+        if restored_key and restored_key in state.get(HYDRATED,set()) and rows[-1]["valid"]:
+            rows[-1]["restored_from_cache"]=True
+        if rows[-1].get("restored_from_cache"):
+            rows[-1]["note"]+=" · Recupero locale, non nuova acquisizione."
         if key=="terna" and not rows[-1]["valid"] and not state.get("terna_power_v1",{}).get("power"):
             rows[-1]["note"]+=" · Consuntivi elettrici non persistiti; acquisizione nella sessione richiesta."
     if network is not None or gas_rows is not None:
