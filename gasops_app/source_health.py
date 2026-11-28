@@ -398,10 +398,10 @@ def _acer(state,now):
 
 
 def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_rows=None,interruptions=(),store=None):
+    if inspections is None:inspections={}
     if store is not None:
         from .source_hydration import hydrate
-        state=hydrate(state,store,now)
-    if inspections is None:inspections={}
+        state=hydrate(state,store,now,inspections=inspections)
     # The availability of a source is not its configured/connected status.
     adapters=[
         ("Eurostat · consumo","Italia",lambda:_bundle(state,"monthly",now,"demand_gwh","Eurostat · consumo","Italia",inspections)),
