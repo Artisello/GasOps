@@ -247,12 +247,19 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
     expected=default if daily or latest is None else months(latest)
     review=any(f.severity=="high" for f in checked.findings)
     flags=bundle.rows.get("source_flag")
+    publication_fields={}
     if flags is not None and daily:
         recent=bundle.rows.loc[bundle.rows.period.isin([d.isoformat() for d in expected]),"source_flag"]
         review=review or recent.astype(str).str.contains("metadati_totale_discordante|versioni_in_conflitto").any()
-    return row(label,scope,"Osservato",values,expected,now,acquired=provider.retrieved_at,
+        from .entsog_publication import srg_class,summary
+        classes=[srg_class(r.source_flag) for r in bundle.rows.itertuples() if date.fromisoformat(r.period) in expected and date.fromisoformat(r.period) in values]
+        if classes:
+            publication,counts=summary(classes)
+            review=review or any(c!="confirmed" for c in classes)
+            publication_fields={"publication_status":publication,"publication_counts":counts}
+    return {**row(label,scope,"Osservato",values,expected,now,acquired=provider.retrieved_at,
                failed=provider.refresh_failed,review=review,cached=provider.cached,age_limit=timedelta(days=3 if daily else 93),
-               attempt=attempt,period_limit=limit,note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata")
+               attempt=attempt,period_limit=limit,note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata"),**publication_fields}
 
 
 def _arera_health(state,now,inspections):
