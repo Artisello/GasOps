@@ -328,3 +328,24 @@ def test_unknown_interruption_quantity_cannot_certify_coverage(network):
     status=build_status(network,(),{},NOW,gas_day=DAY,interruptions=(result,))
     assert status.event_coverage.valid==0
     assert status.event_monitoring["unresolved"]==1
+
+
+def test_flow_deviation_has_direction_without_duplicate_alert(network):
+    b=binding(network)
+    history=[observation(b,10,day=DAY-timedelta(days=n)) for n in range(1,15)]
+    snap=snapshot(b,[*history,observation(b,2)])
+    status=build_status(network,(snap,),{},NOW,gas_day=DAY)
+    alerts=[f for f in status.attention if f.rule=="historical_median_deviation"]
+    assert len(alerts)==1
+    assert alerts[0].observed_value==80
+    assert alerts[0].deviation_details["direction"]=="below"
+    assert alerts[0].deviation_details["delta_pct"]==-80
+    assert alerts[0].deviation_details["score"] is None
+
+
+@pytest.mark.parametrize("kwargs",[{"partial":True},{"failed":True}])
+def test_unverified_flow_copy_does_not_trigger_statistical_alert(network,kwargs):
+    b=binding(network)
+    history=[observation(b,10,day=DAY-timedelta(days=n)) for n in range(1,15)]
+    status=build_status(network,(snapshot(b,[*history,observation(b,30)],**kwargs),),{},NOW,gas_day=DAY)
+    assert not any(f.rule=="historical_median_deviation" for f in status.attention)
