@@ -64,5 +64,6 @@ def scan(series,grain):
     return {"id":series["id"],"metric":series["metric"],"unit":series["unit"],"source":series["source"],
             "scope":series["scope"],"provenance":series["provenance"],"status":"available" if tested else "unavailable",
             "tested":tested,"warmup":warmup,"unscorable":unscorable,"alerts":rows,
+            "z_threshold":Z_THRESHOLD,"zero_mad_relative_threshold_pct":REL_THRESHOLD,
             "method":"Stesso giorno della settimana, fino a 8 settimane precedenti" if grain=="gas_day" else "12 mesi precedenti, senza correzione stagionale",
             "limitation":"Soglie euristiche, non probabilità. Le anomalie sono scostamenti statistici, non guasti, interruzioni o segnali di trading. Nessun aggiustamento per trend, festività o temperatura."}
