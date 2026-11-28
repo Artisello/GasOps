@@ -263,8 +263,11 @@ def verify_metric_bindings(sections, public):
             for source,metric in candidates:
                 for ref in refs:
                     key=ref[4:]
-                    if key==source or source=="AGSI+" and key.startswith("AGSI+ ·"):
+                    if key==source or source=="AGSI+" and (key.startswith("AGSI+ ·") or key=="AGSI+ Germania"):
                         item=public.get(key,{})
+                        # Bind the explicit Italian storage label to a known Italian scope.
+                        if source=="AGSI+" and re.search(r"\briempimento degli stoccaggi italiani\s*(?:(?:è|sono)\s*(?:pari\s+a\s*)?|[:=])?\s*$",prefix,re.I):
+                            if str(item.get("scope","")).casefold() not in ("it","italia","italy"):continue
                         observation=item.get("values",{}).get(metric.field,{}) if source==ACER else item
                         if period or month:
                             raw=observation.get("period") or observation.get("gas_day")
@@ -274,7 +277,7 @@ def verify_metric_bindings(sections, public):
                                 continue
                             # CMEM,m and Eurostat monthly values are not daily quotes.
                             monthly=source==PRICE or _grain(metric.unit)=="mese" or _grain(item.get("grain"))=="mese"
-                            if period and actual!=(period.replace(day=1) if monthly and period.day==1 else period):continue
+                            if period and actual!=period:continue
                             if period and monthly and period.day!=1:continue
                             if month and (not monthly or actual!=month):continue
                         value=metric_value(source,item,metric)
