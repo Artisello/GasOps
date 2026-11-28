@@ -1,0 +1,11 @@
+# Robust anomaly detection (P2)
+
+Explicit historical anomaly questions reuse the existing bounded query engine and validated source adapters. Daily windows require at least 43 completed gas days, monthly windows at least 13 completed months, within the existing 90-day / 36-month limit. All observations in the requested series must be complete, compatible and finite. No imputation or synthetic source replacement. Failed refreshes and review-marked GIE observations are excluded.
+
+For daily evidence compare each date with six to eight earlier observations on the same weekday in the preceding 56 calendar days. For monthly evidence compare with the 12 preceding months (not seasonally adjusted). The initial window is warm-up, not a series of negative detections. No current/future observation enters its own baseline. Modified z = 0.67448975 * (value - median) / MAD. Absolute z >= 3.5 flags a descriptive deviation. If MAD is zero, a nonzero median permits a separately labelled relative-deviation fallback (>30%); zero median and zero MAD are not scoreable. These are heuristic thresholds, not calibrated probabilities or significance tests.
+
+The chat displays the evaluated / warm-up / unscoreable counts, dated signed deviations, original values and units, baseline coverage and anomaly markers. A series without scoreable periods does not imply absence of anomalies. The report retains original provenance and observations.
+
+The existing overview point-flow rule keeps its configured absolute percent threshold, rule ID and baseline window. It now distinguishes above/below, adds robust context on the original baseline (not weekday-adjusted), and excludes failed/partial/unconfirmed current copies and stale latest closed-day copies. No second parallel alert for the same deviation. Positive anomalies are not proof of outages; event monitoring remains independent.
+
+No new provider or LLM calls beyond the existing historical loaders. No new dependencies, menus or scheduler. Synthetic fixtures test the algorithm and integration. No calibration on real data or operational false-positive estimates. Annual seasonality, residuals of genuine archived forecasts, structural break detection and autonomous notifications are separate future work.
