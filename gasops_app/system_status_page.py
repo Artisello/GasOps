@@ -137,7 +137,9 @@ def balance(status, *, compact=False):
             st.dataframe([{"Fonte":r["source"], "Stato":r["status"], "Ultimo periodo":r["latest"],
                 "Copertura":f"{r['valid']}/{r['expected']}"} for r in status.source_health], hide_index=True, width="stretch")
             st.caption(f"Copertura ENTSOG verificata: {status.event_coverage.valid}/{status.event_coverage.expected} punti/direzioni. Copertura non nazionale.")
-            st.caption("IIP: "+status.event_monitoring.get("iip_status","unavailable")+" · eventi documentati, non totale nazionale.")
+            m=status.event_monitoring
+            st.caption(f"Tentativi ENTSOG registrati: {m.get('entsog_attempted',0)}/{status.event_coverage.expected}")
+            st.caption("IIP · giorno selezionato: "+m.get("iip_status","unavailable")+" · richiesta attiva: "+m.get("iip_query_status","unavailable")+" · non totale nazionale.")
             st.download_button("Esporta stato e provenienza", json.dumps(asdict(status), ensure_ascii=False, indent=2,
                 default=lambda v:v.isoformat() if hasattr(v,"isoformat") else str(v)),
                 "igor-system-status.json", "application/json", key="system_status_export")
