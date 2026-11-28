@@ -58,6 +58,9 @@ def management_readout(run):
     delta=outlook_delta(run)
     forecast=("Prima stima "+numero(delta,1,signed=True)+"% rispetto all’ultimo consumo osservato; non è una variazione già realizzata."
               if delta is not None else "Confronto diretto tra previsione e ultimo consumo non disponibile.")
+    from .operational_reporting import KEY, priorities as operational_priorities
+    if KEY in run.assumptions:
+        return overview,forecast,operational_priorities(run)
     priorities=[]
     failures=[f.title for f in run.findings if f.id.startswith("execution-")]
     if failures:
