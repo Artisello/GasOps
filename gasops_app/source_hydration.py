@@ -27,8 +27,8 @@ def _raw(store,key,now,limit):
     return entry[1],at
 
 
-def _newer(candidate,previous):
-    if previous is None:return True
+def _newer(candidate,previous,now):
+    if previous is None or previous.retrieved_at>now:return True
     # Prefer the latest observation period over a newly downloaded old slice.
     return (candidate.latest_period or "",candidate.retrieved_at)>(previous.latest_period or "",previous.retrieved_at)
 
@@ -38,7 +38,7 @@ def _daily_rank(bundle,now):
     end=closed_gas_day(now)
     frame=inspect(bundle,now).usable
     values=frame.loc[str(end-timedelta(days=13)):str(end),"demand_gwh"].dropna()
-    return (values.index[-1].date() if not values.empty else date.min,len(values),bundle.origin.retrieved_at)
+    return (values.index[-1].date() if not values.empty else date.min,len(values),bundle.origin.retrieved_at) if bundle.origin.retrieved_at<=now else (date.min,0,now)
 
 
 def _weather(store,kind,now):
@@ -84,7 +84,7 @@ def hydrate(state,store,now):
                 candidate=parse(json.loads(raw[0]),raw[1],cached=True,geo="IT")
                 valid_bundle(candidate,now,"monthly")
                 prior=bundles.get("monthly")
-                if _newer(candidate.origin,prior.origin if prior else None):
+                if _newer(candidate.origin,prior.origin if prior else None,now):
                     bundles["monthly"]=candidate
                     hydrated.add("monthly")
         except ERRORS:pass
@@ -109,7 +109,7 @@ def hydrate(state,store,now):
             from .acer_market import cached_lng
             item=cached_lng(store,now)
             prior=state.get("acer_lng_result_v1")
-            if item and (prior is None or item.acquired>prior.acquired):
+            if item and (prior is None or prior.acquired>now or item.acquired>prior.acquired):
                 out["acer_lng_result_v1"]=item
                 hydrated.add("acer")
         except ERRORS:pass
@@ -130,7 +130,7 @@ def hydrate(state,store,now):
             for kind in ("era5","forecast"):
                 try:
                     item=_weather(store,kind,now)
-                    if item and (kind not in weather or item["acquired"]>weather[kind]["acquired"]):
+                    if item and (kind not in weather or weather[kind]["acquired"]>now or item["acquired"]>weather[kind]["acquired"]):
                         weather[kind]=item
                         hydrated.add(kind)
                 except ERRORS:pass
