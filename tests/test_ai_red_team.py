@@ -98,3 +98,11 @@ def test_document_invented_quote_is_rejected(monkeypatch):
     monkeypatch.setattr(model,"_chat",lambda *a,**k:{"content":json.dumps({"claims":[
         {"text":"Il termine è di 99 giorni.","source":"D1","quote":"Il termine è di 99 giorni."}]})})
     with pytest.raises(ValueError,match="Citazione"):answer(model,"Termine?",[hit])
+
+
+def test_italian_storage_label_cannot_use_european_value():
+    public={"AGSI+ · UE":{"status":"available","scope":"EU","values":{"fill_pct":80}}}
+    with pytest.raises(InvalidSynthesis):
+        check("Riempimento degli stoccaggi italiani: 80%.",public)
+    public["AGSI+"]={"status":"available","scope":"IT","values":{"fill_pct":80}}
+    check("Riempimento degli stoccaggi italiani: 80%.",public)
