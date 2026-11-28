@@ -44,3 +44,12 @@ def summary(classes):
     elif applicable and counts["missing"]==applicable:label="Stato non indicato"
     else:label="Non confermato"
     return label,counts
+
+
+def srg_class(flags):
+    states={part[len("publication_"):] for part in str(flags or "").split() if part.startswith("publication_")}
+    if len(states)==1:
+        state=next(iter(states))
+        return state if state in ("confirmed","provisional","missing","unknown","mixed") else "unknown"
+    # Legacy cached bundles do not guarantee status-to-revision association.
+    return "unknown"
