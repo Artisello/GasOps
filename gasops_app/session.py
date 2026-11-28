@@ -368,7 +368,7 @@ def source_filters(page: str, *, lookback: bool = True) -> Selection:
             previous = assumptions()
             model = st.selectbox("Modello previsionale", MODEL_CHOICES, index=MODEL_CHOICES.index(previous.model),
                                  format_func=MODELLI.__getitem__, key=f"{page}_model",
-                                 help="Automatico usa il modello con l’errore medio più basso sugli stessi periodi storici.")
+                                 help="Automatico confronta gli ultimi 18 errori a un passo; preferisce il riferimento stagionale salvo vantaggio stabile.")
             save_assumptions(previous.model_copy(update={"model": model}))
             st.write({
                 PUBLIC:"Bilancio nazionale mensile e riferimento gas CMEM,m (ARERA). La disponibilità è contabile, non fisica.",
