@@ -2,6 +2,7 @@
 from datetime import timedelta
 import json
 import sqlite3
+from time import monotonic,sleep
 
 from .data import ROME
 from .gas_calendar import closed_gas_day
@@ -42,14 +43,17 @@ def plan(network,saved,now,*,api_key=None,force=False):
     return tuple(tasks)
 
 
-def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None):
+def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4):
     """Persist only scoped safe diagnostics; raw results remain in loader cache."""
     from .operational_acquisition import JOURNAL
     attempts=saved.setdefault("event_attempts",{})
-    throttled=set()
+    throttled=set();next_request=0.
     for key,binding,day in tasks:
         family="gie" if binding is None else "entsog"
         if family in throttled:continue
+        delay=next_request-monotonic()
+        if delay>0:sleep(delay)
+        next_request=monotonic()+pause
         outcome="failed";fields={"reason_code":None,"http_status":None}
         count=None
         acquired=None
