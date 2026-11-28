@@ -29,6 +29,7 @@ OPS={
     "max":r"\bmassim\w*\b",
     "change":r"\b(?:variazion\w*|cambiat\w*|andamento|cresciut\w*|aumentat\w*|diminuit\w*)\b",
 }
+CHART_REQUEST=re.compile(r"\b(?:grafic\w*|visualizz\w*|diagramm\w*|serie\s+storica|curva)\b",re.I)
 RELATIVE=re.compile(r"\bultim[ie]\s+(\d{1,4})\s+(giorni|mesi)\b",re.I)
 EXCLUDED=r"\b(?:prevision\w*|forecast|simul\w*|scenario|stress|settlement|pdf|document\w*|contratt\w*|normativ\w*|articolo)\b"
 
@@ -40,13 +41,13 @@ def operation(question):
         found.remove("sum")
     if len(found)==1:
         return found[0]
-    return None
+    return "series" if not found and CHART_REQUEST.search(question) else None
 
 
 def query_intent(question):
     if question.startswith("/") or re.search(EXCLUDED,question,re.I):
         return False
-    if not any(re.search(p,question,re.I) for p in OPS.values()):
+    if not CHART_REQUEST.search(question) and not any(re.search(p,question,re.I) for p in OPS.values()):
         return False
     if RELATIVE.search(question) or re.search(r"\bultim[ie]\s+\d+\s+(?:settiman\w*|ann\w*)\b",question,re.I):
         return True
@@ -173,7 +174,7 @@ def build_plan(question,now):
         raise ValueError("Il confronto tra intervalli distinti non è ancora supportato. Richiedi una statistica su un solo intervallo.")
     op=operation(question)
     if not op:
-        raise ValueError("Richiedi una sola operazione: media, totale, minimo, massimo, variazione, deviazione standard o correlazione.")
+        raise ValueError("Richiedi una sola operazione: media, totale, minimo, massimo, variazione, deviazione standard, correlazione o grafico.")
     grain,first,last=interval(question,now)
     keys=metric_keys(question,grain)
     if len(keys)>3:
@@ -182,8 +183,11 @@ def build_plan(question,now):
         raise ValueError("La correlazione richiede due serie con la stessa frequenza giornaliera gas.")
     if op=="sum" and any(source not in (src.MONTHLY,src.DAILY) for source,_ in keys):
         raise ValueError("Non sommare prezzi, percentuali, scorte o flussi di stoccaggio in questo motore.")
-    return {"operation":op,"grain":grain,"from":first.isoformat(),"to":last.isoformat(),
+    result={"operation":op,"grain":grain,"from":first.isoformat(),"to":last.isoformat(),
             "metrics":[list(key) for key in keys]}
+    if CHART_REQUEST.search(question) and op not in ("series","change","correlation"):
+        result["chart"]=True
+    return result
 
 
 def acquire(store,plan,now,gie_key=""):
@@ -230,7 +234,7 @@ def acquire(store,plan,now,gie_key=""):
                 scope="Italia";raw={"value":result.rows.items()}
             elif source=="AGSI+":
                 result=load_agsi(store,gie_key,"IT",now=now,first=first,last=last)
-                if result["scope"]!="IT":
+                if result.get("no_observation") or result["scope"]!="IT":
                     raise ValueError("Perimetro non compatibile")
                 frame=result["frame"]
                 source_name,url=result["source"],result["source_url"]
@@ -255,13 +259,16 @@ def calculate(plan,items,issues):
     from .data_analyst import stats,analyse,MIN_PAIRS
     first,last=plan["from"],plan["to"]
     expected={d.date().isoformat() for d in pd.date_range(first,last,freq="MS" if plan["grain"]=="month" else "D")}
-    out=[];valid=[]
+    out=[];valid=[];series=[]
     op=plan["operation"]
     for source,field in plan["metrics"]:
         key=source+"|"+field
         metric=next(m for m in src.METRIC_CATALOG[source] if m.field==field)
         item=items.get(key)
         count=len(expected.intersection(item.values.index)) if item is not None else 0
+        if item is not None and (item.grain!=plan["grain"] or item.unit!=metric.unit or not item.values.index.is_unique):
+            item=None
+            count=0
         row={"id":key,"metric":metric.label,"source":item.source if item is not None else source,
              "scope":item.scope if item is not None else "Italia","unit":metric.unit,"n":count,
              "expected":len(expected),"url":src.safe_source_url(item.url) if item is not None else None,
@@ -271,9 +278,18 @@ def calculate(plan,items,issues):
             row["reason"]="Periodo incompleto: nessuna statistica sostitutiva."
             row["missing_periods"]=sorted(expected.difference(item.values.index if item is not None else ()))
         else:
+            v=item.values.reindex(sorted(expected))
+            if not all(math.isfinite(float(value)) for value in v):
+                row["reason"]="Valori non finiti: nessun risultato sostitutivo."
+                out.append(row)
+                continue
             valid.append(key)
             s=stats(item,first,last)
-            v=item.values.loc[(item.values.index>=first)&(item.values.index<=last)]
+            if (op in ("series","change","correlation") or plan.get("chart")) and len(v)>=2:
+                series.append({"id":key,"metric":metric.label,"unit":metric.unit,"scope":item.scope,
+                               "source":item.source,"status":item.status,"provenance":item.origin,
+                               "points":[{"period":d,"value":float(value)} for d,value in v.items()]})
+            if op=="series" and len(v)<2:row["reason"]="Servono almeno due osservazioni per il grafico."
             if op=="sum":
                 row["value"]=float(v.sum());row["unit"]="GWh"
             elif op=="std":
@@ -286,13 +302,14 @@ def calculate(plan,items,issues):
                 row["change_pct"]=s["change_pct"] if metric.quantity!="ratio" and s["change_pct"] is not None and math.isfinite(s["change_pct"]) else None
                 if metric.quantity=="ratio":row["unit"]="p.p."
                 row["first_value"]=s["first_value"];row["last_value"]=s["last_value"]
-            elif op!="correlation":
+            elif op not in ("correlation","series"):
                 row["value"]=s[op]
         if row["value"] is not None and not math.isfinite(row["value"]):
             row["value"]=None
             row["reason"]="Risultato numerico non valido."
         out.append(row)
     result={"plan":plan,"rows":out,"correlations":[]}
+    if series:result["chart_series"]=series
     if op=="correlation" and len(valid)==2:
         result["correlations"]=analyse(items,valid,first,last)["correlations"]
     return result
@@ -308,7 +325,7 @@ def query_report(question,store,now,*,gie_key=""):
     items,issues=acquire(store,plan,now,gie_key)
     payload=calculate(plan,items,issues)
     digest=sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    found=bool(payload["correlations"] or any(row["value"] is not None for row in payload["rows"]))
+    found=bool(payload["correlations"] or (plan["operation"]=="series" and payload.get("chart_series")) or any(row["value"] is not None for row in payload["rows"]))
     return Run(question=question,source=Origin(name="Motore analitico · fonti selezionate",kind=Kind.HISTORICAL,
         grain="monthly" if plan["grain"]=="month" else "daily",fields=(),description="Calcoli deterministici sulle serie validate.",
         retrieved_at=now,latest_period=plan["to"]),input_sha256=digest,

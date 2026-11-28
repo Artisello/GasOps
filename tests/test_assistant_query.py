@@ -106,3 +106,59 @@ def test_report_keeps_serializable_local_evidence(monkeypatch):
     assert report.assumptions["assistant_query_evidence"]["rows"][0]["value"]==20
     assert report.input_sha256 and not report.ai_usage
     report.model_dump_json()
+
+
+def test_chart_intent_and_complete_series():
+    question="Grafico CMEM,m degli ultimi 3 mesi"
+    assert q.query_intent(question)
+    p=q.build_plan(question,NOW)
+    assert p["operation"]=="series"
+    k,s=item(src.PRICE,"value",["2026-08-01","2026-09-01","2026-10-01"],[30,40,50])
+    result=q.calculate(p,{k:s},{})
+    assert result["rows"][0]["value"] is None
+    assert result["chart_series"][0]["unit"]=="€/MWh"
+    assert [v["value"] for v in result["chart_series"][0]["points"]]==[30,40,50]
+    from gasops_app.assistant_charts import series_figure
+    fig=series_figure(result["chart_series"][0],"month")
+    assert list(fig.data[0].y)==[30,40,50]
+
+
+def test_chart_rejects_missing_dates_and_wrong_unit():
+    from dataclasses import replace
+    p=q.build_plan("Grafico CMEM,m degli ultimi 3 mesi",NOW)
+    k,s=item(src.PRICE,"value",["2026-08-01","2026-10-01"],[30,50])
+    assert not q.calculate(p,{k:s},{ }).get("chart_series")
+    k,s=item(src.PRICE,"value",["2026-08-01","2026-09-01","2026-10-01"],[30,40,50])
+    assert not q.calculate(p,{k:replace(s,unit="GWh")},{}).get("chart_series")
+
+
+def test_chart_correlation_uses_aligned_observations_and_separate_units():
+    from gasops_app.assistant_charts import correlation_figure
+    p=q.build_plan("Correlazione tra prelievi SRG e riempimento degli stoccaggi negli ultimi 30 giorni",NOW)
+    dates=pd.date_range(p["from"],p["to"]).strftime("%Y-%m-%d")
+    a,x=item("AGSI+","fill_pct",dates,range(30),"gas_day")
+    b,y=item(src.DAILY,"demand_gwh",dates,range(0,60,2),"gas_day")
+    payload=q.calculate(p,{a:x,b:y},{})
+    fig=correlation_figure(payload)
+    assert fig is not None
+    assert list(fig.data[0].x)==list(range(30))
+    assert list(fig.data[0].y)==list(range(0,60,2))
+    assert "%" in fig.layout.xaxis.title.text
+    assert "GWh" in fig.layout.yaxis.title.text
+    payload["chart_series"][0]["points"].pop()
+    assert correlation_figure(payload) is None
+
+
+def test_comparison_chart_only_uses_two_observed_values():
+    from gasops_app.assistant_charts import comparison_figure
+    row={"before":12,"after":-3,"before_day":"2026-08-01","after_day":"2026-10-01","unit":"GWh/mese"}
+    fig=comparison_figure(row,monthly=True)
+    assert list(fig.data[0].x)==["2026-08","2026-10"]
+    assert list(fig.data[0].y)==[12,-3]
+    assert comparison_figure({**row,"after":None},monthly=True) is None
+
+
+def test_chart_request_does_not_convert_price_to_gas():
+    assert q.query_intent("Grafico del prezzo PSV degli ultimi 12 mesi")
+    with pytest.raises(ValueError):
+        q.build_plan("Grafico del prezzo PSV degli ultimi 12 mesi",NOW)

@@ -153,6 +153,8 @@ def _period_report(report):
                        "Variazione %":numero(row["delta_pct"],2)+"%" if row["delta_pct"] is not None else "—",
                        "Fonte":row["source"]} for row in rows],hide_index=True,width="stretch")
         st.caption("Calcolo locale · variazione sul primo periodo; p.p. = punti percentuali.")
+        from .assistant_charts import render_comparison
+        render_comparison(rows,report.id,monthly=monthly)
     else:
         st.info("Nessuna coppia di osservazioni confrontabili per i periodi richiesti.")
     snapshots=report.assumptions["assistant_period_evidence"]
@@ -182,7 +184,7 @@ def _query_report(report):
     plan=payload["plan"]
     labels={"mean":"Media aritmetica","sum":"Totale","min":"Minimo","max":"Massimo",
             "change":"Variazione primo–ultimo","std":"Deviazione standard campionaria",
-            "correlation":"Correlazione di Pearson"}
+            "correlation":"Correlazione di Pearson","series":"Serie storica"}
     op=plan["operation"]
     label=labels[op]
     monthly=plan["grain"]=="month"
@@ -203,6 +205,8 @@ def _query_report(report):
         elif row.get("reason"):
             st.info(row["metric"]+" · "+row["reason"])
         st.caption(row["source"]+" · "+row["scope"]+" · "+str(row["n"])+"/"+str(row["expected"])+" osservazioni")
+    from .assistant_charts import render_query
+    render_query(payload,report.id)
     with st.expander("Fonti e metodo"):
         for row in payload["rows"]:
             st.caption(row["metric"]+" · "+row["status"])
@@ -272,6 +276,8 @@ def _report(report:Run,selection,*,fresh=False):
                            "Dopo":row["after_day"]+" · "+numero(row["after"],2)+" "+row["unit"],
                            "Variazione":("+" if row["delta"]>0 else "")+numero(row["delta"],2)+" "+row["delta_unit"]}
                           for row in rows],hide_index=True,width="stretch")
+            from .assistant_charts import render_comparison
+            render_comparison(rows,report.id)
         else:
             st.info("Confronto non disponibile: mancano due osservazioni giornaliere confrontabili.")
     _source_evidence_panel(report)
@@ -428,7 +434,7 @@ def assistant_page():
             st.caption("Non inserire dati riservati con un provider remoto. Gli estratti dei PDF rimangono locali senza consenso esplicito.")
             for command,example in COMMANDS.items():
                 st.markdown("**"+command+"** · "+example)
-            st.caption("Esempi: /scorte 20/11/2026 · /mase 2025 · Media dei prelievi SRG negli ultimi 30 giorni · Totale delle importazioni negli ultimi 12 mesi.")
+            st.caption("Esempi: /scorte 20/11/2026 · /mase 2025 · Media dei prelievi SRG negli ultimi 30 giorni · Totale delle importazioni negli ultimi 12 mesi · Grafico CMEM,m degli ultimi 12 mesi.")
     question=None if local else st.chat_input("Chiedi qualcosa sul gas…",key="assistant_question",max_chars=600)
     requested=DAILY_BRIEFING if full else shortcut or (question.strip() if question else "")
     previous_turn=_previous_turn()
