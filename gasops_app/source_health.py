@@ -355,6 +355,8 @@ def _inventory(state,now,platform,field,name):
                            "confirmed":sum(d in confirmed and values.get(d)==confirmed[d] for d in expected),
                            "expected":len(expected)}
         result["metric_coverage"]=metrics
+        from .agsi_flow_audit import audit_window
+        result["flow_consistency_audit"]=audit_window(r,expected,now)
         result["note"]+=" · Erogazione "+str(metrics["withdrawal"]["available"])+"/"+str(len(expected))+" · iniezione "+str(metrics["injection"]["available"])+"/"+str(len(expected))
     result["refresh_outcome"]=diagnostic.get("outcome")
     from .public_data import DIAGNOSTIC_CODES, safe_http_status
