@@ -35,10 +35,11 @@ def _newer(candidate,previous,now):
 
 def _daily_rank(bundle,now):
     from .quality import inspect
+    if bundle.origin.retrieved_at>now:return (date.min,0,now)
     end=closed_gas_day(now)
     frame=inspect(bundle,now).usable
     values=frame.loc[str(end-timedelta(days=13)):str(end),"demand_gwh"].dropna()
-    return (values.index[-1].date() if not values.empty else date.min,len(values),bundle.origin.retrieved_at) if bundle.origin.retrieved_at<=now else (date.min,0,now)
+    return (values.index[-1].date() if not values.empty else date.min,len(values),bundle.origin.retrieved_at)
 
 
 def _weather(store,kind,now):
@@ -100,14 +101,16 @@ def hydrate(state,store,now):
             from .entsog import load
             daily,_=load(store,now=now,months=2)
             valid_bundle(daily,now,"daily")
+            if daily.origin.retrieved_at>now:raise ValueError("Cache futura")
             prior=bundles.get("daily")
             if prior is None or _daily_rank(daily,now)>_daily_rank(prior,now):
                 bundles["daily"]=daily
                 hydrated.add("daily")
         except ERRORS:pass
         try:
-            from .acer_market import cached_lng
-            item=cached_lng(store,now)
+            from .acer_market import CACHE_KEY,MAX_BYTES,parse_lng
+            raw=_raw(store,CACHE_KEY,now,MAX_BYTES)
+            item=parse_lng(*raw,cached=True) if raw else None
             prior=state.get("acer_lng_result_v1")
             if item and (prior is None or prior.acquired>now or item.acquired>prior.acquired):
                 out["acer_lng_result_v1"]=item
