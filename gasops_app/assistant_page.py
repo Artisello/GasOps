@@ -184,7 +184,7 @@ def _query_report(report):
     plan=payload["plan"]
     labels={"mean":"Media aritmetica","sum":"Totale","min":"Minimo","max":"Massimo",
             "change":"Variazione primo–ultimo","std":"Deviazione standard campionaria",
-            "correlation":"Correlazione di Pearson","series":"Serie storica","multifactor":"Regressione multipla"}
+            "correlation":"Correlazione di Pearson","series":"Serie storica","multifactor":"Regressione multipla","anomaly":"Scostamenti statistici"}
     op=plan["operation"]
     label=labels[op]
     monthly=plan["grain"]=="month"
@@ -212,6 +212,22 @@ def _query_report(report):
                           "Coefficiente":numero(f["coefficient"],3)+" "+fit["unit"]+" per "+f["unit"],
                           "VIF":round(f["vif"],2)} for f in fit["factors"]],hide_index=True,width="stretch")
             st.caption(fit["limitation"])
+    if op=="anomaly":
+        for result in payload.get("anomalies",[]):
+            st.markdown("**"+result["metric"]+"**")
+            if result["status"]!="available":
+                st.info(result.get("reason","Nessun periodo valutabile; storico o dispersione insufficienti."))
+                continue
+            st.metric("Scostamenti rilevati",len(result["alerts"]))
+            st.caption(f'{result["tested"]} periodi valutati · {result["warmup"]} senza storico sufficiente · {result["unscorable"]} non valutabili')
+            if result["alerts"]:
+                st.dataframe([{"Periodo":a["period"],"Valore":numero(a["value"],2),
+                    "Mediana":numero(a["baseline"],2),"Scarto":numero(a["delta"],2),
+                    "Punteggio MAD":numero(a["score"],2) if a["score"] is not None else "N/A",
+                    "Metodo":"MAD" if a["method"]=="modified_z" else "Scarto relativo"} for a in result["alerts"]],
+                    hide_index=True,width="stretch")
+            st.caption(result["method"]+" · "+result["unit"])
+        st.caption("Scostamenti statistici, non interruzioni confermate. Soglie euristiche, non probabilità.")
     for row in payload["rows"]:
         if row["value"] is not None:
             value=numero(row["value"],2)+" "+row["unit"]
@@ -450,7 +466,7 @@ def assistant_page():
             st.caption("Non inserire dati riservati con un provider remoto. Gli estratti dei PDF rimangono locali senza consenso esplicito.")
             for command,example in COMMANDS.items():
                 st.markdown("**"+command+"** · "+example)
-            st.caption("Esempi: /scorte 20/11/2026 · /mase 2025 · Media dei prelievi SRG negli ultimi 30 giorni · Totale delle importazioni negli ultimi 12 mesi · Grafico CMEM,m degli ultimi 12 mesi · Regressione multipla dei prelievi SRG su HDD e riempimento degli stoccaggi dal 2026-09-01 al 2026-10-31.")
+            st.caption("Esempi: /scorte 20/11/2026 · /mase 2025 · Media dei prelievi SRG negli ultimi 30 giorni · Totale delle importazioni negli ultimi 12 mesi · Anomalie nei prelievi SRG negli ultimi 90 giorni · Grafico CMEM,m degli ultimi 12 mesi · Regressione multipla dei prelievi SRG su HDD e riempimento degli stoccaggi dal 2026-09-01 al 2026-10-31.")
     question=None if local else st.chat_input("Chiedi qualcosa sul gas…",key="assistant_question",max_chars=600)
     requested=DAILY_BRIEFING if full else shortcut or (question.strip() if question else "")
     previous_turn=_previous_turn()

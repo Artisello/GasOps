@@ -37,13 +37,19 @@ def _layout(fig,x,y,*,time=False):
     return chart_style(fig)
 
 
-def series_figure(series,grain):
+def series_figure(series,grain,*,alerts=()):
     data=_points(series)
     if data is None or grain not in ("month","gas_day"):return None
     dates,values=data
     fig=go.Figure(go.Scatter(x=dates,y=values,mode="lines+markers",connectgaps=False,
         line=dict(color=TEAL,width=2),marker=dict(size=5),
         hovertemplate="%{x|%m/%Y} · %{y:,.2f}<extra></extra>" if grain=="month" else "%{x|%d/%m/%Y} · %{y:,.2f}<extra></extra>"))
+    by_date=dict(zip(dates,values))
+    marked=[a for a in alerts if a.get("period") in by_date and a.get("value")==by_date[a["period"]]]
+    if marked:
+        fig.add_scatter(x=[a["period"] for a in marked],y=[a["value"] for a in marked],mode="markers",
+            name="Scostamento statistico",marker=dict(color="#e6a23c",size=10,symbol="diamond"),
+            hovertemplate="%{x} · %{y:,.2f}<extra>Scostamento statistico</extra>")
     return _layout(fig,"Mese" if grain=="month" else "Giorno gas",series["unit"],time=True)
 
 
@@ -92,7 +98,8 @@ def render_query(payload,report_id):
             format_func=lambda i:series[i]["metric"]+" · "+series[i]["unit"],
             key="assistant_chart_select_"+report_id)
     item=series[index]
-    fig=series_figure(item,payload["plan"]["grain"])
+    anomalies=next((a for a in payload.get("anomalies",[]) if a["id"]==item["id"]),{})
+    fig=series_figure(item,payload["plan"]["grain"],alerts=anomalies.get("alerts",[]))
     if fig is not None:
         st.caption(item["metric"]+" · "+item["scope"]+" · "+item["source"])
         plot(fig,key="assistant_series_"+report_id)
