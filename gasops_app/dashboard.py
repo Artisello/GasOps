@@ -173,7 +173,7 @@ def _charts(context: MarketContext, horizon: int, page: str, height: int = 330, 
         horizon_text = "14 giorni gas" if origin.grain == "daily" else "6 mesi"
         if points:
             model = MODELLI[projection.model]
-            note = (" · selezione cronologica" if projection.selection_validation.get("status")=="evaluated" else " · riferimento di ripiego") if context.model == AUTOMATIC else ""
+            note = (" · selezione adattiva" if projection.selection_validation.get("status")=="evaluated" else " · riferimento di ripiego") if context.model == AUTOMATIC else ""
             st.caption(f"{model}{note} · orizzonte di {horizon_text}")
             if context.facts.get("period") and origin.grain=="daily":
                 lead=(pd.Timestamp(projection.points[0].period)-pd.Timestamp(context.facts["period"])).days
@@ -590,10 +590,13 @@ def _model_comparison(context: MarketContext) -> None:
         if validation.get("status")=="evaluated":
             st.caption(f'Selezione: {validation["selection_n"]} periodi · verifica successiva: {validation["test_n"]} periodi')
             left,right=st.columns(2)
-            left.metric("MAE verifica (GWh)",numero(validation["test_mae"],1))
+            adaptive=validation.get("policy")=="adaptive_v1"
+            left.metric("MAE regola adattiva (GWh)" if adaptive else "MAE verifica (GWh)",numero(validation["test_mae"],1))
             right.metric("MAE stagionale (GWh)",numero(validation["baseline_test_mae"],1))
-            if not validation["beats_baseline"]:
-                st.warning("Il modello scelto non supera il riferimento stagionale nella verifica.")
+            if validation.get("matches_baseline"):
+                st.caption("Prestazioni pari al riferimento stagionale.")
+            elif not validation["beats_baseline"]:
+                st.warning("La regola adattiva non supera il riferimento stagionale nella verifica." if adaptive else "Il modello scelto non supera il riferimento stagionale nella verifica.")
             if validation["deterioration"]:
                 st.caption("Errore aumentato oltre la soglia diagnostica (1,5×); non prova di drift.")
         elif validation.get("status")=="insufficient":
