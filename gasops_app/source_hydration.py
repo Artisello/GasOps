@@ -9,7 +9,7 @@ import sqlite3
 
 from .data import ROME
 from .gas_calendar import closed_gas_day
-from .live_sources import BUNDLES,valid_bundle
+from .live_sources import BUNDLES,validated_inspection
 from .public_data import SourceUnavailable,cached_only
 
 PRICE_STATE="health_arera_cache_v1"
@@ -32,11 +32,10 @@ def _newer(candidate,previous,now):
     return (candidate.latest_period or "",candidate.retrieved_at)>(previous.latest_period or "",previous.retrieved_at)
 
 
-def _daily_rank(bundle,now):
-    from .quality import inspect
+def _daily_rank(bundle,now,inspections):
     if bundle.origin.retrieved_at>now:return (date.min,0,now)
     end=closed_gas_day(now)
-    frame=inspect(bundle,now).usable
+    frame=validated_inspection(bundle,now,"daily",inspections=inspections).usable
     values=frame.loc[str(end-timedelta(days=13)):str(end),"demand_gwh"].dropna()
     return (values.index[-1].date() if not values.empty else date.min,len(values),bundle.origin.retrieved_at)
 
@@ -64,13 +63,14 @@ def _weather(store,kind,now):
     return None
 
 
-def hydrate(state,store,now):
+def hydrate(state,store,now,*,inspections=None):
     """Return a shallow session projection; never mutate source state.
 
     Read only already acquired public evidence using production validators.
     Failure of one cache family cannot suppress another family.
     """
     if store is None:return state
+    if inspections is None:inspections={}
     out=dict(state)
     bundles=dict(state.get(BUNDLES,{}))
     out[BUNDLES]=bundles
@@ -82,7 +82,7 @@ def hydrate(state,store,now):
             raw=_raw(store,"eurostat-nrg_cb_gasm-IT-bilancio-TJ_GCV",now,1_000_000)
             if raw:
                 candidate=parse(json.loads(raw[0]),raw[1],cached=True,geo="IT")
-                valid_bundle(candidate,now,"monthly")
+                validated_inspection(candidate,now,"monthly",inspections=inspections)
                 prior=bundles.get("monthly")
                 if _newer(candidate.origin,prior.origin if prior else None,now):
                     bundles["monthly"]=candidate
@@ -99,10 +99,10 @@ def hydrate(state,store,now):
         try:
             from .entsog import load
             daily,_=load(store,now=now,months=2)
-            valid_bundle(daily,now,"daily")
+            validated_inspection(daily,now,"daily",inspections=inspections)
             if daily.origin.retrieved_at>now:raise ValueError("Cache futura")
             prior=bundles.get("daily")
-            if prior is None or _daily_rank(daily,now)>_daily_rank(prior,now):
+            if prior is None or _daily_rank(daily,now,inspections)>_daily_rank(prior,now,inspections):
                 bundles["daily"]=daily
                 hydrated.add("daily")
         except ERRORS:pass
