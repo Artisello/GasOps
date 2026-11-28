@@ -1,0 +1,74 @@
+from datetime import date,datetime,timedelta,timezone
+import json
+
+import pandas as pd
+import pytest
+
+from gasops_app.agsi_flow_audit import audit,audit_window
+from gasops_app.operational_sources import parse_agsi
+from gasops_app.source_health import session_health
+
+NOW=datetime(2026,11,28,21,tzinfo=timezone.utc)
+DAY=date(2026,11,27)
+
+
+@pytest.mark.parametrize("w,i,n,state,reverse",[
+    (928.10,0.27,927.83,"consistent",False),
+    (100.04,0.01,100.00,"consistent",False), # exact tolerance
+    (100.05,0.01,100.00,"discrepancy",False),
+    (7,8,-1,"consistent",False),
+    (7,8,1,"discrepancy",True),
+    (0,0,0,"consistent",False),
+    (7,8,None,"net_missing",False),
+    (None,8,-1,"gross_missing",False),
+    (float("nan"),8,-1,"gross_missing",False),
+])
+def test_consistency(w,i,n,state,reverse):
+    row=audit({"withdrawal_gwh_d":w,"injection_gwh_d":i,"net_withdrawal_gwh_d":n,"status":"C"})
+    assert row["consistency"]==state and row["opposite_sign_matches"] is reverse
+    if state=="gross_missing":assert row["calculated_net_gwh_d"] is None
+    if state=="net_missing":assert row["residual_gwh_d"] is None
+    json.dumps(row,allow_nan=False)
+
+
+def test_no_data_does_not_become_zero():
+    row=audit({"withdrawal_gwh_d":0,"injection_gwh_d":0,"net_withdrawal_gwh_d":0,"status":"N"})
+    assert row["consistency"]=="no_data"
+    assert row["withdrawal_gwh_d"] is None
+
+
+def test_parse_keeps_provider_values_and_explicit_review():
+    def item(day,w,i,n,status="C"):
+        return {"code":"IT","gasDayStart":day.isoformat(),"status":status,"gasInStorage":"168.8964",
+                "withdrawal":w,"injection":i,"netWithdrawal":n}
+    result=parse_agsi(json.dumps({"last_page":1,"data":[
+        item(DAY-timedelta(days=2),"100.04","0.01","100"),
+        item(DAY-timedelta(days=1),"7","8",None),
+        item(DAY,"928,10","0,27","-927,83"),
+    ]}),NOW,scope="IT")
+    frame=result["frame"]
+    assert frame.consistency.tolist()==["consistent","net_missing","discrepancy"]
+    assert frame.flow_review.tolist()==[False,False,True]
+    assert frame.iloc[-1].net_withdrawal_gwh_d==-927.83
+    assert frame.iloc[-1].calculated_net_gwh_d==927.83
+    assert frame.iloc[-1].opposite_sign_matches
+    source=next(r for r in session_health({"AGSI+_IT":{"result":result}},NOW) if r["source"]=="GIE · AGSI+")
+    report=source["flow_consistency_audit"]
+    assert report["expected"]==14 and report["checked"]==2
+    assert report["counts"]=={"consistent":1,"discrepancy":1,"net_missing":1,"not_received":11}
+    assert report["opposite_sign_candidates"]==1
+    assert report["rows"][-1]["retrieved_at"]==NOW.isoformat()
+    assert report["rows"][-1]["publication_status"]=="C"
+    assert source["metric_coverage"]["withdrawal"]["confirmed"]==2
+    json.dumps(report,allow_nan=False)
+
+
+def test_window_rejects_future_vintage_conflicts_and_wrong_scope():
+    old=DAY-timedelta(days=1)
+    row={"gas_day":old,"status":"C","withdrawal_gwh_d":7,"injection_gwh_d":8,"net_withdrawal_gwh_d":-1}
+    frame=pd.DataFrame([row,{**row,"net_withdrawal_gwh_d":1},{**row,"gas_day":DAY}])
+    result={"scope":"IT","frame":frame,"acquired":NOW,"acquired_by_day":{DAY:NOW+timedelta(seconds=1)}}
+    report=audit_window(result,[old,DAY],NOW)
+    assert report["counts"]=={"conflicting_records":1,"invalid_vintage":1}
+    assert report["checked"]==0 and all("withdrawal_gwh_d" not in x for x in report["rows"])
+    assert audit_window({**result,"scope":"EU"},[old,DAY],NOW)["counts"]=={"not_received":2}
