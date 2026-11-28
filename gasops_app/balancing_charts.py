@@ -51,15 +51,18 @@ def point_indicators(row):
     return fig
 
 
-def security_comparison(result):
+def security_comparison(result,*,aggregate=False):
     """Comparable rates only; unavailable totals are absent bars, never zeros."""
     fields=("supply","demand","entry_flow","storage_withdrawal")
     labels=("Offerta totale","Fabbisogno totale","Flusso ingresso scelto","Prelievo storage")
+    if aggregate:
+        fields=("supply","demand","storage_withdrawal")
+        labels=("Offerta totale","Fabbisogno totale","Prelievo storage")
     fig=go.Figure()
     for key,name,color in (("baseline","Baseline",BLUE),("stress","Stress Scenario",TEAL)):
         values=[result[key][field] for field in fields]
         fig.add_trace(go.Bar(name=name,y=labels,x=[float(v) if v is not None else None for v in values],
-            orientation="h",marker_color=color,text=[numero(v,1) if v is not None else None for v in values],
+            orientation="h",marker_color=color,text=[numero(float(v),1) if v is not None else None for v in values],
             textposition="outside",cliponaxis=False,hovertemplate="%{y}: %{text} GWh/d<extra>"+name+"</extra>"))
     _frame(fig,"daily","GWh/d",280)
     fig.update_layout(barmode="group",margin=dict(l=10,r=65,t=30,b=35),
