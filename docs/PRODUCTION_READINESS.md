@@ -101,3 +101,19 @@ This matrix does not certify Snam operational readiness. Residual public-demo ri
 Local comparative loading sample (Python 3.12, same machine/environment, network forbidden, Streamlit AppTest with the same profiling wrapper): first Overview run **5.816 s → 2.819 s**; median of three subsequent reruns **0.201 s → 0.211 s**. Scikit-learn and statsmodels are absent from the initial Overview imports after the change. This measures local initialization, not Streamlit Cloud/network latency and is not a timing assertion in CI.
 
 Local validation: `pip check` and the nine offline readiness checks passed. Full suite before the last added consistency regression: **789 passed, one SARIMAX convergence failure** already reproduced on unchanged `main` in the same Mac environment (documented in PR #134). Final map, access, archive and weather regressions: **82 passed**. The current PR's complete Linux CI is the authoritative exact-commit result; statistical formulas/parameters were not changed to hide the local numerical difference.
+
+
+## P3.9 — Commit-bound acceptance
+
+The CI artifact `release-acceptance.json` records the actual checkout SHA (a PR may test a virtual merge commit), dependency compatibility, offline assistant fixture results, pytest counts and the eight structural gates. A failed, missing, malformed or skipped required gate cannot produce an offline pass. The report is uploaded on success or failure when the runner reaches the reporting step. Raw JUnit output is not uploaded; the report contains only allowlisted counts and status flags. It is not a cryptographic attestation or certification of the deployed app.
+
+Baseline observed on main commit `07867a2a32882dceaf65f3455d08e525e3746305`: [run 46191548483](https://github.com/Artisello/GasOps/actions/runs/46191548483), 1233 passed, 1 skipped, 20/20 assistant fixture cases, 8/8 structural checks and pip check success. This is the predecessor of #204, not evidence for a newer commit. No live model accuracy, provider coverage or deployment claims follow from these counts.
+
+Before accepting the deployed demo, retain the exact SHA and date alongside:
+- the passing CI artifact; a manual dependency advisory audit for the release's resolved environment;
+- desktop/mobile browser acceptance, including two independent sessions and the new specialist navigation; use an isolated staging fixture deployment for synthetic PDF and report tests, not real private data;
+- authorized source refreshes with per-source period, coverage, acquisition outcome and units, comparing a sample of values independently against the official source; export the system status/quality evidence privately;
+- actual hosting access, GME licence/authorization and document storage policies; protected backup and restore, verified on a separate environment;
+- independent mathematical and operational acceptance before any real settlement, trading or dispatch use. Daily production and physical linepack remain missing until a verified source is integrated; mapped coverage does not certify a national balance.
+
+Browser checks are updated for the new report popover and exact network origins. They are not run by this offline gate. Live inference remains explicit opt-in using fixture data, and does not establish accuracy on market data. No changes to the deployment, provider quotas, credentials or access policies are made by this increment. External checks remain explicitly not verified, even if all offline gates pass.
