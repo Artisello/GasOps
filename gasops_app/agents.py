@@ -173,8 +173,15 @@ def _forecast(context: MarketContext) -> Result:
         summary += f" {interval} all’80% da {numero(first.lower_80)} a {numero(first.upper_80)} GWh."
     if first and context.model not in (AUTOMATIC, series.model):
         summary += f" Modello non disponibile: {MODELLI[context.model].lower()}."
-    if series.mae is not None:
-        summary += f" Errore medio assoluto a un passo pari a {numero(series.mae)} GWh."
+    validation=series.selection_validation
+    if validation.get("status")=="evaluated":
+        summary += f" MAE sul blocco di verifica successivo alla selezione: {numero(validation['test_mae'])} GWh; riferimento stagionale {numero(validation['baseline_test_mae'])} GWh."
+        if not validation["beats_baseline"]:summary += " Non supera il riferimento stagionale nella verifica."
+        if validation["deterioration"]:summary += " Errore recente in aumento rispetto alla selezione."
+    elif validation.get("status")=="insufficient":
+        summary += " Selezione automatica non verificabile su un blocco indipendente; modello di ripiego."
+    elif series.mae is not None:
+        summary += f" Errore medio assoluto a un passo sullo storico ricostruito pari a {numero(series.mae)} GWh."
     gap, coverage = facts.get("gap_gwh"), facts.get("coverage_pct")
     if gap is not None and monthly:
         summary += f" Scarto tra disponibilità contabile e consumo osservato pari a {numero(gap)} GWh."
