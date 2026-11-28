@@ -398,22 +398,22 @@ def test_overview_displays_verified_direction_class(monkeypatch,tmp_path,identif
     assert next(p for p in points if p["infra_id"]==identifier)["safe_status"]=={"Solo ingresso":"↘","Solo uscita":"↗","Bidirezionale":"↔"}[label]+" "+label+" · ENTSOG"
 
 
-def test_overview_renders_map_before_market_kpis(monkeypatch,tmp_path):
+def test_overview_renders_market_kpis_before_map(monkeypatch,tmp_path):
     from gasops_app import system_status_page as system
     offline(monkeypatch,tmp_path)
     calls=[]
     original_map,original_metrics=view.render_map,system.metrics
-    def map_first(*a,**kw):
+    def render_map_once(*a,**kw):
         calls.append("map")
         return original_map(*a,**kw)
-    def metrics_after(*a,**kw):
+    def render_metrics_once(*a,**kw):
         calls.append("metrics")
         return original_metrics(*a,**kw)
-    monkeypatch.setattr(view,"render_map",map_first)
-    monkeypatch.setattr(system,"metrics",metrics_after)
+    monkeypatch.setattr(view,"render_map",render_map_once)
+    monkeypatch.setattr(system,"metrics",render_metrics_once)
     app=AppTest.from_string("from gasops_app.italian_network_page import panel\npanel(mode='overview')",default_timeout=30)
     app.session_state[ARCHIVE_KEY]=True
     app.run()
     assert not app.exception
-    assert calls==["map","metrics"]
+    assert calls==["metrics","map"]
     assert not any(c.value.startswith("Riferimenti: ") for c in app.caption)
