@@ -117,7 +117,15 @@ def observation_health(frame,first,last,now):
     newest=max(acquisitions,default=None)
     oldest_age=now-oldest if oldest is not None else None
     failed=bool(frame.failed.any())
-    confirmed=frame.publication_status.map(lambda s:str(s).casefold() in ("confirmed","final","definitive","c","pubblicato"))
+    if frame.provider.iloc[0]=="ENTSOG":
+        from .entsog_publication import classify,summary
+        classes=[classify(indicator,status) for indicator,status in zip(frame.indicator,frame.publication_status)]
+        publication,publication_counts=summary(classes)
+        confirmed=pd.Series([v in ("confirmed","not_applicable") for v in classes],index=frame.index)
+    else:
+        confirmed=frame.publication_status.map(lambda s:str(s).casefold() in ("confirmed","final","definitive","c","pubblicato"))
+        publication="Confirmed" if confirmed.all() else "Non confermato"
+        publication_counts=None
     review=bool(temporal_issues or frame.partial.any() or (~confirmed).any() or (~frame.usable.astype(bool)).any()
         or frame.quality_status.isin(("review","conflict","invalid_unit","incompatible_interval")).any())
     expected=dates(last,(last-first).days+1)
@@ -137,7 +145,7 @@ def observation_health(frame,first,last,now):
         period_from=_stamp(anchor[3].period_from) if anchor else None,
         period_to=_stamp(anchor[3].period_to) if anchor else None,
         valid=item["valid"],expected=item["expected"],cached=bool(anchor and not pd.isna(anchor[3].cached) and anchor[3].cached),
-        failed=failed,partial=partial,ttl=ttl,publication_status="Confirmed" if confirmed.all() else "Non confermato",
+        failed=failed,partial=partial,ttl=ttl,publication_status=publication,
         historical=last<current)
     status=("Aggiornamento fallito · ultimo dato" if failed and at else "Aggiornamento fallito" if failed else
             "Da aggiornare" if temporal["stale"] else item["status"])
@@ -151,6 +159,7 @@ def observation_health(frame,first,last,now):
         "timestamp_issues":temporal_issues,
         "coverage_basis":"record" if interval else "giorni gas",
         "refresh_error":"Aggiornamento non riuscito; ultima copia valida" if failed else None,
+        "publication_counts":publication_counts,
         "revision_rows":int((frame.revision_count>1).sum()),"source_url":frame.source_url.iloc[0]}
 
 
