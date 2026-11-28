@@ -52,11 +52,13 @@ def select(question,grain,metric_keys):
 
 def fit(series,rows):
     """Fit on first 80%, evaluate on last 20% without shuffling."""
-    if len(series)!=3 or len(rows)!=3:
+    if len(series)!=3 or len(rows)!=3 or any(s["id"]!=r["id"] for s,r in zip(series,rows)):
         return {"status":"unavailable","reason":"Servono tre serie complete e compatibili."}
     dates=[[p["period"] for p in s["points"]] for s in series]
     if dates[0]!=dates[1] or dates[0]!=dates[2] or len(dates[0])<30:
         return {"status":"unavailable","reason":"Servono almeno 30 periodi completi e allineati."}
+    if dates[0]!=sorted(set(dates[0])):
+        return {"status":"unavailable","reason":"Sequenza temporale non valida."}
     n=len(dates[0]);split=int(n*.8)
     matrix=np.array([[p["value"] for p in s["points"]] for s in series],dtype=float).T
     if not np.isfinite(matrix).all():
@@ -69,6 +71,8 @@ def fit(series,rows):
     z=(x-mu)/sd
     design=np.column_stack([np.ones(n),z])
     train=design[:split]
+    if not np.isfinite(design).all():
+        return {"status":"unavailable","reason":"Standardizzazione non valida."}
     r=float(np.corrcoef(z[:split].T)[0,1])
     vif=1/(1-r*r) if abs(r)<1 else math.inf
     if not math.isfinite(vif) or vif>10 or np.linalg.matrix_rank(train)<3:
