@@ -40,6 +40,7 @@ class Forecast(BaseModel):
     interval_coverage: float | None = None
     coverage_samples: int = 0
     details: str | None = None
+    selection_validation: dict = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -53,16 +54,14 @@ class Score:
 
 def compare(projections: dict[ModelName, Forecast]) -> dict[ModelName, Score]:
     """Measure one-period errors on exactly the same observed dates."""
-    errors = {model: {p.period: p.actual - p.estimate for p in fit.backtest}
-              for model, fit in projections.items() if fit.points and len(fit.backtest) >= 12}
-    if not errors:
-        return {}
-    common = sorted(set.intersection(*(set(series) for series in errors.values())))
+    from .predictive_validation import common_rows
+    rows,common=common_rows(projections)
+    errors={model:{d:p.actual-p.estimate for d,p in values.items()} for model,values in rows.items()}
     if len(common) < 12:
         return {}
     scores = {}
-    actual_by_period = {p.period: p.actual for fit in projections.values() for p in fit.backtest}
-    denominator = sum(abs(actual_by_period[day]) for day in common)
+    actual_by_period = next(iter(rows.values()))
+    denominator = sum(abs(actual_by_period[day].actual) for day in common)
     for model, series in errors.items():
         residuals = np.array([series[day] for day in common])
         scores[model] = Score(float(np.abs(residuals).mean()), float(np.sqrt(np.square(residuals).mean())), len(common), float(100*np.abs(residuals).sum()/denominator) if denominator else None,
@@ -73,9 +72,12 @@ def compare(projections: dict[ModelName, Forecast]) -> dict[ModelName, Score]:
 def choose(projections: dict[ModelName, Forecast], scores: dict[ModelName, Score], choice: ModelChoice) -> Forecast:
     if choice != AUTOMATIC and projections[choice].points:
         return projections[choice]
-    if scores:
-        return projections[min(scores, key=lambda model: scores[model].mae)]
-    return next((projections[model] for model in MODELS if projections[model].points), projections[BAYESIAN])
+    from .predictive_validation import select, BASELINE
+    selected,validation=select(projections)
+    if selected is None:
+        selected=BASELINE if BASELINE in projections and projections[BASELINE].points else next((m for m in MODELS if m in projections and projections[m].points),BAYESIAN)
+        validation["fallback"]=selected
+    return projections[selected].model_copy(update={"selection_validation":validation})
 
 
 def _features(dates: pd.DatetimeIndex, daily: bool) -> np.ndarray:

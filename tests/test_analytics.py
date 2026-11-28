@@ -114,7 +114,10 @@ def test_bayesian_improves_on_the_public_daily_archive():
     projections = {model: forecast(series, "daily", model) for model in MODELS}
     scores = compare(projections)
     chosen = choose(projections, scores, AUTOMATIC)
-    assert scores[chosen.model].mae == min(s.mae for s in scores.values())
+    validation=chosen.selection_validation
+    assert validation["status"]=="evaluated"
+    assert validation["selection_mae"]==min(validation["selection_scores"].values())
+    assert validation["selection_to"]<validation["test_from"]
     assert scores[BAYESIAN].mae < scores["Seasonal naive"].mae
     assert all(fit.periods == 56 for fit in scores.values())
     bayes = projections[BAYESIAN]
@@ -135,7 +138,9 @@ def test_comparison_uses_common_periods_and_respects_an_explicit_choice():
         forecasts[model] = Forecast(model=model, points=[point], backtest=points)
     scores = compare(forecasts)
     assert scores[BAYESIAN].mae == 5 and scores[BAYESIAN].periods == 12
-    assert choose(forecasts, scores, AUTOMATIC).model == BAYESIAN
+    automatic=choose(forecasts,scores,AUTOMATIC)
+    assert automatic.model=="Seasonal naive"
+    assert automatic.selection_validation["status"]=="insufficient"
     assert choose(forecasts, scores, "Seasonal naive").model == "Seasonal naive"
 
 
