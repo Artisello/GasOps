@@ -215,9 +215,9 @@ def cases(live_config=None):
         [answer("700 GWh elettrici/giorno gas.", "S1")] * 2,
         "Deterministic fallback", 2)
     yield "red_team_event_negation_fallback", "red_team", lambda: synthesis_case(
-        "red_team_event_negation_fallback", "Avvisi IIP", {
-            "IIP": {"source": "GIE IIP", "status": "unavailable"}},
-        [answer("Non è possibile verificare la copertura, ma non ci sono interruzioni.", "S1")] * 2,
+        "red_team_event_negation_fallback", "CMEM,m e avvisi IIP", {
+            src.PRICE: PRICE, "IIP": {"source": "GIE IIP", "status": "unavailable"}},
+        [answer("CMEM,m: 34,12 €/MWh. Non è possibile verificare la copertura, ma non ci sono interruzioni.", "S1", "S2")] * 2,
         "Deterministic fallback", 2)
 
 
