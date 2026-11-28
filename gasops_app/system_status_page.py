@@ -176,7 +176,13 @@ def attention(status, network, open_point, *, compact=False):
                     st.download_button("Scarica riferimenti tecnici", "\n".join(f.evidence_ids),
                         file_name=f"igor-evidence-{f.id}.txt",mime="text/plain",key="system_evidence_"+f.id)
                 if f.baseline is not None:
-                    st.caption(f"Mediana: {numero(f.baseline,1)} GWh/d · {f.baseline_n} giorni precedenti validi · finestra massima 28 giorni")
+                    st.caption(f"Mediana: {numero(f.baseline,1)} GWh/d · {f.baseline_n} giorni precedenti validi")
+                if f.deviation_details:
+                    detail=f.deviation_details
+                    if detail.get("score") is not None:
+                        st.caption("Scarto robusto (mediana/MAD): "+numero(detail["score"],2)+" · non probabilità")
+                    else:
+                        st.caption("Dispersione robusta nulla; punteggio MAD non calcolabile.")
                 st.caption("ID: "+f.id)
             if f.infrastructure_id in names:
                 action.button("Apri punto", icon=":material/map:", key="system_attention_"+f.id, width="stretch",
