@@ -48,7 +48,7 @@ def _stamp(value):
 def token(store,state,group,now):
     """Read exact raw dependencies; do not extend their source TTL."""
     sources,refresh,dependencies=group
-    if not getattr(store,"path",None) or not callable(getattr(store,"cached",None)):
+    if not getattr(store,"path",None) or not callable(getattr(store,"cached_bounded",None)):
         return None
     from .live_sources import STATUS
     attempt=state.get(STATUS,{}).get("sources",{}).get(refresh,{})
@@ -58,7 +58,7 @@ def token(store,state,group,now):
     result=[]
     try:
         for key,hours in dependencies:
-            raw=store.cached(key)
+            raw=store.cached_bounded(key,max_bytes=MAX_RAW_BYTES)
             if raw is None:return None
             at=_stamp(raw[0])
             if at is None or not timedelta(0)<=now-at<timedelta(hours=hours):return None
