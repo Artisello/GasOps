@@ -82,7 +82,7 @@ def safe_http_status(value):
 
 
 def acquisition_diagnostic_fields(error):
-    status=getattr(error,"http_status",getattr(error,"status",None))
+    status=getattr(error,"http_status",None) or getattr(error,"status",None)
     if isinstance(error,requests.HTTPError) and error.response is not None:
         status=error.response.status_code
     return {"reason_code":acquisition_error_code(error),"http_status":safe_http_status(status)}
