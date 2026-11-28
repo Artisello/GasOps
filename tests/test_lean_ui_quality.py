@@ -40,3 +40,26 @@ def test_inventory_invalid_and_duplicate_rows():
     frame=pd.DataFrame({"gas_day":[date(2026,11,17)]*2,"stock_twh":[10,11]})
     with pytest.raises(ValueError,match="Più osservazioni"):
         inventory_snapshot(frame,"AGSI+")
+
+
+def test_health_default_columns_and_full_export(monkeypatch):
+    from gasops_app import source_health_page as page
+    from gasops_app.source_health import row
+    from datetime import timedelta
+    now=datetime(2026,11,28,12,tzinfo=timezone.utc)
+    d=date(2026,11,27)
+    item=row("Fixture","Italia","Osservato",{d:0},[d],now,acquired=now-timedelta(hours=1))
+    item.update(state="partial",attempt_reason_code="pagination_incomplete",attempt_http_status=503)
+    tables=[];downloads=[]
+    monkeypatch.setattr(page.st,"dataframe",lambda data,**kwargs:tables.append((data,kwargs)))
+    monkeypatch.setattr(page.st,"checkbox",lambda *a,**k:False)
+    monkeypatch.setattr(page.st,"download_button",lambda label,data,*a,**k:downloads.append(data))
+    page.render_rows([item],filterable=False,kpis=False)
+    assert tuple(tables[0][1]["column_order"])==page.COMPACT_COLUMNS
+    assert tables[0][0][0]["HTTP"]==503
+    assert "pagination_incomplete" in str(downloads[0])
+    monkeypatch.setattr(page.st,"checkbox",lambda *a,**k:True)
+    page.render_rows([item],filterable=False,kpis=False)
+    assert tables[1][1]["column_order"] is None
+    assert tables[1][0]==tables[0][0]
+    assert downloads[1]==downloads[0]
