@@ -253,6 +253,10 @@ def _query_report(report):
 
 
 def _report(report:Run,selection,*,fresh=False):
+    from .assistant_scenario import KEY as SECURITY_KEY, render as security_render
+    if report.assumptions.get(SECURITY_KEY):
+        security_render(report)
+        return
     if report.assumptions.get("assistant_data_query"):
         _query_report(report)
         return
