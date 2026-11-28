@@ -337,6 +337,23 @@ def _inventory(state,now,platform,field,name):
     missing=latest is None or latest<end
     if diagnostic.get("outcome") in ("no_observation","partial") and missing and not result["refresh_failed"]:
         result["publication_status"]="Ultimo giorno non restituito"
+    if platform=="AGSI+":
+        metrics={}
+        for name,column in (("stock","stock_twh"),("withdrawal","withdrawal_gwh_d"),("injection","injection_gwh_d")):
+            values={}
+            confirmed={}
+            if r and column in f and "gas_day" in f:
+                usable=f.loc[f.status!="N"] if "status" in f else f
+                values=_values(usable.set_index("gas_day"),column)
+                checked=usable.loc[usable.status=="C"] if "status" in usable else usable.iloc[:0]
+                flag="review" if name=="stock" else "flow_review"
+                if flag in checked:checked=checked.loc[~checked[flag].fillna(True)]
+                confirmed=_values(checked.set_index("gas_day"),column)
+            # Counts describe publications, not freshness or API reachability.
+            metrics[name]={"available":sum(d in values for d in expected),
+                           "confirmed":sum(d in confirmed and values.get(d)==confirmed[d] for d in expected),
+                           "expected":len(expected)}
+        result["metric_coverage"]=metrics
     result["refresh_outcome"]=diagnostic.get("outcome")
     from .public_data import DIAGNOSTIC_CODES, safe_http_status
     code=diagnostic.get("reason_code") or (r or {}).get("refresh_reason_code")
