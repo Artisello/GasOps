@@ -368,9 +368,13 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             platform="AGSI+" if key=="agsi" else "ALSI"
             saved=state.get(platform+"_IT",{})
             r=saved.get("result") or {}
+            if saved.get("attempt_diagnostic"):
+                # The manual batch may include other countries; a scoped attempt
+                # must not inherit another country’s error.
+                records=[entry for entry in records if entry[0]!="manual_source_batch"]
             records.append(("national_inventory_window",r.get("refresh_diagnostic")))
             if saved.get("attempted"):
-                records.append(("national_inventory_request",{"at":saved["attempted"],
+                records.append(("national_inventory_request",{"at":saved.get("attempt_diagnostic",{}).get("at",saved["attempted"]),
                     "reason_code":saved.get("attempt_diagnostic",{}).get("reason_code",r.get("refresh_reason_code")),
                     "http_status":saved.get("attempt_diagnostic",{}).get("http_status",r.get("refresh_http_status")),
                     "outcome":"failed" if saved.get("outcome")=="failed" else
