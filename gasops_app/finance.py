@@ -223,6 +223,7 @@ class SecurityStress(BaseModel):
     entry_outage: bool = False
     capacity_reduction_pct: Decimal = Field(default=D(0), ge=0, le=100)
     lng_reduction_pct: Decimal = Field(default=D(0), ge=0, le=100)
+    border_reduction_pct: Decimal = Field(default=D(0), ge=0, le=100)
     storage_withdrawal_limit: Decimal | None = Field(default=None, ge=0, le=D("1e9"))
     input_assumptions: dict[str, Decimal] = Field(default_factory=dict)
 
@@ -232,6 +233,8 @@ class SecurityStress(BaseModel):
             context.prec=28
             if (1+self.demand_pct/100)*(1+self.cold_deviation_c*self.cold_sensitivity_pct_c/100)>4:
                 raise ValueError("Shock complessivo della domanda superiore al 300%")
+        if self.border_reduction_pct and (self.entry_outage or self.capacity_reduction_pct):
+            raise ValueError("Non sovrapporre shock aggregato e shock del singolo ingresso")
         if (self.entry_outage or self.capacity_reduction_pct) and not self.entry_key:
             raise ValueError("Seleziona il punto d’ingresso")
         if any(not v.is_finite() or not 0<=v<=D("1e9") for v in self.input_assumptions.values()):
@@ -264,6 +267,8 @@ def _security_scenario(case, changes):
         stressed=dict(base)
         factor=(1+changes.demand_pct/100)*(1+changes.cold_deviation_c*changes.cold_sensitivity_pct_c/100)
         if base["demand"] is not None:stressed["demand"]=base["demand"]*factor
+        for entry in case.entry_keys:
+            if base[entry] is not None:stressed[entry]=base[entry]*(1-changes.border_reduction_pct/100)
         if base["lng"] is not None:stressed["lng"]=base["lng"]*(1-changes.lng_reduction_pct/100)
         if base["storage"] is not None and changes.storage_withdrawal_limit is not None:
             stressed["storage"]=min(base["storage"],changes.storage_withdrawal_limit)
@@ -324,6 +329,7 @@ def stress_configuration(case, changes):
     changes=SecurityStress.model_validate(changes.model_dump())
     parameters={"demand_shocks":"multiplicative; domestic demand only","capacity_shock":"min(flow, technical*(1-reduction))",
         "outage":"dominates capacity reduction; no double loss","lng":"one alternative source only",
+        "border_reduction":"uniform reduction of mapped border flows only; mutually exclusive with individual entry shock",
         "storage":"min(observed withdrawal, explicit limit); no automatic redispatch",
         "other_offtakes":"exports and injection held fixed","linepack":"excluded; no linepack response model",
         "arithmetic":"Decimal precision 28; published gas-day rates are not rescaled by 24/hours"}
