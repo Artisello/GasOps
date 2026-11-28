@@ -59,7 +59,8 @@ def parse_interruptions(text, acquired, binding, first, last, *, cached=False, f
         records[identifier] = event
     return {"records":tuple(records.values()), "acquired":acquired, "first":first, "last":last,
             "point_direction":binding.point_direction, "cached":cached, "failed":failed,
-            "partial":len(rows) == 200 or total is None or total != len(rows)}
+            "partial":len(rows) == 200 or meta.get("count") is None or total is None or total != len(rows),
+            "received_records":len(rows),"reported_total":total}
 
 
 def load_interruptions(store, binding, first, last, *, refresh=False):
