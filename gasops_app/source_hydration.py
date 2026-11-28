@@ -19,11 +19,10 @@ ERRORS=(ValueError,TypeError,KeyError,AttributeError,IndexError,ArithmeticError,
 
 
 def _raw(store,key,now,limit):
-    entry=store.cached(key)
+    entry=store.cached_bounded(key,max_bytes=limit)
     if not entry:return None
     at=datetime.fromisoformat(entry[0])
     if at.utcoffset() is None or at>now or not isinstance(entry[1],str):return None
-    if len(entry[1].encode("utf-8"))>limit:return None
     return entry[1],at
 
 
