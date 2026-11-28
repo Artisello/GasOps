@@ -42,6 +42,7 @@ class Month:
     expected_slots: int = 0
     metadata_warning: bool = False
     revisions: dict = field(default_factory=dict)
+    publications: dict = field(default_factory=dict)
 
 
 def _start(day):
@@ -146,19 +147,23 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
                 stamp = None
         except (AttributeError, ValueError):
             stamp = None
-        grouped.setdefault(key,set()).add((stamp,number))
+        from .entsog_publication import classify
+        publication=classify("Physical Flow",item.get("flowStatus"))
+        grouped.setdefault(key,set()).add((stamp,number,publication))
         flag=notes.setdefault(day,set())
         if metadata_warning:
             flag.add("metadati_totale_discordante")
-        status=str(item.get("flowStatus") or "status_non_indicato")
-        flag.add(status.replace(" ","_")[:80])
+        # Status belongs to the selected revision, not every historical release.
         if naive or end_naive:
             flag.add("timestamp_senza_offset_allineato")
-    values,revisions={},{}
+    values,revisions,publications={},{},{}
     for key, candidates in grouped.items():
-        ordered = all(stamp is not None for stamp,_ in candidates)
-        latest = max(stamp for stamp,_ in candidates) if ordered else None
-        amounts = {value for stamp,value in candidates if not ordered or stamp == latest}
+        ordered = all(stamp is not None for stamp,_,_ in candidates)
+        latest = max(stamp for stamp,_,_ in candidates) if ordered else None
+        selected=[(value,status) for stamp,value,status in candidates if not ordered or stamp == latest]
+        amounts={value for value,_ in selected}
+        states={status for _,status in selected}
+        publications[key]=next(iter(states)) if len(states)==1 else "mixed"
         if latest is not None:
             revisions[key] = latest
         if len(amounts)==1:
@@ -182,7 +187,7 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
     if not any(all(values.get((day,field)) is not None for field in FIELDS)
                for day in notes):
         raise SourceSchemaError("Nessun giorno con i tre aggregati ENTSOG completi.")
-    return Month(values,notes,retrieved_at,cached,failed,complete,len(expected),metadata_warning,revisions)
+    return Month(values,notes,retrieved_at,cached,failed,complete,len(expected),metadata_warning,revisions,publications)
 
 
 def _last_completed(now: datetime) -> date:
@@ -204,7 +209,7 @@ def month_windows(last: date, months: int=MAX_MONTHS):
 def combine(months: list[Month], first: date, last: date) -> Bundle:
     if not months:
         raise SourceUnavailable("ENTSOG non disponibile; scegli Eurostat o l’archivio locale.")
-    data,notes,revisions={},{},{}
+    data,notes,revisions,publications={},{},{},{}
     for month in months:
         notes.update(month.flags)
         for key,value in month.values.items():
@@ -212,10 +217,13 @@ def combine(months: list[Month], first: date, last: date) -> Bundle:
             known = revisions.get(key)
             if known is not None and (edition is None or edition<known):
                 continue
+            state=month.publications.get(key,"unknown")
+            if key in data and edition==known and state!=publications.get(key):
+                state="mixed"
             if known is not None and edition==known and value!=data[key]:
                 value = None
                 notes.setdefault(key[0],set()).add("versioni_in_conflitto")
-            data[key],revisions[key] = value,edition
+            data[key],revisions[key],publications[key] = value,edition,state
     periods=pd.date_range(first,last,freq="D")
     rows=[]
     latest=None
@@ -224,6 +232,9 @@ def combine(months: list[Month], first: date, last: date) -> Bundle:
         row={field:data.get((day,field)) for field in FIELDS}
         complete=all(v is not None for v in row.values())
         flags=set(notes.get(day,set()))
+        states={publications.get((day,field),"missing") for field in FIELDS}
+        publication=next(iter(states)) if len(states)==1 else "mixed"
+        flags.add("publication_"+publication)
         if not complete:
             flags.add("aggregati_incompleti")
         else:
