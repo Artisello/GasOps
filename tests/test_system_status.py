@@ -349,3 +349,31 @@ def test_unverified_flow_copy_does_not_trigger_statistical_alert(network,kwargs)
     history=[observation(b,10,day=DAY-timedelta(days=n)) for n in range(1,15)]
     status=build_status(network,(snapshot(b,[*history,observation(b,30)],**kwargs),),{},NOW,gas_day=DAY)
     assert not any(f.rule=="historical_median_deviation" for f in status.attention)
+
+
+def test_flow_only_day_counts_two_components_and_review_is_distinct(network):
+    state={"AGSI+_IT":{"result":gie("AGSI+",[{"gas_day":DAY,"stock_twh":None,
+           "withdrawal_gwh_d":20,"injection_gwh_d":0,"status":"C","flow_review":False}])}}
+    status=build_status(network,(),state,NOW)
+    assert status.gas_day==DAY
+    assert status.storage_level.value is None
+    assert component(status,"withdrawal").value==20
+    assert component(status,"injection").value==0
+    assert status.source_coverage.valid==2
+    assert status.balance_diagnostics["qualified"]==2
+    assert not status.reconcilable
+    state["AGSI+_IT"]["result"]["frame"]["flow_review"]=True
+    reviewed=build_status(network,(),state,NOW,gas_day=DAY)
+    assert reviewed.source_coverage.valid==2
+    assert reviewed.balance_diagnostics["qualified"]==0
+    assert component(reviewed,"withdrawal").freshness=="partial"
+    assert component(reviewed,"production").value is None
+    assert component(reviewed,"linepack").value is None
+
+
+def test_storage_flow_cannot_inherit_future_per_day_timestamp(network):
+    result=gie("AGSI+",[{"gas_day":DAY,"withdrawal_gwh_d":20,"injection_gwh_d":0,"status":"C"}])
+    result["acquired_by_day"]={DAY:NOW+timedelta(minutes=1)}
+    status=build_status(network,(),{"AGSI+_IT":{"result":result}},NOW,gas_day=DAY)
+    assert component(status,"withdrawal").value is None
+    assert component(status,"injection").value is None

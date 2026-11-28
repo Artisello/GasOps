@@ -322,7 +322,7 @@ def _inventory(state,now,platform,field,name):
     if r:
         f=r["frame"]
         if r["scope"]!="IT":raise ValueError("Perimetro inatteso.")
-        vals=_values(f.set_index("gas_day"),field)
+        vals=_values(f.set_index("gas_day"),field) if field in f else {}
         if "review" in f:review=bool(f.loc[f.gas_day.isin(expected),"review"].any())
     diagnostic=r.get("refresh_diagnostic",{}) if r else {}
     if diagnostic.get("at") and (not attempt or diagnostic["at"]>=attempt["at"]):
@@ -337,6 +337,25 @@ def _inventory(state,now,platform,field,name):
     missing=latest is None or latest<end
     if diagnostic.get("outcome") in ("no_observation","partial") and missing and not result["refresh_failed"]:
         result["publication_status"]="Ultimo giorno non restituito"
+    if platform=="AGSI+":
+        metrics={}
+        for name,column in (("stock","stock_twh"),("withdrawal","withdrawal_gwh_d"),("injection","injection_gwh_d")):
+            values={}
+            confirmed={}
+            if r and column in f and "gas_day" in f:
+                usable=f.loc[f.status!="N"] if "status" in f else f
+                usable=usable.loc[usable.gas_day.map(lambda d: (at:=stamp(r.get("acquired_by_day",{}).get(d,r["acquired"]))) is not None and at<=now)]
+                values=_values(usable.set_index("gas_day"),column)
+                flag="review" if name=="stock" else "flow_review"
+                for d,group in usable.groupby("gas_day"):
+                    if "status" in group and group.status.eq("C").all() and (flag not in group or not group[flag].fillna(True).any()) and group[column].map(finite).all() and d in values:
+                        confirmed[d]=values[d]
+            # Counts describe publications, not freshness or API reachability.
+            metrics[name]={"available":sum(d in values for d in expected),
+                           "confirmed":sum(d in confirmed and values.get(d)==confirmed[d] for d in expected),
+                           "expected":len(expected)}
+        result["metric_coverage"]=metrics
+        result["note"]+=" · Erogazione "+str(metrics["withdrawal"]["available"])+"/"+str(len(expected))+" · iniezione "+str(metrics["injection"]["available"])+"/"+str(len(expected))
     result["refresh_outcome"]=diagnostic.get("outcome")
     from .public_data import DIAGNOSTIC_CODES, safe_http_status
     code=diagnostic.get("reason_code") or (r or {}).get("refresh_reason_code")

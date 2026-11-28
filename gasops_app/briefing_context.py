@@ -41,7 +41,7 @@ def inventory_context(result, now, platform, *, day=None):
         out["values"]={key:round(float(row[key]),3) for key in fields
                        if row[key] is not None and math.isfinite(float(row[key]))}
         if platform=="AGSI+":
-            out["quality_review"]=bool(row.get("review",False))
+            out["quality_review"]=bool(row.get("review",False) or row.get("flow_review",False))
     else:
         out["reason"]=("Aggiornamento non riuscito" if result["failed"] else
                        "Data non coerente con l’acquisizione" if age<0 or result["acquired"]>now else

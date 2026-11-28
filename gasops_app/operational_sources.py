@@ -153,15 +153,21 @@ def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None,
         row={"gas_day":day, "status":status}
         for source,target in STORAGE_COLUMNS.items():
             row[target]=None if status=="N" else number(item.get(source))
+        row["net_withdrawal_gwh_d"]=None if status=="N" else number(item.get("netWithdrawal"),signed=True)
         if day in rows and rows[day]!=row:
             raise SourceSchemaError("Pubblicazioni AGSI in conflitto.",code="conflicting_records")
         rows[day]=row
     frame=pd.DataFrame(list(rows.values())).sort_values("gas_day").reset_index(drop=True)
-    if not frame["stock_twh"].notna().any():
-        raise NoObservation("Giacenze AGSI non disponibili.")
+    # Gross flows are independent published measures, even if stock is absent.
+    if not frame[["stock_twh","withdrawal_gwh_d","injection_gwh_d"]].notna().any().any():
+        raise NoObservation("Giacenze e flussi AGSI non disponibili.")
     # Keep source percentages as published (including values above 100%).
     # Show a mismatch rather than overwriting the publisher's fields.
     frame[list(STORAGE_COLUMNS.values())]=frame[list(STORAGE_COLUMNS.values())].astype(float)
+    frame["net_withdrawal_gwh_d"]=frame["net_withdrawal_gwh_d"].astype(float)
+    # Optional independent source check; never reconstruct either gross flow.
+    # Three values rounded to two decimals can disagree slightly.
+    frame["flow_review"]=(frame["withdrawal_gwh_d"]-frame["injection_gwh_d"]-frame["net_withdrawal_gwh_d"]).abs()>0.03
     capacity=frame["capacity_twh"].where(frame["capacity_twh"]>0)
     frame["review"]=((frame["capacity_twh"]<=0) |
         ((frame["stock_twh"]/capacity*100-frame["fill_pct"]).abs()>0.5))

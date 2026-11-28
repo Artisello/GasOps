@@ -83,6 +83,7 @@ def project(status,previous,now):
             "captured_at":now.isoformat(),"gas_day":day.isoformat(),"source_status":status.source_status,
             "balance":{"valid":status.source_coverage.valid,"expected":status.source_coverage.expected,
                        "reconcilable":status.reconcilable,"message":status.balance_message,
+                       "quality":getattr(status,"balance_diagnostics",{}),
                        "components":components},
             "indicators":indicators,"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
             "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
@@ -134,7 +135,9 @@ def lines(run):
     if "balance" not in data:
         return out+[data.get("reason","Fotografia operativa non disponibile.")]
     b=data["balance"];e=data["events"]
-    out.append(f'Bilancio: {b["valid"]}/{b["expected"]} componenti disponibili. '+b["message"]+".")
+    quality=b.get("quality") or {}
+    qualified=f' · {quality["qualified"]}/{b["expected"]} complete e recenti nel proprio perimetro' if quality else ""
+    out.append(f'Bilancio: {b["valid"]}/{b["expected"]} componenti disponibili'+qualified+". "+b["message"]+".")
     for row in data["indicators"]:
         if row["value"] is None:continue
         label=row["label"]+": "+numero(row["value"],1)+" "+row["unit"]+" · "+row["period"]+" · "+row["source"]

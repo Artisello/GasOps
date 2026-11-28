@@ -125,6 +125,9 @@ def balance(status, *, compact=False):
         if not compact:
             st.caption(status.balance_message)
         with st.expander("Dati, periodi e copertura"):
+            d=status.balance_diagnostics
+            if d:
+                st.caption(f'{d["qualified"]}/{d["expected"]} componenti con dati completi, osservati e recenti nel proprio perimetro.')
             st.caption("Copertura = componenti disponibili, anche parziali; non quota del bilancio fisico. Ingressi escluso GNL; prelievi SRG distinti dalle importazioni. Aggregati sovrapposti non sommati.")
             st.dataframe([{"Componente":c.label, "Valore":str(c.measure.value) if c.measure.value is not None else None,
                 "Unità":c.measure.unit, "Giorno gas":c.measure.gas_day, "Fonte":c.measure.source_id,

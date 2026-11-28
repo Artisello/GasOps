@@ -258,3 +258,18 @@ def test_empty_inventory_requires_verified_metadata(platform):
     with pytest.raises(SourceSchemaError) as error:
         parse(json.dumps({"data":[],"last_page":2,"total":12}),NOW,scope="IT")
     assert not isinstance(error.value,NoObservation)
+
+
+def test_agsi_flows_are_independent_of_stock_and_net_not_substituted():
+    item=arow(stock=None)
+    item["netWithdrawal"]="-1"
+    result=parse_agsi(json.dumps({"last_page":1,"data":[item]}),NOW,scope="IT")["frame"].iloc[0]
+    assert result["stock_twh"]!=result["stock_twh"]
+    assert result["withdrawal_gwh_d"]==7 and result["injection_gwh_d"]==8
+    assert not result["flow_review"]
+    item["netWithdrawal"]="5"
+    assert parse_agsi(json.dumps({"last_page":1,"data":[item]}),NOW,scope="IT")["frame"].iloc[0]["flow_review"]
+    item["withdrawal"]=None
+    row=parse_agsi(json.dumps({"last_page":1,"data":[item]}),NOW,scope="IT")["frame"].iloc[0]
+    assert row["withdrawal_gwh_d"]!=row["withdrawal_gwh_d"]
+    assert row["injection_gwh_d"]==8

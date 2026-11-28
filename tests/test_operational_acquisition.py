@@ -307,3 +307,15 @@ def test_health_hydration_recovers_full_srg_window_without_changing_day_balance(
     assert all(next(r for r in rows if r["source"]==source)["valid"]==14
                for source in ("GIE · AGSI+","GIE · ALSI"))
     assert len(run["requests"])==calls
+
+
+def test_stock_only_response_does_not_finish_storage_flow_acquisition(provider,monkeypatch):
+    network,store,run=provider
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**k:Response({
+        "last_page":1,"data":[{"code":"IT","gasDayStart":DAY.isoformat(),"status":"C","gasInStorage":30}]}))
+    acquire(network,store,run,first=DAY,last=DAY,sources=("agsi",))
+    saved=ops.journal(store)
+    assert saved["attempts"]["agsi"][str(DAY)][1:]==[True,False]
+    assert saved["connections"]["agsi"]["outcome"]=="partial"
+    assert not ops.plan(network,saved,NOW+timedelta(minutes=14),api_key="fixture",first=DAY,last=DAY,sources=("agsi",))
+    assert ops.plan(network,saved,NOW+timedelta(minutes=16),api_key="fixture",first=DAY,last=DAY,sources=("agsi",))
