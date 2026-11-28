@@ -167,3 +167,34 @@ def priorities(run):
     if validation.get("status")=="evaluated" and (not validation.get("beats_baseline") or validation.get("deterioration")):
         result.insert(0,"Verificare la previsione rispetto al riferimento stagionale e agli errori recenti.")
     return result[:3]
+
+
+def forecast_line(run):
+    result=run.results.get(Agent.FORECAST)
+    forecast=result.values.get("forecast",{}) if result and result.status=="completed" else {}
+    points=forecast.get("points",[])
+    if not points or _number(points[0].get("estimate")) is None:
+        return "Previsione: non disponibile."
+    point=points[0]
+    unit="GWh/mese" if run.source.grain=="monthly" else "GWh/giorno gas"
+    label="Stima da dati storici o non recenti" if run.source.archive or run.source.refresh_failed or any(f.id=="stale" for f in run.findings) else "Stima"
+    if run.source.kind==Kind.SYNTHETIC:label="Stima dimostrativa"
+    text=label+": "+numero(point["estimate"],1)+" "+unit+" · "+point["period"]+" · "+run.source.name
+    validation=forecast.get("selection_validation",{})
+    if validation.get("status")=="evaluated":
+        text+=" · MAE verifica "+numero(validation["test_mae"],1)+" "+unit
+        if not validation.get("beats_baseline"):text+=" · non supera riferimento stagionale"
+    elif validation.get("status")=="insufficient":
+        text+=" · selezione non verificabile"
+    return text+"."
+
+
+def render(run):
+    import streamlit as st
+    st.markdown("**Lettura operativa · regole locali**")
+    for line in lines(run):st.text(line)
+    st.text(forecast_line(run))
+    st.markdown("**Priorità di verifica**")
+    for i,priority in enumerate(priorities(run),1):st.text(f"{i}. {priority}")
+    with st.expander("Evidenze della fotografia operativa"):
+        st.json(run.assumptions[KEY],expanded=False)
