@@ -10,6 +10,9 @@ from .visuals import kpi_grid,info
 def _csv(rows):
     return attributed_csv({"frame":pd.DataFrame(rows)},per_row_source=True)
 
+COMPACT_COLUMNS=("Serie","Qualità","Ultimo periodo valido","Copertura","Perimetro","Stato del dato","Esito tentativo")
+
+
 def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=True):
     good=sum(r["status"]=="Copertura verificata" for r in rows)
     absent=sum(r["status"].startswith("Non disponibile") or r["status"]=="Disattivato" for r in rows)
@@ -27,6 +30,8 @@ def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=Tr
     if filterable:st.caption(f"{len(visible)}/{len(rows)} serie · sessione e cache persistente")
     if visible:
         enriched=any("state" in r for r in visible)
+        technical=st.checkbox("Dettagli tecnici",key=key+"_technical",value=False,
+                              help="Mostra timestamp, pubblicazione, errori e provenienza. L’export conserva sempre tutte le colonne.")
         st.dataframe([{"Serie":r["source"],"Qualità":r["status"],"Ultimo periodo valido":r["latest"],
                        "Stato del dato":freshness_label(r),
                        "Copertura":f'{r["valid"]}/{r["expected"]}' if r["expected"] else "—",
@@ -41,6 +46,7 @@ def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=Tr
                         "Codice errore":r.get("attempt_reason_code"),"HTTP":r.get("attempt_http_status"),"Durata (s)":r.get("attempt_duration_seconds"),
                         "Ambito tentativo":r.get("attempt_basis"),"Errore aggiornamento":r.get("refresh_error"),"Righe con revisioni":r.get("revision_rows"),
                         "Base copertura":r.get("coverage_basis")} if enriched else {})} for r in visible],hide_index=True,width="stretch",
+                     column_order=None if technical else COMPACT_COLUMNS,
                      column_config={"Serie":st.column_config.TextColumn(width="medium"),
                                     "Qualità":st.column_config.TextColumn(width="medium")})
     else:st.caption("Nessuna serie per questo filtro.")

@@ -1,12 +1,11 @@
 """Native Streamlit navigation with an independent overview entry."""
 import streamlit as st
 
-GROUPS=(
-    ("Operatività",("security-of-supply","balancing","ledger","kpi")),
-    ("Analisi",("market","risk")),
-    ("Strumenti",("regulatory","operations","connections")),
-)
+PRIMARY=("","operations","market","security-of-supply","balancing")
+SPECIALIST=("ledger","risk","regulatory","kpi","connections")
 LABELS={"security-of-supply":"Rete e forniture",
+        "market":"Mercato e previsioni",
+        "operations":"Assistente AI",
         "balancing":"Bilanciamento",
         "connections":"Fonti e API","kpi":"Attività e indicatori"}
 HINTS={"":"Mappa della rete, flussi e avvisi.","balancing":"Confronta quantità programmate e misurate; verifica i saldi.",
@@ -31,20 +30,13 @@ def sidebar_navigation(pages,current):
                          help=HINTS.get(page.url_path))
 
     by_route = {page.url_path:index for index,page in enumerate(pages)}
-    if "" in by_route:
-        link(by_route[""])
-    shown = {""}
-    for label,routes in GROUPS:
-        available = [route for route in routes if route in by_route]
-        if not available:
-            continue
-        st.html(f'<div class="gas-nav-group">{label}</div>')
-        for route in available:
+    for route in PRIMARY:
+        if route in by_route:
             link(by_route[route])
-            shown.add(route)
-    # New routes remain discoverable until explicitly assigned a group.
-    remaining = [route for route in by_route if route not in shown]
-    if remaining:
-        st.html('<div class="gas-nav-group">Altre funzioni</div>')
-        for route in remaining:
-            link(by_route[route])
+    # Preserve real links and URLs; open the specialist group when its route is active.
+    other=[route for route in SPECIALIST if route in by_route]
+    other.extend(route for route in by_route if route not in PRIMARY and route not in SPECIALIST)
+    if other:
+        with st.expander("Altri strumenti",expanded=current.url_path in other):
+            for route in other:
+                link(by_route[route])

@@ -582,6 +582,7 @@ def overview_panel():
     direction = st.session_state.get("net_overview_direction")
     with map_slot, st.container(key="network_overview"):
         system.header(status,include_metrics=False)
+        system.metrics(status)
         reading = _mode_selector("overview")
         flow_lens = _flow_lens("overview",reading)
         event_ids = {e["infrastructure_id"] for e in status.active_events}
@@ -616,7 +617,6 @@ def overview_panel():
                 _empty_selection(reading)
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
-    system.metrics(status)
     system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
 
