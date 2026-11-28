@@ -290,7 +290,14 @@ def _report(report:Run,selection,*,fresh=False):
         st.warning(warning)
     if report.source.refresh_failed:
         st.warning("La fonte non è stata aggiornata correttamente.")
-    if inferred:
+    from .operational_reporting import KEY, render as operational_render
+    snapshot=report.assumptions.get(KEY)
+    if snapshot:
+        operational_render(report)
+        if inferred:
+            with st.expander("Sintesi AI · interpretazione"):
+                ai_readout(report,compact=True)
+    elif inferred:
         ai_readout(report,compact=True)
     elif not lookup:
         if report.mode!="Deterministic" and not report.warnings:
@@ -327,7 +334,7 @@ def _report(report:Run,selection,*,fresh=False):
     if report.question==DAILY_BRIEFING:
         available=[a for a in (Agent.MARKET,Agent.FORECAST,Agent.QUALITY,Agent.SCENARIO,Agent.SETTLEMENT,Agent.REGULATORY) if a in report.results]
     if available:
-        if not inferred:
+        if not inferred and not snapshot:
             st.markdown("**Dati e calcoli**")
             highlights=[a for a in available if a!=Agent.QUALITY] or available
             for agent in highlights[:2]:
