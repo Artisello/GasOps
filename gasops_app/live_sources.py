@@ -99,8 +99,8 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
             if result["scope"]!=scope or result["frame"].empty:
                 raise ValueError("Perimetro o copertura")
             state[key]={"attempted":now,"result":result,
-                        "attempt_diagnostic":refresh_diagnostic_fields(result) if result["failed"] else
-                        {"reason_code":"no_observation" if result.get("no_observation") else None,"http_status":None}}
+                        "attempt_diagnostic":{"at":clock().isoformat(),**(refresh_diagnostic_fields(result) if result["failed"] else
+                        {"reason_code":"no_observation" if result.get("no_observation") else None,"http_status":None})}}
             validated(evidence.get("records",0)+len(result["frame"]),cached=bool(result.get("cached")),failed=result["failed"])
             if result["failed"]:evidence.update(refresh_diagnostic_fields(result))
             if result.get("no_observation"):evidence.update(outcome="no_observation",reason_code="no_observation")
@@ -108,12 +108,12 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
         except SourceNoObservation:
             saved=state.get(key,{})
             state[key]={**saved,"attempted":now,"outcome":"no_observation","error":None,
-                        "attempt_diagnostic":{"reason_code":"no_observation","http_status":None}}
+                        "attempt_diagnostic":{"at":clock().isoformat(),"reason_code":"no_observation","http_status":None}}
             raise
         except Exception as error:
             saved=state.get(key,{})
             state[key]={**saved,"attempted":now,"error":"Aggiornamento non disponibile","outcome":"failed",
-                        "attempt_diagnostic":acquisition_diagnostic_fields(error)}
+                        "attempt_diagnostic":{"at":clock().isoformat(),**acquisition_diagnostic_fields(error)}}
             raise
     def inventory(platform,loader):
         notes=[]
