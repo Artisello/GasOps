@@ -612,6 +612,12 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
     requested=() if full else requested_sources(question)
     day=None if full else query_day(question,today=utc_now().astimezone(ROME).date())
     if automatic and not full:
+        from .assistant_scenario import intent as scenario_intent, scenario_report
+        if scenario_intent(question):
+            with st.spinner("Simulazione sulle evidenze già acquisite…"):
+                report=scenario_report(question,database(),st.session_state,utc_now())
+            st.session_state["last_run"]=report
+            return report
         from .assistant_query import query_intent, query_report
         if query_intent(question):
             with st.spinner("Interrogazione delle serie storiche…"):
