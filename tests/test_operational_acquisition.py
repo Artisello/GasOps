@@ -282,3 +282,28 @@ def test_gie_parser_failure_reaches_operational_journal_and_health(provider,monk
     row=next(r for r in rows if r["source"]=="GIE · AGSI+")
     assert row["attempt_reason_code"]=="pagination_incomplete"
     assert row["attempt_http_status"] is None
+
+
+def test_health_hydration_recovers_full_srg_window_without_changing_day_balance(provider):
+    from gasops_app.source_health import session_health
+    from gasops_app.live_sources import BUNDLES
+    network,store,run=provider
+    acquire(network,store,run,first=DAY-timedelta(days=13),last=DAY,sources=("srg","agsi","alsi"))
+    state={"operational_acquisition":ops.journal(store)}
+    context=source_context(network,(),state,NOW,store=store,first=DAY,last=DAY)
+    state=_status_state(context,state,NOW,DAY)
+    before=build_status(network,context["snapshots"],state,NOW,gas_day=DAY)
+    prior=state[BUNDLES]["daily"]
+    calls=len(run["requests"])
+    after=build_status(network,context["snapshots"],state,NOW,gas_day=DAY,health_store=Store(store.path))
+    assert after.demand_actual==before.demand_actual
+    assert after.components==before.components
+    assert after.event_monitoring==before.event_monitoring
+    assert state[BUNDLES]["daily"] is prior
+    assert len(run["requests"])==calls
+    row=next(r for r in after.source_health if r["source"]=="ENTSOG · prelievi")
+    assert row["valid"]==14 and row["expected"]==14 and row["cached"]
+    rows=session_health({},NOW,store=Store(store.path))
+    assert all(next(r for r in rows if r["source"]==source)["valid"]==14
+               for source in ("GIE · AGSI+","GIE · ALSI"))
+    assert len(run["requests"])==calls
