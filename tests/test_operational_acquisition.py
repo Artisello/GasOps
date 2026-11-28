@@ -261,3 +261,24 @@ def test_gie_transport_failure_is_distinct_from_empty_publication(provider):
         assert h["outcome"]=="failed" and h["failed"] and not h["no_observation"]
         assert h["reason_code"]=="timeout"
     assert ops.failures(j,DAY)=={"agsi","alsi"}
+
+
+def test_gie_parser_failure_reaches_operational_journal_and_health(provider,monkeypatch):
+    from gasops_app.source_health import session_health
+    network,store,run=provider
+    acquire(network,store,run,first=DAY,last=DAY,sources=("agsi",))
+    run["now"]=NOW+timedelta(minutes=2)
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**k:Response({
+        "data":[{"code":"IT","gasDayStart":DAY.isoformat(),"status":"C","gasInStorage":30}],
+        "last_page":2}))
+    acquire(network,store,run,first=DAY,last=DAY,sources=("agsi",),force=True)
+    saved=ops.journal(store)
+    diagnostic=saved["connections"]["agsi"]
+    assert diagnostic["outcome"]=="failed"
+    assert diagnostic["reason_code"]=="pagination_incomplete"
+    raw=store.cached(f"agsi-public-range-v1:IT:{DAY}:{DAY}")
+    assert raw[0]==NOW.isoformat()
+    rows=session_health({"operational_acquisition":saved},run["now"])
+    row=next(r for r in rows if r["source"]=="GIE · AGSI+")
+    assert row["attempt_reason_code"]=="pagination_incomplete"
+    assert row["attempt_http_status"] is None
