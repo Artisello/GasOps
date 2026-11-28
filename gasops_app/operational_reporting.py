@@ -41,7 +41,7 @@ def _comparable(current,previous,day):
     return (current["value"] is not None and previous["value"] is not None
             and current["period"]==day.isoformat()
             and previous["period"]==(day-timedelta(days=1)).isoformat()
-            and all(a[k]==b[k] for a,b in [(current,previous)] for k in ("source_id","scope","unit","expected"))
+            and all(current[k]==previous[k] for k in ("source_id","scope","unit","expected"))
             and all(r["status"] in ("observed","historical") and r["freshness"]=="fresh"
                     and r["expected"]>0 and r["valid"]==r["expected"] for r in (current,previous)))
 
@@ -111,6 +111,8 @@ def capture(run,store,state,now):
     base["operational_acquisition"]=saved
     def for_day(d):
         local=dict(base)
+        local.pop("last_briefing",None)
+        local.pop("last_run",None)
         failed=failures(saved,d)
         old=base.get(MAP_STATE,{})
         local[MAP_STATE]={**old,"failures":{**old.get("failures",{}),**dict.fromkeys(failed,True)}}
@@ -142,6 +144,8 @@ def lines(run):
         out.append(label)
     state={"unavailable":"non disponibile","partial":"parziale","complete_mapped_scope":"verificato nel perimetro mappato"}.get(e["status"],"non verificato")
     out.append(f'Monitoraggio eventi {state} · ENTSOG {e["valid"]}/{e["expected"]} punti/direzioni · IIP {e["iip_status"]}. Totale eventi attivi non determinabile.')
+    if data["attention_counts"]["quality"]:
+        out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
     for item in data["attention"][:2]:
         out.append("Attenzione: "+item["text"]+" · "+item["source_id"])
     return out
