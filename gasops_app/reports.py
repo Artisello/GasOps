@@ -21,7 +21,11 @@ def markdown(run: Run, reviewed: dict[str, str]) -> str:
         f"**Fonte** {_plain(source.name)} · {TIPI[source.kind]} · {GRANULARITA[source.grain]}",
         f"**Impronta dei dati SHA-256** `{run.input_sha256}`", "", "## Sintesi operativa", "",
     ]
-    if run.assumptions.get("full_briefing"):
+    from .operational_reporting import KEY, lines as operational_lines, forecast_line, priorities as operational_priorities
+    if run.assumptions.get(KEY):
+        lines.extend([*[_plain(line)+"  " for line in operational_lines(run)], "", _plain(forecast_line(run)), "",
+                      "### Priorità di verifica", *[f"- {_plain(item)}" for item in operational_priorities(run)]])
+    elif run.assumptions.get("full_briefing"):
         overview,forecast,priorities=management_readout(run)
         lines.extend([_plain(overview), "", _plain(forecast), "", "### Priorità di verifica",
                       *[f"- {_plain(item)}" for item in priorities]])
