@@ -76,7 +76,7 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None):
         at=clock().isoformat()
         attempts[key]={"period":str(day),"at":at,"outcome":outcome,"acquired":acquired,"received_records":count,**fields}
         store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
-    return saved
+    return throttled
 
 
 def scoped_attempt(saved,key,period,now):
@@ -94,3 +94,25 @@ def scoped_attempt(saved,key,period,now):
 def failed_after(saved,key,period,acquired,now):
     attempt=scoped_attempt(saved,key,period,now)
     return bool(attempt and attempt["outcome"]=="failed" and timestamp(attempt["at"])>=acquired)
+
+
+def cached_interruptions(store,network,day,now):
+    """Dedicated, small budget for exact-day event responses; not displaced by flow history."""
+    from .italian_network_events import parse_interruptions
+    if store is None:return []
+    results=[];budget=0
+    for binding in verified_bindings(network):
+        key=f"italian-map-interruptions-v1:{binding.point_direction}:{day}:{day}"
+        try:
+            meta=store.cached_entries(key,limit=1)
+            if not meta or meta[0][0]!=key:continue
+            _,_,size=meta[0]
+            if size>2_000_000 or budget+size>4_000_000:continue
+            raw=store.cached(key)
+            if not raw:continue
+            at=timestamp(raw[0])
+            if at is None or at>now:continue
+            budget+=size
+            results.append(parse_interruptions(raw[1],at,binding,day,day,cached=True))
+        except FAILURES:continue
+    return results
