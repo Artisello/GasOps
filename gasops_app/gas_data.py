@@ -131,10 +131,10 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
             elif parts[0]=="italian-map-gie-v1":
                 a,z=date.fromisoformat(parts[4]),date.fromisoformat(parts[5])
                 if z<first or a>last:continue
-            cached=store.cached(key)
+            cached=store.cached_bounded(key,max_bytes=min(2_000_000,MAX_CACHE_BYTES-budget),fetched_at=at)
             if cached is None:continue
-            budget+=size
             text=cached[1]
+            budget+=len(text.encode("utf-8"))
             if parts[0]=="italian-map-ops-v1":
                 b=bindings.get(parts[1])
                 if b is None:continue
