@@ -127,6 +127,7 @@ class OverviewStatus:
     reconcilable: bool = False
     balance_message: str = "Bilancio non riconciliabile con i dati disponibili"
     event_monitoring: dict = field(default_factory=dict)
+    balance_diagnostics: dict = field(default_factory=dict)
 
 
 def _stamp(value):
@@ -227,16 +228,22 @@ def _inventory(state, platform, column, day, now, policy, *, unit="GWh/d", previ
                 break
     else:
         return absent
-    acquired = result.get("acquired_by_day",{}).get(target,acquired)
+    acquired = _stamp(result.get("acquired_by_day",{}).get(target,acquired))
+    if acquired is None or acquired>now:return absent
     if unit == "GWh/d" and target > closed_gas_day(now) and status != "E":
         return absent
     stale = bool(result.get("failed") or saved.get("error") or now-acquired > timedelta(hours=policy.inventory_ttl_hours))
+    review_field="flow_review" if platform=="AGSI+" and column in ("withdrawal_gwh_d","injection_gwh_d") else "review"
+    review=review_field in matches and bool(matches[review_field].fillna(True).any())
+    # ALSI does not always publish status; absence must not imply confirmation.
+    partial=review or status!="C" or target>closed_gas_day(now) or bool(result.get("no_observation"))
     warnings = tuple(t for t, active in (("Ultima copia valida · da aggiornare", stale),
         ("Giorno diverso dal bilancio selezionato", target != day),
-        ("Valore da verificare", "review" in matches and matches.review.any())) if active)
+        ("Valore da verificare", review),("Stato di pubblicazione non confermato",status!="C"),
+        ("Ultima richiesta senza osservazioni utilizzabili",bool(result.get("no_observation")))) if active)
     return Measure(value, unit, target, code, label, None, acquired,
         "estimated" if status == "E" else "historical" if target < closed_gas_day(now) else "observed",
-        "stale" if stale else "partial" if target > closed_gas_day(now) else "fresh", Coverage(1, 1), "Italia · aggregato GIE", warnings)
+        "stale" if stale else "partial" if partial else "fresh", Coverage(1, 1), "Italia · aggregato GIE", warnings)
 
 
 def _demand(state, day, now, inspections, policy):
@@ -407,7 +414,7 @@ def _best_day(days, observations, demand_frame, state, now, closed, policy):
         for stamp,row in demand_frame.iterrows():
             if stamp.date() in scores:
                 scores[stamp.date()] += sum(pd.notna(row.get(field)) for field in ("distribution_gwh","industry_gwh","power_gwh"))
-    for platform,column,unit in (("AGSI+","stock_twh","TWh"),("ALSI","sendout_gwh_d","GWh/d")):
+    for platform,column,unit in (("AGSI+","stock_twh","TWh"),("AGSI+","withdrawal_gwh_d","GWh/d"),("AGSI+","injection_gwh_d","GWh/d"),("ALSI","sendout_gwh_d","GWh/d")):
         for day in days:
             if _inventory(state,platform,column,day,now,policy,unit=unit).value is not None:
                 scores[day] += 1
@@ -430,7 +437,7 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     (_, _, _), demand_frame = _demand(state, closed, now, inspections, policy)
     if demand_frame is not None:
         days.update(t.date() for t in demand_frame.index if t.date() <= closed and pd.notna(demand_frame.loc[t, "demand_gwh"]))
-    for platform, column, unit in (("AGSI+", "stock_twh", "TWh"), ("ALSI", "sendout_gwh_d", "GWh/d")):
+    for platform, column, unit in (("AGSI+", "stock_twh", "TWh"), ("AGSI+", "withdrawal_gwh_d", "GWh/d"), ("AGSI+", "injection_gwh_d", "GWh/d"), ("ALSI", "sendout_gwh_d", "GWh/d")):
         result = state.get(platform+"_IT", {}).get("result")
         if result and isinstance(result.get("frame"), pd.DataFrame) and "gas_day" in result["frame"]:
             candidates = sorted({d for d in result["frame"].gas_day.map(_day) if d is not None and d <= closed}, reverse=True)
@@ -469,6 +476,8 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     imports, lng, exports = (measures[k] for k in ("imports", "lng", "exports"))
     components = tuple(BalanceComponent(key, label, side, measures[key]) for key, label, side in BALANCE)
     coverage = Coverage(sum(c.measure.value is not None for c in components), len(BALANCE))
+    from .physical_balance import diagnostics
+    balance_diagnostics=diagnostics(components,day)
     events, event_coverage, unresolved, monitoring = _event_records(network, state, interruptions, day, now, policy)
     findings, flags = [], []
     def finding(category, description, rule, source_id, *, value=None, threshold=None, unit="", observed=None,
@@ -496,7 +505,7 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
                 value=Decimal(str(age_hours)),
                 threshold=None if failed_recent else Decimal(str(ttl)),
                 unit="ore", observed=measure.observed_at, retrieved=measure.retrieved_at, evidence=measure.evidence_ids)
-        if measure.value is not None and measure.coverage.valid < measure.coverage.expected:
+        if measure.value is not None and (measure.coverage.valid < measure.coverage.expected or measure.freshness=="partial"):
             flags.append("partial:"+measure.source_id)
     for binding in (*group("entry", "entry"), *group("lng", "entry")):
         point = point_metrics(observations, binding.point_direction, day, day)
@@ -562,7 +571,7 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     return OverviewStatus(day, "active" if day == active else "last_completed" if day == closed else "historical",
         active, closed, latest_day, min(observed) if observed and all(observed) else None, min(retrieved) if retrieved else None,
         tuple(sorted({m.source_id for m in used})), "unavailable" if not used else "stale" if any(m.freshness == "stale" for m in used) else
-        "partial" if coverage.valid < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
+        "partial" if balance_diagnostics["qualified"] < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
         tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
-        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring)
+        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics)
