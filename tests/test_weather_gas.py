@@ -66,3 +66,32 @@ def test_weather_prediction_shape_for_aggregate_and_sectors():
     train=hist.join(data)
     assert _predict(train,future,True,False).shape==(7,1)
     assert _predict(train,future,True,True).shape==(7,3)
+
+
+def test_weather_health_restores_only_overlapping_valid_vintages(tmp_path,monkeypatch):
+    from gasops_app.store import Store
+    from gasops_app.source_health import session_health
+    from gasops_app.public_data import requests
+    store=Store(tmp_path/"weather.sqlite3")
+    monkeypatch.setenv("IGOR_WEATHER_ENABLED","1")
+    monkeypatch.setattr(requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    def save(kind,first,last,at):
+        stamps=pd.date_range(boundary(first),boundary(last+timedelta(days=1)),freq="h",inclusive="left")
+        raw=[{"latitude":lat,"longitude":lon,"utc_offset_seconds":0,
+              "hourly_units":{"temperature_2m":"°C"},"hourly":{"time":[int(t.timestamp()) for t in stamps],
+              "temperature_2m":[10]*len(stamps)}} for lat,lon in LOCATIONS]
+        store.cache(f"weather-gas-v2-{kind}-{first}-{last}",at.isoformat(),json.dumps(raw))
+    today=NOW.date()
+    save("era5",today-timedelta(days=21),today-timedelta(days=8),NOW-timedelta(days=1))
+    save("forecast",today+timedelta(days=1),today+timedelta(days=7),NOW-timedelta(hours=2))
+    save("forecast",today+timedelta(days=2),today+timedelta(days=7),NOW+timedelta(hours=1))
+    state={}
+    rows=session_health(state,NOW,store=store)
+    hist=next(r for r in rows if r["source"]=="Open-Meteo · ERA5")
+    outlook=next(r for r in rows if r["source"]=="Open-Meteo · outlook")
+    assert hist["valid"]==13 and hist["expected"]==14 and hist["cached"]
+    assert outlook["valid"]==7 and outlook["kind"]=="Previsione" and outlook["cached"]
+    assert outlook["acquired"]==(NOW-timedelta(hours=2)).isoformat()
+    assert state=={}
+    disabled=session_health({"briefing_weather":False},NOW,store=store)
+    assert all(r["status"]=="Disattivato" for r in disabled if r["source"].startswith("Open-Meteo"))
