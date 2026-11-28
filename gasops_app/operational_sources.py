@@ -307,7 +307,7 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
     try:
         result = retrieve(store,key=key,name=GIE_CREDIT[platform],url=AGSI_URL if storage else ALSI_SOURCE+"api",
             parse=parse,ttl=timedelta(hours=24),params=params,attempts=1,
-            headers={"x-key":api_key.strip(),"Accept":"application/json"},timeout=(5,20),
+            headers={"x-key":(api_key or "").strip(),"Accept":"application/json"},timeout=(5,20),
             diagnostics=True,refresh=refresh)
     except SourceNoObservation:
         if previous:
@@ -442,7 +442,8 @@ def parse_iip(text,acquired,*,cached=False,failed=False,expected_page=1):
 
 
 def load_iip(store,api_key,*,now=None,refresh=False):
-    if not api_key or not api_key.strip():
+    from .public_data import network_allowed
+    if network_allowed() and (not api_key or not api_key.strip()):
         raise ValueError("Chiave IIP non valida.")
     now=now or utc_now()
     today=now.astimezone(ROME).date()
@@ -452,7 +453,7 @@ def load_iip(store,api_key,*,now=None,refresh=False):
             "status":"active","size":IIP_PAGE_SIZE,"page":1}
     result=retrieve(store,key="iip-active-v2-"+today.isoformat(),name=GIE_CREDIT["IIP"],
                     url=IIP_SOURCE+"api",parse=parse_iip,ttl=timedelta(hours=2),
-                    params=params,attempts=1,headers={"x-key":api_key.strip(),"Accept":"application/json"},
+                    params=params,attempts=1,headers={"x-key":(api_key or "").strip(),"Accept":"application/json"},
                     timeout=(5,20),diagnostics=True,refresh=refresh,max_bytes=2_000_000)
     parts=[result]
     failure=False
@@ -465,7 +466,7 @@ def load_iip(store,api_key,*,now=None,refresh=False):
                 part=retrieve(store,key=f"iip-active-v3-{today}-page-{page}",name=GIE_CREDIT["IIP"],
                     url=IIP_SOURCE+"api",parse=parse,ttl=timedelta(hours=2),
                     params={**params,"page":page},attempts=1,
-                    headers={"x-key":api_key.strip(),"Accept":"application/json"},
+                    headers={"x-key":(api_key or "").strip(),"Accept":"application/json"},
                     timeout=(5,20),diagnostics=True,refresh=refresh,max_bytes=2_000_000)
                 if not part.get("pagination_verified") or any(part[k]!=result[k] for k in ("pages","reported_total","server_page_size")):
                     verified=False
@@ -492,6 +493,19 @@ def load_iip(store,api_key,*,now=None,refresh=False):
         "pagination_diagnostic":{**result["pagination_diagnostic"],"returned_records":len(messages),
             "loaded_pages":len(parts),"complete":complete},
         "request_from":params["from"],"request_to":params["to"]}
+
+
+def cached_iip(store,now):
+    """Read the exact current active-query edition with networking prohibited."""
+    from .public_data import cached_only
+    if store is None:return None
+    try:
+        with cached_only():
+            result=load_iip(store,None,now=now)
+        if result["acquired"]<=now:return result
+    except (ValueError,TypeError,KeyError,SourceUnavailable,OSError):
+        pass
+    return None
 
 
 def attributed_iip_json(result):
