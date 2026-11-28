@@ -371,8 +371,10 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             records.append(("national_inventory_window",r.get("refresh_diagnostic")))
             if saved.get("attempted"):
                 records.append(("national_inventory_request",{"at":saved["attempted"],
-                    "reason_code":r.get("refresh_reason_code"),"http_status":r.get("refresh_http_status"),
-                    "outcome":"no_observation" if saved.get("outcome")=="no_observation" or r.get("no_observation") else
+                    "reason_code":saved.get("attempt_diagnostic",{}).get("reason_code",r.get("refresh_reason_code")),
+                    "http_status":saved.get("attempt_diagnostic",{}).get("http_status",r.get("refresh_http_status")),
+                    "outcome":"failed" if saved.get("outcome")=="failed" else
+                              "no_observation" if saved.get("outcome")=="no_observation" or r.get("no_observation") else
                               "failed" if saved.get("error") or r.get("failed") else
                               "cached" if r.get("cached") else "completed_unverified"}))
         if key in ("terna","acer"):
