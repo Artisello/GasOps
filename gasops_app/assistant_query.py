@@ -230,6 +230,8 @@ def acquire(store,plan,now,gie_key=""):
             if bundle is not None:
                 if bundle.origin.archive or bundle.origin.kind not in (Kind.LIVE,Kind.HISTORICAL):
                     raise ValueError("Origine non compatibile")
+                if plan["operation"]=="multifactor" and (bundle.origin.refresh_failed or bundle.origin.retrieved_at>now):
+                    raise ValueError("Fonte non aggiornata")
                 frame=inspect(bundle,now).usable
                 source_name,url=bundle.origin.name,bundle.origin.url
                 status=("Ultima cache valida" if bundle.origin.refresh_failed else "Dato pubblicato; soggetto a revisione")+" · acquisito "+bundle.origin.retrieved_at.isoformat()
@@ -238,6 +240,8 @@ def acquire(store,plan,now,gie_key=""):
                 raw={field:zip(frame.index.date,frame[field]) for field in fields if field in bundle.origin.fields}
             elif source==src.PRICE:
                 result=load_arera(store)
+                if plan["operation"]=="multifactor" and (result.source.refresh_failed or result.source.retrieved_at>now):
+                    raise ValueError("Fonte non aggiornata")
                 source_name,url=result.source.name,result.source.url
                 status=("Ultima cache valida" if result.source.refresh_failed else "Riferimento mensile gas, non spot")+" · acquisito "+result.source.retrieved_at.isoformat()
                 origin=result.source.retrieved_at.isoformat()
@@ -247,6 +251,9 @@ def acquire(store,plan,now,gie_key=""):
                 if result.get("no_observation") or result["scope"]!="IT":
                     raise ValueError("Perimetro non compatibile")
                 frame=result["frame"]
+                if plan["operation"]=="multifactor":
+                    if result["failed"] or result["acquired"]>now:raise ValueError("Fonte non aggiornata")
+                    if "review" in frame:frame=frame.loc[~frame["review"].fillna(True).astype(bool)]
                 source_name,url=result["source"],result["source_url"]
                 status=("Ultima cache valida" if result["failed"] else "Dati GIE, possibili stime e revisioni")+" · acquisito "+result["acquired"].isoformat()
                 origin=result["acquired"].isoformat()
