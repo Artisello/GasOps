@@ -96,6 +96,7 @@ class Attention:
     evidence_ids: tuple[str, ...] = ()
     baseline: Decimal | None = None
     baseline_n: int = 0
+    deviation_details: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -449,10 +450,10 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     events, event_coverage, unresolved, monitoring = _event_records(network, state, interruptions, day, now, policy)
     findings, flags = [], []
     def finding(category, description, rule, source_id, *, value=None, threshold=None, unit="", observed=None,
-                retrieved=None, infrastructure=None, direction=None, evidence=(), identity="", baseline=None, baseline_n=0):
+                retrieved=None, infrastructure=None, direction=None, evidence=(), identity="", baseline=None, baseline_n=0, deviation_details=None):
         stable = sha256(f"{rule}|{source_id}|{day}|{infrastructure}|{direction}|{identity}".encode()).hexdigest()[:20]
         findings.append(Attention(stable, category, "info", description, rule, threshold, value, unit,
-            source_id, observed, retrieved, infrastructure, direction, tuple(evidence), baseline, baseline_n))
+            source_id, observed, retrieved, infrastructure, direction, tuple(evidence), baseline, baseline_n, deviation_details or {}))
     if coverage.valid < coverage.expected:
         flags.append("balance:partial")
         finding("quality", f"{coverage.expected-coverage.valid} componenti del bilancio non disponibili", "missing_balance_components",
@@ -496,13 +497,22 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
             if prior:
                 baseline.append(prior[0].value)
                 baseline_evidence.extend(r.source_id for r in prior)
-        if flow is not None and len(baseline) >= policy.baseline_min_days and median(baseline) > 0:
+        latest=relevant[-1] if relevant else None
+        current_flow=applicable_observations(observations,binding.point_direction,day,"Physical Flow")
+        eligible=(day<=closed and binding.point_direction not in failed_points and latest is not None
+                  and not latest.failed and not latest.partial and bool(current_flow)
+                  and all(r.publication_status.casefold() in ("confirmed","final","definitive") for r in current_flow)
+                  and (day<closed or all(now-r.retrieved_at<=timedelta(hours=policy.network_ttl_hours) for r in current_flow)))
+        if flow is not None and eligible and len(baseline) >= policy.baseline_min_days and median(baseline) > 0:
             delta = 100*abs(flow-median(baseline))/median(baseline)
             if delta > policy.deviation_pct:
                 meta["evidence"] = (*meta["evidence"], *baseline_evidence)
-                finding("deviation", binding.expected_label+f" · scarto dalla mediana di {len(baseline)} giorni", "historical_median_deviation",
+                from .anomaly_detection import assess
+                details=assess(flow,baseline,relative_threshold=policy.deviation_pct) or {}
+                direction_label="sopra" if flow>median(baseline) else "sotto"
+                finding("deviation", binding.expected_label+f" · {direction_label} la mediana di {len(baseline)} giorni", "historical_median_deviation",
                     "ENTSOG:"+binding.point_direction, value=delta, threshold=Decimal(str(policy.deviation_pct)), unit="%",
-                    baseline=median(baseline), baseline_n=len(baseline), **meta)
+                    baseline=median(baseline), baseline_n=len(baseline), deviation_details=details, **meta)
     for event in events:
         binding = next((b for b in network.bindings if b.point_direction == event.get("point_direction")), None)
         finding("event", event["source"]+" · evento associato a un’infrastruttura verificata", "verified_published_event",
