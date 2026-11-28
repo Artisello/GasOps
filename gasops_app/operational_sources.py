@@ -165,9 +165,13 @@ def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None,
     # Show a mismatch rather than overwriting the publisher's fields.
     frame[list(STORAGE_COLUMNS.values())]=frame[list(STORAGE_COLUMNS.values())].astype(float)
     frame["net_withdrawal_gwh_d"]=frame["net_withdrawal_gwh_d"].astype(float)
-    # Optional independent source check; never reconstruct either gross flow.
-    # Three values rounded to two decimals can disagree slightly.
-    frame["flow_review"]=(frame["withdrawal_gwh_d"]-frame["injection_gwh_d"]-frame["net_withdrawal_gwh_d"]).abs()>0.03
+    # Independent optional source check, without reconstructing missing gross flows.
+    from .agsi_flow_audit import audit
+    audits=[audit(row) for row in frame.to_dict("records")]
+    for key in ("calculated_net_gwh_d","residual_gwh_d","absolute_residual_gwh_d",
+                "tolerance_gwh_d","consistency","opposite_sign_matches"):
+        frame[key]=[item[key] for item in audits]
+    frame["flow_review"]=frame["consistency"].eq("discrepancy")
     capacity=frame["capacity_twh"].where(frame["capacity_twh"]>0)
     frame["review"]=((frame["capacity_twh"]<=0) |
         ((frame["stock_twh"]/capacity*100-frame["fill_pct"]).abs()>0.5))
