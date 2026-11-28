@@ -122,6 +122,53 @@ def scenario_report(question,store,state,now):
     try:day,changes,monte=parse(question,now)
     except ValueError as error:return result(str(error))
     try:payload=calculate(cached_case(store,state,day,now),changes,monte)
-    except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError):
+    except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError,ArithmeticError):
         return result("Base operativa non disponibile o incompatibile; nessun valore sostitutivo.",day=day)
     return result("Scenario ipotetico · "+payload["configuration"]["model_output"]["status"]+". "+LIMIT,payload,day)
+
+
+def render(report):
+    import streamlit as st
+    from .italiano import numero
+    from .visuals import plot,security_comparison
+    payload=report.assumptions.get("security_scenario_evidence")
+    if not payload:
+        st.info(report.summary)
+        return
+    config=payload["configuration"];output=config["model_output"]
+    st.caption("SIMULAZIONE · giorno gas "+config["gas_day"]+" · "+output["status"])
+    assumptions=config["assumptions"]
+    labels={"demand_pct":("Domanda","+","%"),
+        "border_reduction_pct":("Ingressi mappati","−","%"),
+        "lng_reduction_pct":("GNL","−","%"),
+        "cold_deviation_c":("Freddo","−"," °C"),
+        "cold_sensitivity_pct_c":("Sensibilità","+","%/°C"),
+        "storage_withdrawal_limit":("Erogazione stoccaggi max",""," GWh/d")}
+    parts=[label+" "+sign+numero(float(assumptions[k]),2)+unit for k,(label,sign,unit) in labels.items()
+           if assumptions.get(k) is not None and (float(assumptions[k])!=0 or k=="storage_withdrawal_limit")]
+    st.caption("Ipotesi · "+(" · ".join(parts) or "nessuna variazione"))
+    def fmt(v):
+        return "N/A" if v is None else numero(float(v),1)+" GWh/d"
+    a,b=st.columns(2)
+    a.metric("Saldo base",fmt(output["baseline"]["balance"]))
+    b.metric("Saldo simulato",fmt(output["stress"]["balance"]))
+    c=output["coverage"]
+    st.caption(f'Copertura: {c["valid"]}/{c["expected"]} componenti. N/A non significa zero.')
+    # Compare only totals of compatible components; no plot of partial sums
+    # as if they were total supply or demand.
+    if all(output[k][f] is not None for k in ("baseline","stress") for f in ("supply","demand")):
+        plot(security_comparison(output),key="assistant_security_"+report.id)
+    if output["missing"]:
+        st.info("Saldo completo non calcolabile: mancano componenti compatibili. Dettagli nelle evidenze.")
+    risk=payload.get("monte_carlo")
+    if risk and risk["status"]=="available":
+        m=risk["summary"]
+        st.metric("Deficit nelle simulazioni",numero(100*m["probability_deficit"],1)+"%")
+        st.caption("Frequenza condizionale a "+str(m["settings"]["simulations"])+" estrazioni gaussiane; ipotesi illustrative non calibrate. Non probabilità reale.")
+        st.caption("CVaR 95% del deficit simulato: "+fmt(m["deficit_tail_gwh"]["95"]["cvar"]))
+    elif risk:st.info(risk["reason"])
+    st.caption(payload["limitation"])
+    with st.expander("Ipotesi, fonti e risultati"):
+        st.json(payload,expanded=False)
+    st.download_button("Scarica scenario JSON",json.dumps(payload,ensure_ascii=False,indent=2),
+        "igor-scenario-"+report.id[:10]+".json","application/json",key="assistant_security_export_"+report.id)
