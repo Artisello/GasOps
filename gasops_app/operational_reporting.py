@@ -138,8 +138,11 @@ def lines(run):
     for row in data["indicators"]:
         if row["value"] is None:continue
         label=row["label"]+": "+numero(row["value"],1)+" "+row["unit"]+" · "+row["period"]+" · "+row["source"]
-        if row["freshness"]!="fresh" or row["status"]=="estimated" or row["valid"]!=row["expected"]:
-            label+=" · "+("stima" if row["status"]=="estimated" else "copia non recente" if row["freshness"]=="stale" else "copertura da verificare")
+        if row["period"]!=data["gas_day"]:label+=" · periodo precedente"
+        if row["status"]=="estimated":label+=" · stima"
+        if row["freshness"]=="stale":label+=" · copia non recente o aggiornamento fallito"
+        elif row["freshness"]!="fresh":label+=" · dato da verificare"
+        if row["valid"]!=row["expected"]:label+=f' · {row["valid"]}/{row["expected"]} osservazioni'
         if row["delta_d1"] is not None:label+=" · D−1 "+numero(row["delta_d1"],1,signed=True)+" "+row["unit"]
         out.append(label)
     state={"unavailable":"non disponibile","partial":"parziale","complete_mapped_scope":"verificato nel perimetro mappato"}.get(e["status"],"non verificato")
@@ -171,6 +174,8 @@ def priorities(run):
 
 def forecast_line(run):
     result=run.results.get(Agent.FORECAST)
+    if any(f.id in ("forecast-timing","forecast-interval","market-gap") and f.severity=="high" for f in run.findings):
+        return "Previsione: da verificare prima dell’utilizzo (validazione indipendente)."
     forecast=result.values.get("forecast",{}) if result and result.status=="completed" else {}
     points=forecast.get("points",[])
     if not points or _number(points[0].get("estimate")) is None:
