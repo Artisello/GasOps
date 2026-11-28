@@ -12,7 +12,7 @@ MISSING=frozenset(("","non indicato","status_non_indicato","none","nan","<na>"))
 def classify(indicator,status):
     if indicator in NOT_APPLICABLE:return "not_applicable"
     if indicator not in APPLICABLE:return "unknown"
-    parts={part.strip().casefold() for part in str(status or "").split("|")}
+    parts={part.strip().casefold() for part in str(status if status is not None else "").split("|")}
     if parts=={"confirmed"}:return "confirmed"
     if parts=={"provisional"}:return "provisional"
     if parts<=MISSING:return "missing"
@@ -47,7 +47,7 @@ def summary(classes):
 
 
 def srg_class(flags):
-    states={part[len("publication_"):] for part in str(flags or "").split() if part.startswith("publication_")}
+    states={part[len("publication_"):] for part in str(flags if flags is not None else "").split() if part.startswith("publication_")}
     if len(states)==1:
         state=next(iter(states))
         return state if state in ("confirmed","provisional","missing","unknown","mixed") else "unknown"
