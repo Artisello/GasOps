@@ -33,9 +33,14 @@ def _newer(candidate,previous,now):
 
 
 def _daily_rank(bundle,now,inspections):
+    from .quality import inspect
     if bundle.origin.retrieved_at>now:return (date.min,0,now)
     end=closed_gas_day(now)
-    frame=validated_inspection(bundle,now,"daily",inspections=inspections).usable
+    checked=inspections.get(id(bundle))
+    if checked is None:
+        checked=inspect(bundle,now)
+        inspections[id(bundle)]=checked
+    frame=checked.usable
     values=frame.loc[str(end-timedelta(days=13)):str(end),"demand_gwh"].dropna()
     return (values.index[-1].date() if not values.empty else date.min,len(values),bundle.origin.retrieved_at)
 
@@ -82,10 +87,12 @@ def hydrate(state,store,now,*,inspections=None):
             raw=_raw(store,"eurostat-nrg_cb_gasm-IT-bilancio-TJ_GCV",now,1_000_000)
             if raw:
                 candidate=parse(json.loads(raw[0]),raw[1],cached=True,geo="IT")
-                validated_inspection(candidate,now,"monthly",inspections=inspections)
+                candidate_checks={}
+                validated_inspection(candidate,now,"monthly",inspections=candidate_checks)
                 prior=bundles.get("monthly")
                 if _newer(candidate.origin,prior.origin if prior else None,now):
                     bundles["monthly"]=candidate
+                    inspections.update(candidate_checks)
                     hydrated.add("monthly")
         except ERRORS:pass
         try:
@@ -99,11 +106,13 @@ def hydrate(state,store,now,*,inspections=None):
         try:
             from .entsog import load
             daily,_=load(store,now=now,months=2)
-            validated_inspection(daily,now,"daily",inspections=inspections)
+            candidate_checks={}
+            validated_inspection(daily,now,"daily",inspections=candidate_checks)
             if daily.origin.retrieved_at>now:raise ValueError("Cache futura")
             prior=bundles.get("daily")
-            if prior is None or _daily_rank(daily,now,inspections)>_daily_rank(prior,now,inspections):
+            if prior is None or _daily_rank(daily,now,candidate_checks)>_daily_rank(prior,now,inspections):
                 bundles["daily"]=daily
+                inspections.update(candidate_checks)
                 hydrated.add("daily")
         except ERRORS:pass
         try:
