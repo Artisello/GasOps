@@ -76,6 +76,7 @@ def build(projection,now):
                  "source_url":g["signals"][0].get("source_url")} for g in queue.get("rows",[])[:5]]
     return {"version":1,"gas_day":day,"snapshot_id":identity,"captured_at":captured.isoformat(),
             "snapshot_scope":"live_cache","source_status":projection["source_status"],
+            "qualification_schema":projection.get("qualification_schema"),
             "projection_id":projection.get("projection_id"),
             "previous_snapshot_id":projection.get("comparison_provenance",{}).get("previous_snapshot_id"),
             "balance":{"available":b["valid"],"expected":b["expected"],"qualified":b.get("quality",{}).get("qualified"),
