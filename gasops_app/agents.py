@@ -175,9 +175,12 @@ def _forecast(context: MarketContext) -> Result:
         summary += f" Modello non disponibile: {MODELLI[context.model].lower()}."
     validation=series.selection_validation
     if validation.get("status")=="evaluated":
-        adaptive=validation.get("policy")=="adaptive_v1"
+        adaptive=validation.get("policy") in ("adaptive_v1","guarded_v2")
         scope="della regola adattiva nella verifica progressiva" if adaptive else "sul blocco di verifica successivo alla selezione"
         summary += f" MAE {scope}: {numero(validation['test_mae'])} GWh; riferimento stagionale {numero(validation['baseline_test_mae'])} GWh."
+        from .predictive_validation import decision_label
+        decision=decision_label(validation)
+        if decision:summary += " "+decision
         if validation.get("matches_baseline"):summary += " Prestazioni pari al riferimento stagionale."
         elif not validation["beats_baseline"]:summary += " Non supera il riferimento stagionale nella verifica."
         if validation["deterioration"]:summary += " Errore in aumento nella seconda metà della verifica." if adaptive else " Errore recente in aumento rispetto alla selezione."

@@ -593,9 +593,12 @@ def _model_comparison(context: MarketContext) -> None:
         if validation.get("status")=="evaluated":
             st.caption(f'Selezione: {validation["selection_n"]} periodi · verifica successiva: {validation["test_n"]} periodi')
             left,right=st.columns(2)
-            adaptive=validation.get("policy")=="adaptive_v1"
+            adaptive=validation.get("policy") in ("adaptive_v1","guarded_v2")
             left.metric("MAE regola adattiva (GWh)" if adaptive else "MAE verifica (GWh)",numero(validation["test_mae"],1))
             right.metric("MAE stagionale (GWh)",numero(validation["baseline_test_mae"],1))
+            from .predictive_validation import decision_label
+            decision=decision_label(validation)
+            if decision:st.caption(decision)
             if validation.get("matches_baseline"):
                 st.caption("Prestazioni pari al riferimento stagionale.")
             elif not validation["beats_baseline"]:

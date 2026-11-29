@@ -116,7 +116,7 @@ def test_bayesian_improves_on_the_public_daily_archive():
     chosen = choose(projections, scores, AUTOMATIC)
     validation=chosen.selection_validation
     assert validation["status"]=="evaluated"
-    assert validation["policy"]=="adaptive_v1"
+    assert validation["policy"]=="guarded_v2"
     assert validation["current_model"]==chosen.model
     assert validation["selection_mae"]==validation["selection_scores"][validation["initial_model"]]
     assert all(p["selection_to"]<p["period"] for p in validation["trace"])
