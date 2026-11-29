@@ -40,6 +40,7 @@ def test_unqualified_or_zero_comparator_never_green(defect):
     result=screen(DAY,NOW,{"demand":measure(DAY)},{"demand":replace(measure(PREV),**defect)},{})
     r=row(result,"demand")
     assert r["state"]=="unknown" and r["score"] is None
+    assert r["value"]=="100"  # current observation is qualified, comparison is not
 
 def test_withdrawal_seven_days_only_excludes_target():
     hist={DAY-timedelta(days=i):measure(DAY-timedelta(days=i),100) for i in range(1,8)}

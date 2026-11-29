@@ -62,6 +62,7 @@ def _row(key,rule,current,history,day,now,yellow,red,unit):
     if reason:
         row["reason"]=reason
         return row
+    row["value"]=str(current.value)
     values=[];reasons=[]
     for d in dates:
         m=history.get(d)

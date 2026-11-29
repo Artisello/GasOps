@@ -173,25 +173,39 @@ def early_warning(status):
     st.subheader("Monitor anomalie")
     st.caption(f'{counts["high"]} sopra soglia alta · {counts["watch"]} attenzione · {counts["unknown"]} non valutabili · {counts["normal"]} entro soglia')
     labels={"high":"🔴 Soglia alta","watch":"🟡 Attenzione","unknown":"⚪ Non valutabile","normal":"🟢 Entro soglia"}
+    reasons={"misura_mancante":"Misura mancante","periodo_diverso":"Giorno gas diverso",
+             "valore_non_valido":"Valore non valido","unita_o_perimetro_non_verificato":"Unità o perimetro non verificato",
+             "non_osservato":"Dato non osservato","qualita_o_freschezza_non_verificata":"Qualità o freschezza non verificata",
+             "copertura_incompleta":"Copertura incompleta","acquisizione_non_verificata":"Acquisizione non verificata",
+             "pubblicazione_non_verificata":"Pubblicazione non verificata","giorno_non_concluso":"Giorno non concluso",
+             "comparatore_non_qualificato":"Confronto non qualificato","denominatore_nullo":"Riferimento nullo",
+             "perimetro_diverso":"Perimetro diverso","durata_giorno_diversa":"Durata giorno diversa"}
     def display(r):
         score=r["score"]
+        reason=reasons.get(r["reason"],"")
+        if r["reason"]=="comparatore_non_qualificato":
+            details=sorted({reasons.get(x["reason"],x["reason"]) for x in r.get("baseline_issues",[])})
+            if details:reason+=": "+"; ".join(details)
         return {"Indicatore":r["label"],"Stato":labels[r["state"]],
                 "Valore":numero(Decimal(r["value"]),1) if r["value"] is not None else "N/D",
                 "Riferimento":numero(Decimal(r["baseline"]),1) if r["baseline"] is not None else "N/D",
                 "Scostamento":(numero(Decimal(score),2,signed=r["score_unit"]=="%")+" "+r["score_unit"]) if score is not None else "N/D",
                 "Confronto":"D−1" if r["rule"]=="d1_pct" else "Media 7 giorni precedenti",
                 "Copertura confronto":f'{r["baseline_n"]}/{r["baseline_expected"]}',
-                "Fonte":r["current"].get("source_id","N/D")}
+                "Fonte":r["current"].get("source_id","N/D"),"Diagnosi":reason}
     from decimal import Decimal
     exceptions=[r for r in data["rows"] if r["state"]!="normal"]
     if exceptions:st.dataframe([display(r) for r in exceptions],hide_index=True,width="stretch")
     else:st.caption("Nessuna soglia superata nelle regole valutate.")
     with st.expander("Regole, dati e provenienza"):
         st.caption(data["limitation"]+" Giorni gas di durata diversa non confrontati.")
-        st.caption("Valori e riferimenti in GWh/d; D−1: soglie "+str(data["rows"][next(i for i,r in enumerate(data["rows"]) if r["rule"]=="d1_pct")]["warning_threshold"])+"% / "+str(data["rows"][next(i for i,r in enumerate(data["rows"]) if r["rule"]=="d1_pct")]["high_threshold"])+"%. Stoccaggi: 1,25× / 1,50×.")
+        daily=next(r for r in data["rows"] if r["rule"]=="d1_pct")
+        st.caption("Valori e riferimenti in GWh/d; D−1: soglie "+daily["warning_threshold"]+"% / "+daily["high_threshold"]+"%. Stoccaggi: 1,25× / 1,50×.")
         st.dataframe([display(r) for r in data["rows"]],hide_index=True,width="stretch")
-        st.json(data,expanded=False)
-        st.download_button("Scarica monitor JSON",json.dumps(data,ensure_ascii=False,indent=2),
+        payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope,
+                 "captured_at":status.captured_at.isoformat() if status.captured_at else None}
+        st.json(payload,expanded=False)
+        st.download_button("Scarica monitor JSON",json.dumps(payload,ensure_ascii=False,indent=2),
                            "igor-early-warning.json","application/json",key="early_warning_export",on_click="ignore")
 
 

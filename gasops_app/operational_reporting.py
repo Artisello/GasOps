@@ -204,7 +204,8 @@ def lines(run):
         counts=warning["counts"]
         out.append(f'Monitor anomalie: {counts["high"]} sopra soglia alta · {counts["watch"]} attenzione · {counts["unknown"]} non valutabili · {counts["normal"]} entro soglia.')
         for item in [r for r in warning["rows"] if r["state"] in ("high","watch")][:2]:
-            out.append("Screening: "+item["label"]+" · "+numero(float(item["score"]),2,signed=item["score_unit"]=="%")+" "+item["score_unit"]+
+            from decimal import Decimal
+            out.append("Screening: "+item["label"]+" · "+numero(Decimal(item["score"]),2,signed=item["score_unit"]=="%")+" "+item["score_unit"]+
                        (" D−1" if item["rule"]=="d1_pct" else " rispetto ai 7 giorni precedenti"))
     if data["attention_counts"]["quality"]:
         out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
