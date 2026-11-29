@@ -201,8 +201,8 @@ def _network_measure(bindings, observations, snapshots, day, now, policy, code, 
     warnings = tuple(t for t, active in (("Copertura parziale dei punti mappati", missing_points),
         ("Risposta della fonte parziale", partial_response),
         ("Ultima copia valida · da aggiornare", stale), ("Aggiornamento non riuscito", failed),
-        ("Pubblicazione provvisoria o stato non confermato", not confirmed)) if active)
-    published = [_stamp(r.observed_at) for r in records]
+        ("Pubblicazione provvisoria o stato non confermato", not confirmed),
+        (CONSTITUENT_CHRONOLOGY_WARNING, constituent_chronology_bad)) if active)
     # Border imports use the existing map KPI; other directions/categories are
     # new balance components. Only physical-flow records date this measure.
     if network is not None:
