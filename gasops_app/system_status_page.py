@@ -361,6 +361,14 @@ def operational_priorities(status):
                        "Evidenze":" · ".join(s["detail"] for s in g["signals"]),
                        "Verifiche":" · ".join(dict.fromkeys(s["next_check"] for s in g["signals"]))} for g in data["rows"]],
                      hide_index=True,width="stretch")
+        missing=data.get("missing_evidence",{})
+        if missing.get("unknown_comparisons"):
+            st.caption(f'Confronti non valutabili: {missing["unknown_comparisons"]} · verifiche documentali: {missing["actionable_groups"]} gruppi. Non sono allarmi.')
+            if missing["rows"]:
+                st.dataframe([{"Fonte":g["source_id"],"Motivo":g["title"],
+                               "Confronti":g["comparison_count"],"Verifica":g["next_check"]}
+                              for g in missing["rows"]],hide_index=True,width="stretch")
+            st.caption("Dettagli per periodo e punto, motivi non recuperabili ora e non classificati nel JSON.")
         st.caption(data["limitation"])
         payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
         st.download_button("Scarica priorità JSON",json.dumps(payload,ensure_ascii=False,indent=2),
