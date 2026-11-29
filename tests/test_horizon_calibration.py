@@ -66,7 +66,7 @@ def test_long_horizon_residuals_must_mature_before_origin(delay):
     assert not r["diagnostic_minimum_met"]
     for t in r["trace"]:
         assert t["calibration_n"]>=20
-        assert pd.Timestamp(t["last_calibration_target"])+pd.Timedelta(days=delay)<=pd.Timestamp(t["train_end"])
+        assert pd.Timestamp(t["last_calibration_target"])+pd.Timedelta(delay, unit="D")<=pd.Timestamp(t["train_end"])
     assert r["expected"]==r["missing_pairs"]+r["insufficient_history"]+r["invalid_band"]+r["evaluated"]
 
 
