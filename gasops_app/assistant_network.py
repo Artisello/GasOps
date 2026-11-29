@@ -40,7 +40,9 @@ def collect_network(store, state, now, question, *, day=None):
     from .gas_data import source_context
     from .italian_network import merge_observations, point_intelligence, validated_observations, verified_bindings
     from .operational_acquisition import failures, journal
-    from .system_status import build_status
+    from .system_status import build_status, StatusPolicy
+    from .measure_qualification import classify
+    from .gas_data import MAP_STATE
 
     network,items=_catalog()
     points=_points(question,items)
@@ -55,20 +57,37 @@ def collect_network(store, state, now, question, *, day=None):
         return {**missing,"reason":"Indica il nome del punto ENTSOG o il totale alle frontiere italiane."}
     if len(points)>3:
         return {**missing,"reason":"Indica fino a tre punti per il confronto."}
-    context=source_context(network,(),state,now,store=store,first=last-timedelta(days=6),last=last)
+    from .operational_snapshot import read_view
+    with read_view(store) as view:
+        context=source_context(network,(),state,now,store=view,first=last-timedelta(days=6),last=last)
+        diagnostic=journal(view) if view is not None else state.get("operational_acquisition",{})
     snapshots=context["snapshots"]
+    saved=state.get(MAP_STATE,{})
     if not points:
-        result=build_status(network,snapshots,{},now,gas_day=day)
+        failed=failures(diagnostic,last)
+        local={MAP_STATE:{**saved,"failures":{**saved.get("failures",{}),**dict.fromkeys(failed,True)}}}
+        policy=StatusPolicy(capacity_pct=state.get("system_capacity_pct",90),
+                            deviation_pct=state.get("system_deviation_pct",30),
+                            baseline_min_days=state.get("system_baseline_min_days",14))
+        result=build_status(network,snapshots,local,now,gas_day=last,policy=policy)
         measure=result.entry_flow_observed
         if re.search(r"\b(?:uscit[ae]|esportaz\w*|exit)\b",question,re.I):
             measure=next(component.measure for component in result.components if component.id=="exports")
         if measure.value is None:
             return missing
+        qualification=classify(measure,last,now,"GWh/d")
+        hard={"wrong_day","wrong_unit","invalid_value","identity_unverified","acquisizione_non_verificata","pubblicazione_non_verificata","giorno_non_concluso","not_observed"}
+        if hard.intersection(qualification["reasons"]):
+            return {**missing,"qualification":qualification,"reason":"Misura incompatibile o cronologia non verificata."}
+        if qualification["state"]=="stale":
+            return {**missing,"scope":measure.scope,"gas_day":measure.gas_day.isoformat(),
+                    "acquired":measure.retrieved_at.isoformat(),"status":"stale","qualification":qualification,
+                    "reason":"Ultima copia ENTSOG non recente o aggiornamento non riuscito."}
         return {**source,"scope":measure.scope,"gas_day":measure.gas_day.isoformat(),
                 "acquired":measure.retrieved_at.isoformat(),
-                "status":"stale" if measure.freshness=="stale" and day is None else
-                         "partial" if measure.freshness=="partial" or measure.coverage.valid<measure.coverage.expected else "available",
-                "quality_review":measure.freshness=="partial" or bool(measure.warnings),
+                "status":"available" if qualification["qualified"] else "partial",
+                "qualification":qualification,
+                "quality_review":not qualification["qualified"],
                 "publication_note":"; ".join(measure.warnings),
                 "coverage":f"{measure.coverage.valid}/{measure.coverage.expected} punti",
                 "values":{measure.source:{"flow_gwh_d":float(measure.value)}}}
@@ -81,7 +100,7 @@ def collect_network(store, state, now, question, *, day=None):
     identities={binding.point_direction for binding in bindings}
     chosen=day or max((row.gas_day for row in observations if row.point_direction in identities
                       and row.indicator=="Physical Flow" and row.value is not None and row.gas_day and row.gas_day<=last),default=last)
-    failed=failures(journal(store),chosen) if store is not None else ()
+    failed=set(failures(diagnostic,chosen))|set(saved.get("failures",{}))
     labels={item.id:item.name for item in points}
     values,acquisitions={},[]
     previous_copy=False

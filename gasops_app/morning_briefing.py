@@ -44,16 +44,24 @@ def build(projection,now):
         exact=r["period"]==day
         qualified=(value is not None and exact and not r.get("unit_value_issue") and r["status"] in ("observed","historical")
                    and r["freshness"]=="fresh" and r["expected"]>0 and r["valid"]==r["expected"])
+        qualification=r.get("qualification")
+        if qualification is not None:
+            from .measure_qualification import LABELS
+            qualified=qualified and qualification.get("qualified") is True
         if value is None:label="N/D"
         elif not exact:label="Periodo precedente"
         elif r["status"]=="estimated":label="Stima"
         elif r["freshness"]=="stale":label="Copia da aggiornare"
         elif not qualified:label="Da verificare"
         else:label="Qualificato nel perimetro"
+        if qualification is not None and value is not None:
+            label=LABELS.get(qualification.get("state"),"Da verificare")
+            if label==LABELS["qualified"] and not qualified:label="Da verificare"
         # D-1 is supplied only by the qualified snapshot comparison.
         delta=_number(r.get("delta_d1")) if qualified and r.get("d1") else None
         indicators.append({"label":r["label"],"value":str(value) if value is not None else None,
                            "unit":r["unit"],"period":r["period"],"source":r["source"],
+                           "qualification":qualification,
                            "source_id":r["source_id"],"scope":r["scope"],"status":label,
                            "coverage":f'{r["valid"]}/{r["expected"]}',"delta_d1":str(delta) if delta is not None else None,
                            "acquired":r.get("acquired"),"evidence_ids":r.get("evidence_ids",[])})
