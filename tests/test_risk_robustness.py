@@ -90,3 +90,11 @@ def test_bayesian_same_draws_and_absolute_sd_across_stress():
     assert r.summary["inputs"]["demand_sd_gwh"]==base["inputs"]["demand_sd_gwh"]
     assert r.summary["inputs"]["demand_bias_gwh"]==base["inputs"]["demand_bias_gwh"]==2
     assert r.summary["probability_deficit"]>=base["probability_deficit"]
+
+
+def test_rare_positive_losses_do_not_imply_precise_tail_estimates():
+    losses=np.zeros(10000);losses[-2:]=[10.,30.]
+    d=tail_diagnostics(losses,.99)
+    assert d["var"]==0 and d["cvar"]==pytest.approx(.4)
+    assert d["mc_diagnostics"]["status"]=="rare_positive_loss_support"
+    assert d["mc_diagnostics"]["cvar_block_se"] is None
