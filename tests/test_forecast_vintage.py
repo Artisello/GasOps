@@ -1,15 +1,30 @@
-from datetime import timedelta
-from copy import deepcopy
+from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
+import pandas as pd
 import json
 
 import pytest
 
 from gasops_app.forecast_ledger import capture,observe,report
 from gasops_app.forecast_vintage import actual_evidence
-from gasops_app.data import frame_bundle
+from gasops_app.data import frame_bundle, utc_starts
+from gasops_app.models import Origin, Kind
+from gasops_app.forecast import Forecast, ForecastPoint
+from gasops_app.quality import inspect
 from gasops_app.store import Store
-from tests.test_forecast_ledger import bundle,context,NOW
+NOW=datetime(2026,11,29,12,tzinfo=timezone.utc)
+
+def bundle(end,acquired,*,value=100.,grain="daily"):
+    dates=pd.date_range(end=end,periods=60,freq="D" if grain=="daily" else "MS")
+    rows=pd.DataFrame({"period":dates.strftime("%Y-%m-%d"),"timestamp_utc":[t.isoformat() for t in utc_starts(dates,grain)],
+                      "energy_unit":"GWh","demand_gwh":value,"source_flag":"publication_provisional"})
+    return frame_bundle(rows,Origin(name="ENTSOG · aggregati di prelievo SRG" if grain=="daily" else "Eurostat · Italia",
+                       kind=Kind.HISTORICAL,grain=grain,fields=("demand_gwh",),description="fixture",
+                       retrieved_at=acquired))
+
+def context(b,now,targets):
+    return SimpleNamespace(bundle=b,as_of=now,inspection=inspect(b,now),model="Automatic",
+        projection=Forecast(model="Seasonal regression",points=[ForecastPoint(period=t,estimate=110,lower_80=90,upper_80=130) for t in targets]))
 
 
 def evidence_bundle(end,at,*,value=100.,state="confirmed",oldest=None,grain="daily",published=None):
