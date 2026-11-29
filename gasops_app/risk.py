@@ -49,12 +49,14 @@ def tail_diagnostics(losses, confidence, *, variance_supported=True):
     full=tail_metrics(values,confidence)
     blocks=np.array_split(values,5)
     mass=min(len(b) for b in blocks)*(1-Fraction(str(confidence)))
+    positive=int(np.count_nonzero(values>0))
     out={"status":"heavy_tail_variance_unverified" if not variance_supported else
-                  "insufficient_tail_support" if mass<20 else "evaluated",
+                  "insufficient_tail_support" if mass<20 else
+                  "rare_positive_loss_support" if positive<20 else "evaluated",
          "blocks":5,"minimum_tail_mass_per_block":float(mass),
-         "positive_loss_runs":int(np.count_nonzero(values>0)),
+         "positive_loss_runs":positive,
          "var_block_se":None,"cvar_block_se":None}
-    if mass>=20 and variance_supported:
+    if out["status"]=="evaluated":
         tails=[tail_metrics(b,confidence) for b in blocks]
         for metric in ("var","cvar"):
             out[metric+"_block_se"]=float(np.std([t[metric] for t in tails],ddof=1)/sqrt(len(blocks)))
