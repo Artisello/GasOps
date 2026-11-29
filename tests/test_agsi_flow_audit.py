@@ -14,8 +14,14 @@ DAY=date(2026,11,27)
 
 @pytest.mark.parametrize("w,i,n,state,reverse",[
     (928.10,0.27,927.83,"consistent",False),
-    (100.04,0.01,100.00,"consistent",False), # exact tolerance
+    (100.02,0.01,100.00,"consistent",False),
+    (100.025,0.01,100.00,"consistent",False), # exact mathematical boundary
+    (100.0251,0.01,100.00,"discrepancy",False),
+    (100.03,0.01,100.00,"discrepancy",False),
+    (100.04,0.01,100.00,"discrepancy",False),
     (100.05,0.01,100.00,"discrepancy",False),
+    (100.06,0.01,100.00,"discrepancy",False),
+    (100.07,0.01,100.00,"discrepancy",False),
     (7,8,-1,"consistent",False),
     (7,8,1,"discrepancy",True),
     (0,0,0,"consistent",False),
@@ -42,7 +48,7 @@ def test_parse_keeps_provider_values_and_explicit_review():
         return {"code":"IT","gasDayStart":day.isoformat(),"status":status,"gasInStorage":"168.8964",
                 "withdrawal":w,"injection":i,"netWithdrawal":n}
     result=parse_agsi(json.dumps({"last_page":1,"data":[
-        item(DAY-timedelta(days=2),"100.04","0.01","100"),
+        item(DAY-timedelta(days=2),"100.02","0.01","100"),
         item(DAY-timedelta(days=1),"7","8",None),
         item(DAY,"928,10","0,27","-927,83"),
     ]}),NOW,scope="IT")
@@ -72,3 +78,39 @@ def test_window_rejects_future_vintage_conflicts_and_wrong_scope():
     assert report["counts"]=={"conflicting_records":1,"invalid_vintage":1}
     assert report["checked"]==0 and all("withdrawal_gwh_d" not in x for x in report["rows"])
     assert audit_window({**result,"scope":"EU"},[old,DAY],NOW)["counts"]=={"not_received":2}
+
+
+def test_raw_decimal_lexemes_comma_and_json_number_preserved():
+    text='{"last_page":1,"data":[{"code":"IT","gasDayStart":"2026-11-27","status":"C","withdrawal":100.0200,"injection":"0,01","netWithdrawal":"100.00"}]}'
+    result=parse_agsi(text,NOW,scope="IT")
+    row=result["frame"].iloc[0]
+    assert row["withdrawal_gwh_d_published_decimal"]=="100.0200"
+    assert row["injection_gwh_d_published_decimal"]=="0.01"
+    assert row["net_withdrawal_gwh_d_published_decimal"]=="100.00"
+    assert row["precision_basis"]=="source_decimal"
+    assert row["rounding_assessment"]=="compatible_with_final_nearest_rounding"
+    assert row["residual_gwh_d"]==0.01 and not row["flow_review"]
+    diag=audit_window(result,[DAY],NOW)
+    assert diag["rows"][0]["precision_basis"]=="source_decimal"
+    assert diag["tolerance_gwh_d"]==0.015
+    json.dumps(diag,allow_nan=False)
+
+
+def test_old_tolerance_band_is_visible_but_no_longer_qualified():
+    text='{"last_page":1,"data":[{"code":"IT","gasDayStart":"2026-11-27","status":"C","withdrawal":"100.03","injection":"0.01","netWithdrawal":"100.00"}]}'
+    result=parse_agsi(text,NOW,scope="IT")
+    assert result["frame"].iloc[0]["flow_review"]
+    diag=audit_window(result,[DAY],NOW)
+    assert diag["legacy_pass_now_review"]==1
+    assert diag["rows"][0]["rounding_assessment"]=="outside_final_nearest_rounding_bound"
+
+
+def test_inconsistent_original_decimal_does_not_pass():
+    row=audit({"withdrawal_gwh_d":100,"withdrawal_gwh_d_published_decimal":"101",
+               "injection_gwh_d":1,"net_withdrawal_gwh_d":99,"status":"C"})
+    assert row["consistency"]=="precision_conflict" and row["precision_basis"]=="conflict"
+
+
+def test_legacy_normalized_precision_is_not_original_provenance():
+    row=audit({"withdrawal_gwh_d":100,"injection_gwh_d":1,"net_withdrawal_gwh_d":99,"status":"C"})
+    assert row["precision_basis"]=="normalized_decimal" and row["rounding_assessment"]=="exact"
