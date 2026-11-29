@@ -10,7 +10,7 @@ import streamlit as st
 
 from . import gme_market as g
 from .gas_calendar import closed_gas_day
-from .italiano import data_it
+from .italiano import data_it, numero
 from .models import utc_now
 from .public_data import network_allowed
 from .visuals import BLUE, TEAL, kpi_grid, local_time, mini_chart, plot
@@ -332,6 +332,22 @@ def _series(rows, spec, field, item, key):
         plot(figure.update_layout(height=280), key+"_series")
 
 
+def _price_change(item, row, field, day, kind):
+    """Compare exact D−1 and all dataset identity dimensions."""
+    dimensions=g.DATASETS[kind].dimensions
+    matches=[r for r in item["rows"] if r["FlowDate"]==(day-timedelta(days=1)).isoformat()
+             and all(r.get(k)==row.get(k) for k in dimensions)]
+    if len(matches)!=1 or matches[0].get(field) is None:
+        return ("D−1 non disponibile","neutral")
+    previous=matches[0][field]
+    delta=row[field]-previous
+    direction="up" if delta>0 else "down" if delta<0 else "neutral"
+    arrow="↑" if delta>0 else "↓" if delta<0 else "→"
+    absolute=numero(delta,3,signed=delta!=0)
+    pct=numero(delta/previous*100,2,signed=delta!=0)+"%" if previous>0 else None
+    return (f"{arrow} {absolute} €/MWh"+(f" ({pct})" if pct else "")+" · D−1",direction)
+
+
 def _prices(day, *, include_extremes=False, kinds=("igi","prices")):
     fields = [("igi","Price","IGI · GME"),("prices","WeightedAveragePrice","Prezzo medio di remunerazione · GME")]
     if include_extremes:
@@ -348,13 +364,9 @@ def _prices(day, *, include_extremes=False, kinds=("igi","prices")):
             continue
         row = rows[0]
         product = row.get("Product")
-        previous = next((r[field] for r in item["rows"] if r["FlowDate"]==(day-timedelta(days=1)).isoformat()
-                         and r.get("Product")==product),None)
         metadata = [product,data_it(day),f"Acquisito {local_time(item['acquired'])}"]
-        if previous is not None:
-            delta = format(row[field]-previous,"+.3f").replace(".",",")
-            metadata.append(f"{delta} €/MWh su D−1")
-        cards.append((label,row[field],g.EUR_MWH," · ".join(filter(None,metadata)),3,""))
+        change=_price_change(item,row,field,day,kind)
+        cards.append((label,row[field],g.EUR_MWH," · ".join(filter(None,metadata)),3,"",change))
     return cards
 
 

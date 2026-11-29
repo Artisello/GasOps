@@ -80,6 +80,7 @@ div[data-testid="stVerticalBlockBorderWrapper"] {border-color:var(--gas-border);
 .gas-kpi .value {font:700 clamp(1.5rem,2.25vw,2rem)/1.18 var(--gas-font);font-variant-numeric:tabular-nums;letter-spacing:-.035em;overflow-wrap:anywhere;min-width:0;}
 .gas-kpi .unit {font-size:.75rem;color:var(--gas-muted);overflow-wrap:anywhere;white-space:normal;}
 .gas-kpi .detail {display:block;font-size:.84rem;color:var(--gas-muted);line-height:1.4;overflow-wrap:anywhere;}
+.gas-kpi .gas-price-change {display:block;font-size:1.04rem;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.35;margin:.2rem 0 .45rem;color:var(--gas-muted);overflow-wrap:anywhere;}
 .gas-kpi .rose {color:var(--gas-rose);}
 .gas-kpi .teal {color:var(--gas-teal);}
 .gas-kpi .blue {color:var(--gas-blue);}

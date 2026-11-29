@@ -69,16 +69,21 @@ def heading(label: str, right: str = "") -> None:
     st.html(f'<div class="gas-panel-head"><h2>{escape(label)}</h2>{right}</div>')
 
 
-def _kpi_markup(label,value,unit,detail,decimals=1,tone=""):
+def _kpi_markup(label,value,unit,detail,decimals=1,tone="",change=None):
     readout = numero(value, decimals)
     missing = readout == "—"
     unit_text = "" if missing else unit
     detail_text = ("Non disponibile" + (" · " + detail if detail else "")) if missing and "disponibile" not in detail.lower() else detail
+    movement=""
+    if change is not None and not missing:
+        label_text,direction=change
+        style={"up":"rose","down":"teal","neutral":""}.get(direction,"")
+        movement=f'<span class="gas-price-change {style}">{escape(label_text)}</span>'
     return (f'<div class="gas-kpi{" gas-kpi-missing" if missing else ""}">'
             f'<span class="key">{escape(label)}</span><div class="readout">'
             f'<span class="value {escape(tone if not missing else "")}">{escape(readout)}</span>'
             f'<span class="unit">{escape(unit_text)}</span></div>'
-            f'<span class="detail">{escape(detail_text)}</span></div>')
+            f'{movement}<span class="detail">{escape(detail_text)}</span></div>')
 
 
 def kpi(label,value,unit,detail,decimals=1,tone=""):
