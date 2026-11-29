@@ -8,7 +8,7 @@ from statsmodels.tsa.statespace.sarimax import SARIMAX
 from statsmodels.tools.sm_exceptions import ConvergenceWarning
 from threadpoolctl import threadpool_limits
 
-from .forecast import BacktestPoint, Forecast, ForecastPoint
+from .forecast import BacktestPoint, Forecast, ForecastPoint, horizon_point
 
 FIXED_HOLIDAYS = (101, 106, 425, 501, 602, 815, 1101, 1208, 1225, 1226)
 
@@ -87,7 +87,7 @@ def fit_state(history, daily, model):
     return None
 
 
-def econometric_forecast(series, grain, model):
+def econometric_forecast(series, grain, model, *, include_horizons=False):
     result = Forecast(model=model, interval_kind="model_based")
     if series.dropna().empty:
         return result
@@ -121,7 +121,14 @@ def econometric_forecast(series, grain, model):
     try:
         for i in range(cutoff, len(series)):
             obs = series.iloc[i:i+1]
-            mean, low, high = state.predict(obs.index)
+            targets=series.iloc[i:i+horizon] if include_horizons else obs
+            mean, low, high = state.predict(targets.index)
+            if include_horizons:
+                for step in ((1,3,7,14) if daily else (1,2,3,6)):
+                    if step>len(targets):continue
+                    point=horizon_point(series.index[i-1],targets.index[step-1],step,
+                        targets.iloc[step-1],mean[step-1],low[step-1],high[step-1])
+                    if point is not None:result.horizon_backtest.append(point)
             actual = float(obs.iloc[0])
             if np.isfinite([actual, mean[0], low[0], high[0]]).all():
                 result.backtest.append(BacktestPoint(period=obs.index[0].date().isoformat(),
@@ -130,6 +137,7 @@ def econometric_forecast(series, grain, model):
             state.advance(obs)
     except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
         result.backtest.clear()
+        result.horizon_backtest.clear()
         result.details += " Backtest interrotto: errore numerico."
         covered.clear()
     if result.backtest:
