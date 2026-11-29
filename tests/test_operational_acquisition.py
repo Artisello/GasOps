@@ -196,8 +196,12 @@ def test_entsog_quota_rejection_defers_other_requests_in_the_batch(provider,monk
     monkeypatch.setattr(ops,"load_catalog",lambda *a,**kw:pytest.fail("Quota already reached"))
     acquire(network,store,run,first=DAY,last=DAY)
     assert len(errors)==1 and len(run["requests"])==2  # GIE is a separate provider.
-    assert ops.journal(store)["connections"]["network"]["failed"]
+    saved=ops.journal(store)
+    assert "network" not in saved["connections"]
+    assert set(saved["attempts"])=={"srg","agsi","alsi"}
+    assert ops.failures(saved,DAY)=={"srg"}
     assert not acquire(network,store,run,first=DAY,last=DAY)
+    assert len(ops.plan(network,saved,NOW+timedelta(minutes=30),first=DAY,last=DAY))==17
 
 
 def test_concurrent_sessions_share_one_work_item(monkeypatch,tmp_path):
