@@ -210,7 +210,7 @@ def lines(run):
     comparison=data.get("programmed_actual",{})
     if comparison:
         c=comparison["counts"]["Nomination"]
-        out.append(f'Nomina iniziale vs flusso · {c["high"]+c["watch"]} scostamenti sopra soglia · {c["unknown"]} non valutabili · {comparison["point_directions"]} punti/direzioni mappati.')
+        out.append(f'Nomina pubblicata vs flusso · {c["high"]+c["watch"]} scostamenti sopra soglia · {c["unknown"]} non valutabili · {comparison["point_directions"]} punti/direzioni mappati.')
         top=next((r for r in comparison["rows"] if r["basis"]=="Nomination" and r["state"] in ("high","watch")),None)
         if top:
             from decimal import Decimal
