@@ -7,6 +7,7 @@ from streamlit.testing.v1 import AppTest
 from gasops_app.system_status_page import ARCHIVE_KEY
 from gasops_app import demo_application,session
 from gasops_app.llm import LLMConfig
+from gasops_app.risk_page import RISK_WORKSPACE_KEY
 from gasops_app.operations_ledger import sample_rows
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -92,7 +93,7 @@ def test_every_feature_route_is_reachable_offline_and_preserves_imports(monkeypa
             assert app.radio(key="assistant_view").value=="Assistente operativo"
             assert app.chat_input(key="assistant_question").disabled
         if path=="risk":
-            assert "risk_workspace_v2" in app.session_state
+            assert RISK_WORKSPACE_KEY in app.session_state
         if path=="security-of-supply":
             assert app.radio(key="operational_platform").value=="MAP"
 

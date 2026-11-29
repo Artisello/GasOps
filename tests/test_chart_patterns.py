@@ -33,7 +33,7 @@ def test_deficit_histogram_cues_preserve_simulation_frequencies(monkeypatch):
     monkeypatch.setattr(risk_page,"plot",lambda figure,key:figures.update({key:figure}))
     app=AppTest.from_string("from gasops_app.risk_page import risk_page\nrisk_page(auto_demo=True)",default_timeout=30).run()
     assert not app.exception
-    result=app.session_state["risk_workspace_v2"]["result"]
+    result=app.session_state[risk_page.RISK_WORKSPACE_KEY]["result"]
     expected=gap_distribution(result.gap)
     fig=figures["risk_gap_distribution"]
     assert [trace.name for trace in fig.data]==["Carenza","Saldo ≥ 0"]
