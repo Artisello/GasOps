@@ -1,7 +1,7 @@
 """Qualified AGSI+ inventory and flow trends, never a deliverability model."""
 from datetime import timedelta
 from decimal import Decimal as D,localcontext
-from .gas_calendar import gas_day_bounds
+from .unit_period import gas_day_duration
 from .temporal_provenance import closed_measure_chronology
 from .early_warning import _evidence
 
@@ -54,7 +54,7 @@ def analyze(day,now,history):
             return str(current["stock"]-before) if current["stock"] is not None and before is not None else None
         net_rows=rows[1:] # Seven days ending on D, not a cumulative energy integral.
         net=[D(r["net_withdrawal_calculated_gwh_d"]) for r in net_rows if r["net_withdrawal_calculated_gwh_d"] is not None]
-        same_duration=len({(gas_day_bounds(day-timedelta(days=i))[1]-gas_day_bounds(day-timedelta(days=i))[0]).total_seconds() for i in range(7)})==1
+        same_duration=len({gas_day_duration(day-timedelta(days=i)) for i in range(7)})==1
         avg=str(sum(net,D(0))/D(7)) if len(net)==7 and same_duration else None
         return {"version":1,"gas_day":str(day),"as_of":now.isoformat(),"source_id":SOURCE,"scope":SCOPE,
                 "rows":rows,"current":rows[-1],"stock_delta_d1_twh":stock_delta(1),

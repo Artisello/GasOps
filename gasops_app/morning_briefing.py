@@ -42,7 +42,7 @@ def build(projection,now):
     for r in projection.get("indicators",[]):
         value=_number(r["value"])
         exact=r["period"]==day
-        qualified=(value is not None and exact and r["status"] in ("observed","historical")
+        qualified=(value is not None and exact and not r.get("unit_value_issue") and r["status"] in ("observed","historical")
                    and r["freshness"]=="fresh" and r["expected"]>0 and r["valid"]==r["expected"])
         if value is None:label="N/D"
         elif not exact:label="Periodo precedente"

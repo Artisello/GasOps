@@ -10,6 +10,7 @@ from .entsog import URL, SOURCE, _start, _last_completed, gas_timestamp
 from .entsog_network import INDICATORS, _amount, query_params
 from .italian_network import Observation
 from .entsog_publication import combine_status
+from .unit_period import convert_prefix, exact_gas_day
 from .models import utc_now
 from .operational_sources import parse_agsi, parse_alsi, AGSI_URL, ALSI_SOURCE
 from .public_data import (retrieve, SourceSchemaError, SourceUnavailable,
@@ -104,7 +105,7 @@ def parse_observations(items, binding, first, last, acquired):
         try:
             day, _, _ = gas_timestamp(item["periodFrom"])
             end_day, _, _ = gas_timestamp(item["periodTo"])
-            if end_day != day + timedelta(days=1):
+            if end_day != day + timedelta(days=1) or not exact_gas_day(day,start,end):
                 day = None
         except SourceSchemaError:
             pass
@@ -114,7 +115,7 @@ def parse_observations(items, binding, first, last, acquired):
         revision = item.get("lastUpdateDateTime", item.get("lastUpdateDate"))
         if revision:
             timestamp(revision)
-        row = {"value": str(amount / Decimal(1_000_000)) if amount is not None else None,
+        row = {"value": str(convert_prefix(amount,"kWh/d","GWh/d")) if amount is not None else None,
                "observed_at": revision, "publication_status": str(item.get("flowStatus") or "Non indicato")[:80],
                "source_id": str(item.get("id") or binding.point_direction)[:400], "quality_status":quality,
                "source_period_from":item["periodFrom"], "source_period_to":item["periodTo"]}

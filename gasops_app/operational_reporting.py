@@ -6,7 +6,8 @@ No provider refresh, LLM invocation or extra model fit.
 from datetime import date,timedelta,timezone
 from math import isfinite
 
-from .gas_calendar import closed_gas_day,gas_day_bounds
+from .gas_calendar import closed_gas_day
+from .unit_period import REPORT_UNITS, amount_issue, comparable_daily_periods
 from .models import Agent,Kind
 from .italiano import numero
 
@@ -38,10 +39,7 @@ def _measure(m):
 
 
 def _comparable(current,previous,day):
-    start,stop=gas_day_bounds(day)
-    prior_start,prior_stop=gas_day_bounds(day-timedelta(days=1))
-    equal_duration=(stop-start)==(prior_stop-prior_start)
-    return ((current["unit"]!="GWh/d" or equal_duration)
+    return (comparable_daily_periods(current["unit"],day,day-timedelta(days=1))
             and current["value"] is not None and previous["value"] is not None
             and current["period"]==day.isoformat()
             and previous["period"]==(day-timedelta(days=1)).isoformat()
@@ -92,12 +90,16 @@ def project(status,previous,now):
         current,before=_measure(measure),_measure(earlier[key][1])
         prior_measure=earlier[key][1]
         inputs.append({"id":key,**before,"exact_value":str(prior_measure.value) if prior_measure.value is not None else None})
-        comparable=(_comparable(current,before,day)
+        expected=REPORT_UNITS[key]
+        current_issue=amount_issue(measure.value,measure.unit,expected) if measure.value is not None else None
+        prior_issue=amount_issue(prior_measure.value,prior_measure.unit,expected) if prior_measure.value is not None else None
+        comparable=(not current_issue and not prior_issue and _comparable(current,before,day)
                     and all(closed_measure_chronology(m.gas_day,now,m.retrieved_at,m.observed_at) is None
                             for m in (measure,prior_measure)))
-        delta=current["value"]-before["value"] if comparable else None
+        delta=_number(measure.value-prior_measure.value) if comparable else None
         if delta is not None and not isfinite(delta):delta=None
         indicators.append({"id":key,"label":label,**current,
+                           "unit_value_issue":current_issue,"d1_unit_value_issue":prior_issue,
                            "delta_d1":delta,"d1":before if comparable else None})
     # Explicitly document the limited scope; no national event total.
     monitoring=status.event_monitoring
@@ -217,6 +219,7 @@ def lines(run):
             if run.assumptions.get("essential_briefing"):out.append(row["label"]+": non disponibile.")
             continue
         label=row["label"]+": "+numero(row["value"],1)+" "+row["unit"]+" · "+row["period"]+" · "+row["source"]
+        if row.get("unit_value_issue"):label+=" · unità o valore da verificare"
         if row["period"]!=data["gas_day"]:label+=" · periodo precedente"
         if row["status"]=="estimated":label+=" · stima"
         if row["freshness"]=="stale":label+=" · copia non recente o aggiornamento fallito"

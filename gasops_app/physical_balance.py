@@ -5,6 +5,8 @@ A component can have several reasons; counts of primary reasons partition
 nonqualified components without double counting.
 """
 from collections import Counter
+from .unit_period import BALANCE_UNITS, amount_issue
+from .gas_calendar import gas_day_bounds
 
 REASONS={
     "authorized_daily_source_missing":"Fonte giornaliera autorizzata mancante",
@@ -12,6 +14,9 @@ REASONS={
     "conflicting_publications":"Pubblicazioni in conflitto",
     "no_value":"Valore non disponibile",
     "wrong_gas_day":"Giorno gas diverso",
+    "wrong_unit":"Unità incompatibile con la componente",
+    "invalid_value":"Quantità non valida",
+    "open_gas_day":"Giorno gas non concluso",
     "estimated":"Valore stimato",
     "not_observed":"Dato non osservato",
     "coverage_undefined":"Perimetro di copertura non definito",
@@ -29,6 +34,9 @@ ACTIONS={
     "conflicting_publications":"Verificare le edizioni della fonte; non scegliere arbitrariamente un valore.",
     "no_value":"Verificare disponibilità e acquisizione della fonte per il giorno selezionato.",
     "wrong_gas_day":"Acquisire il dato del giorno gas selezionato.",
+    "wrong_unit":"Verificare unità, dimensione e normalizzazione della fonte; non convertire implicitamente.",
+    "invalid_value":"Verificare il valore numerico e il segno della misura.",
+    "open_gas_day":"Attendere la conclusione del giorno gas prima di qualificare il consuntivo.",
     "estimated":"Attendere o acquisire il consuntivo osservato.",
     "not_observed":"Verificare natura e provenienza della misura.",
     "coverage_undefined":"Verificare il perimetro dichiarato e i punti attesi.",
@@ -41,7 +49,7 @@ ACTIONS={
 }
 
 
-def _reasons(component,day):
+def _reasons(component,day,now=None):
     m=component.measure
     warnings=" ".join(m.warnings).casefold()
     if m.value is None:
@@ -53,6 +61,9 @@ def _reasons(component,day):
         return ["no_value"]
     reasons=[]
     if m.gas_day!=day:reasons.append("wrong_gas_day")
+    issue=amount_issue(m.value,m.unit,BALANCE_UNITS.get(component.id),signed=component.id=="linepack")
+    if issue:reasons.append(issue)
+    if now is not None and gas_day_bounds(day)[1]>now:reasons.append("open_gas_day")
     if m.status=="estimated":reasons.append("estimated")
     elif m.status not in ("observed","historical"):reasons.append("not_observed")
     if m.coverage.expected<=0:reasons.append("coverage_undefined")
@@ -65,21 +76,18 @@ def _reasons(component,day):
         if ("da verificare" in warnings or "risposta della fonte parziale" in warnings
             or "senza osservazioni utilizzabili" in warnings):
             reasons.append("source_review")
-        if not reasons:reasons.append("not_fresh")
+        if not any(r in reasons for r in ("refresh_failed","stale","publication_unconfirmed","source_review")):reasons.append("not_fresh")
     return reasons
 
 
-def diagnostics(components, day):
+def diagnostics(components, day, *, now=None):
     rows=[]
     for component in components:
         m=component.measure
         available=m.value is not None
-        qualified=(available and m.gas_day==day and m.status in ("observed","historical")
-                   and m.freshness=="fresh" and m.coverage.expected>0
-                   and m.coverage.valid==m.coverage.expected)
+        reasons=_reasons(component,day,now)
+        qualified=available and not reasons
         state="missing" if not available else "qualified" if qualified else "review"
-        reasons=[] if qualified else _reasons(component,day)
-        if not qualified and not reasons:reasons=["not_fresh"]
         primary=reasons[0] if reasons else None
         rows.append({"id":component.id,"label":component.label,"state":state,"source_id":m.source_id,
                      "scope":m.scope,"unit":m.unit,"warnings":list(m.warnings),

@@ -9,6 +9,7 @@ from .iip_view import project_messages, _timestamp
 from .italian_network_sources import integer, timestamp
 from .public_data import retrieve, SourceSchemaError
 from .italian_network import verified_bindings
+from .unit_period import convert_prefix
 
 INTERRUPTIONS_URL = "https://transparency.entsog.eu/api/v1/interruptions"
 
@@ -44,7 +45,7 @@ def parse_interruptions(text, acquired, binding, first, last, *, cached=False, f
                  "source":"ENTSOG TP Interruptions", "source_url":SOURCE, "source_id":identifier,
                  "period_from":start, "period_to":end, "observed_at":published, "retrieved_at":acquired,
                  "source_period_from":row["periodFrom"], "source_period_to":row["periodTo"], "source_unit":row["unit"],
-                 "value":value / Decimal(1_000_000) if value is not None else None, "unit":"GWh/d",
+                 "value":convert_prefix(value,"kWh/d","GWh/d") if value is not None else None, "unit":"GWh/d",
                  "kind":str(row.get("interruptionType") or "Non indicato"),
                  "capacity_type":str(row.get("capacityType") or "Non indicato"),
                  "status":"Pubblicato", "quality_status":"valid" if value is not None else "N/A",

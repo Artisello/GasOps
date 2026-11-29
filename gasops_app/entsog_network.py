@@ -1,6 +1,7 @@
 """Daily transport data for one explicit ENTSOG operator-point-direction."""
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
+from .unit_period import convert_prefix
 from decimal import Decimal, InvalidOperation
 import json
 import re
@@ -134,7 +135,7 @@ def parse_network(payload, point, first, last, acquired, *, cached=False, failed
         stamp=item.get("lastUpdateDateTime",item.get("lastUpdateDate"))
         if stamp:
             group["last_updates"].add(str(stamp)[:80])
-        revision={"value":str(amount/SCALE) if amount is not None else None,"observed_at":str(stamp) if stamp else None,
+        revision={"value":str(convert_prefix(amount,"kWh/d","GWh/d")) if amount is not None else None,"observed_at":str(stamp) if stamp else None,
             "source_id":str(item.get("id")) if item.get("id") else None,"publication_status":status,
             "quality_status":"valid" if amount is not None else "N/A",
             "source_period_from":item["periodFrom"],"source_period_to":item["periodTo"]}
@@ -148,7 +149,7 @@ def parse_network(payload, point, first, last, acquired, *, cached=False, failed
             value=next(iter(values)) if len(values)==1 else None
             status="conflitto" if len(values)>1 else "assente" if group is None else "N/A" if value is None else "valido"
             records.append({"gas_day":day.isoformat(),"indicator":indicator,"value_kwh_d":value,
-                            "value_gwh_d":value/SCALE if value is not None else None,
+                            "value_gwh_d":convert_prefix(value,"kWh/d","GWh/d") if value is not None else None,
                             "quality":status,"flow_status":" | ".join(sorted(group["status"])) if group else "",
                             "source_updates":" | ".join(sorted(group["last_updates"])) if group else "",
                             "retrieved_at":acquired.isoformat(),
