@@ -12,7 +12,7 @@ from .advanced_kpis import entry
 from .mensile import load_monthly
 from .entsog import load as load_daily
 from .operational_sources import load_agsi,load_alsi,load_iip,GIE_LINKS
-from .terna_power import load_power,latest_day,token_batch,TernaHTTPError
+from .terna_power import load_power,latest_day,token_batch,TernaHTTPError,power_attempt
 from .terna_history import make_batch,merge,STATE as HISTORY
 from .acer_market import load_lng
 
@@ -70,6 +70,8 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
             evidence.update(outcome="no_observation",reason_code="no_observation",http_status=None)
             records[name]={"status":"Da verificare","at":clock().isoformat(),"note":"Nessuna osservazione utilizzabile restituita."}
         except SourceUnavailable as error:
+            if getattr(error,"diagnostics",None) and name.startswith("terna"):
+                evidence["service_diagnostics"]=error.diagnostics
             evidence.update(outcome="no_observation" if isinstance(error,SourceNoObservation) else "failed",
                             reason_code=evidence.get("reason_code") or acquisition_error_code(error),
                             http_status=evidence.get("http_status") or acquisition_diagnostic_fields(error)["http_status"])
@@ -165,7 +167,14 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
             return "Acquisizione recente: riprova più tardi."
         state[key]=now
         end=latest_day(now)
-        p=load_power(*terna,end-timedelta(days=13),end,now=now)
+        try:
+            p=load_power(*terna,end-timedelta(days=13),end,now=now)
+        except SourceUnavailable as error:
+            power_attempt(state,error=error)
+            raise
+        power_attempt(state,result=p)
+        if p.get("service_diagnostics"):
+            evidence["service_diagnostics"]=p["service_diagnostics"]
         batch=make_batch(p,clock())
         prior=state.get("terna_power_v1",{})
         old_power=prior.get("power",{})

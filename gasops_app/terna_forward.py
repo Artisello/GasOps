@@ -4,7 +4,7 @@ from hashlib import sha256
 import json,re
 import pandas as pd
 from .data import ROME
-from .terna_power import CATALOG,PORTAL,get_token,_json_request,_timestamp,number,TernaHTTPError
+from .terna_power import CATALOG,PORTAL,get_token,_json_request,_timestamp,number,TernaHTTPError,TernaBatchError,service_diagnostic
 from .public_data import SourceSchemaError,SourceUnavailable
 from .models import utc_now
 from .entsog import _start
@@ -126,24 +126,34 @@ def acquire(client,secret,first,last,now=None,clock=utc_now):
     now=now or utc_now()
     if not 0<=(last-first).days<7 or last>now.astimezone(ROME).date()+timedelta(days=2):
         raise ValueError("Intervallo massimo 7 giorni, fino a D+2")
-    token=get_token(client,secret)
+    diagnostics={}
+    try:
+        token=get_token(client,secret)
+    except SourceUnavailable as error:
+        diagnostics["OAuth"]=service_diagnostic("OAuth",now,error=error,
+            outcome="deferred" if error.diagnostic_code=="deferred" else "failed",stage="oauth")
+        raise TernaBatchError([str(error)],diagnostics) from None
     params={"dateFrom":first.strftime("%d/%m/%Y"),"dateTo":(last+timedelta(days=1)).strftime("%d/%m/%Y"),"sessionType":SESSION}
     rows=[];notes=[]
     for kind,url in (("load",LOAD),("wind",WIND)):
+        service="Load Forecast" if kind=="load" else "Wind Production Forecast"
         try:
             payload=_json_request("GET",url,params=params,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
             part=parse(payload,kind,first,last,clock())
             if not part:notes.append(kind+": copertura zonale/oraria incompleta")
             rows.extend(part)
+            diagnostics[service]=service_diagnostic(service,now,outcome="acquired" if len(part)==(last-first).days+1 else "partial")
         except (SourceUnavailable,SourceSchemaError) as error:
             notes.append(kind+": "+str(error))
+            diagnostics[service]=service_diagnostic(service,now,error=error,outcome="deferred" if getattr(error,"diagnostic_code",None)=="deferred" else "failed")
             if isinstance(error,TernaHTTPError) and error.status in (401,429):
+                if kind=="load":diagnostics["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
                 break
-        except (ValueError,TypeError,KeyError):
+        except (ValueError,TypeError,KeyError) as error:
             notes.append(kind+": fonte non validabile")
+            diagnostics[service]=service_diagnostic(service,now,error=error,outcome="failed")
     if not rows:
-        detail=" · ".join(notes)
-        raise SourceUnavailable("Nessuna previsione giornaliera completa disponibile."+(" "+detail if detail else ""))
+        raise TernaBatchError(notes,diagnostics)
     return validate({"acquired":clock().isoformat(),"first":str(first),"last":str(last),"session":SESSION,"rows":rows}),notes
 
 

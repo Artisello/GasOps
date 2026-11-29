@@ -366,22 +366,44 @@ def _inventory(state,now,platform,field,name):
     return result
 
 
+def _terna_attempt(state,metric):
+    from .terna_power import POWER_DIAGNOSTICS
+    records=state.get(POWER_DIAGNOSTICS,{})
+    return records.get("Actual Generation" if metric=="Thermal" else "Total Load") or records.get("OAuth")
+
+
 def _terna(state,now,metric):
     from .live_sources import STATUS
-    attempt=state.get(STATUS,{}).get("sources",{}).get("terna")
-    item=state.get("terna_power_v1",{}).get("power")
-    end=closed_gas_day(now); expected=dates(end)
-    vals={}
-    if item:
-        for r in item["rows"]:
-            if r["metric"]==metric and r["expected_slots"]>0 and r["valid_slots"]==r["expected_slots"] and finite(r["gwh"]):
-                d=date.fromisoformat(r["gas_day"])
-                if d in vals and vals[d]!=r["gwh"]:raise ValueError("Serie Terna discordante.")
-                vals[d]=r["gwh"]
+    from .terna_power import latest_day
+    scoped=_terna_attempt(state,metric)
+    attempt=scoped or state.get(STATUS,{}).get("sources",{}).get("terna")
+    end=latest_day(now); expected=dates(end)
+    from .briefing_market_sources import CACHE
+    candidates=(state.get("terna_power_v1",{}).get("power"),state.get(CACHE,{}).get("power"))
+    item=None; vals={}; rank=None
+    # Compare independently validated session snapshots. Never combine vintages
+    # or use an explicit historical lookup to re-date the current coverage.
+    for candidate in candidates:
+        if not candidate:continue
+        try:
+            acquired=stamp(candidate["acquired"])
+            if acquired>now:continue
+            values={}
+            for r in candidate["rows"]:
+                if r["metric"]==metric and r["expected_slots"]>0 and r["valid_slots"]==r["expected_slots"] and finite(r["gwh"]):
+                    d=date.fromisoformat(r["gas_day"])
+                    if d not in expected:continue
+                    if d in values and values[d]!=r["gwh"]:raise ValueError("Serie Terna discordante.")
+                    values[d]=r["gwh"]
+            score=(max(values,default=date.min),len(values),acquired)
+            if rank is None or score>rank:
+                item,vals,rank=candidate,values,score
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            continue
     return row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
                vals,expected,now,acquired=item["acquired"] if item else None,
-               review=bool(item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
-               attempt=attempt,period_limit=end,note="Solo giorni con tutti gli intervalli; aggregazione gas-day sperimentale")
+               review=bool(not scoped and item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
+               attempt=attempt,period_limit=end,note="Solo giorni con tutti gli intervalli; ultimo giorno atteso D−2; aggregazione gas-day sperimentale")
 
 
 def _acer(state,now):
@@ -446,7 +468,10 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
                               "no_observation" if saved.get("outcome")=="no_observation" or r.get("no_observation") else
                               "failed" if saved.get("error") or r.get("failed") else
                               "cached" if r.get("cached") else "completed_unverified"}))
-        if key in ("terna","acer"):
+        if key=="terna" and (scoped:=_terna_attempt(state,"Thermal" if name.endswith("termica") else "load")):
+            records=[("terna_service",scoped)]
+            rows[-1]["terna_service_diagnostic"]=scoped
+        elif key in ("terna","acer"):
             at=state.get("terna_power_attempt_v1" if key=="terna" else "acer_lng_attempt_v1")
             if at:records.append(("dedicated_view_request",{"at":at,"outcome":"completed_unverified"}))
         if key=="weather":
@@ -463,8 +488,8 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             rows[-1]["restored_from_cache"]=True
         if rows[-1].get("restored_from_cache"):
             rows[-1]["note"]+=" · Recupero locale, non nuova acquisizione."
-        if key=="terna" and not rows[-1]["valid"] and not state.get("terna_power_v1",{}).get("power"):
-            rows[-1]["note"]+=" · Consuntivi elettrici non persistiti; acquisizione nella sessione richiesta."
+        if key=="terna" and not rows[-1]["valid"]:
+            rows[-1]["note"]+=" · Nessun giorno valido nella finestra attesa; consuntivi non persistiti."
     if network is not None or gas_rows is not None:
         from .gas_data import collect
         first,last=dates(closed_gas_day(now))[0],closed_gas_day(now)

@@ -181,9 +181,11 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                         raise ValueError("Associazione ENTSOG non verificata")
                     result = load_point(store,binding,first,last,now=now,refresh=refresh)
                     ok = not result.failed
-                    if not ok:reason_code=acquisition_error_code(" ".join(result.warnings))
-                    if any("HTTP 429" in warning for warning in result.warnings):
-                        throttled.add(family)
+                    partial |= result.partial
+                    if not ok:
+                        reason_code=result.refresh_reason_code or acquisition_error_code(" ".join(result.warnings))
+                        http_status=result.refresh_http_status
+                        if reason_code=="rate_limit":throttled.add(family)
                     observed = {row.gas_day for row in result.records
                                 if row.indicator=="Physical Flow" and row.value is not None}
                 elif source=="srg":

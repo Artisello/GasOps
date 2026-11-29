@@ -15,7 +15,7 @@ from .market import market_facts
 from .mensile import ARERA_URL, load_arera, load_monthly
 from .entsog import load as load_daily, load_range as load_daily_range, combine as combine_daily, SOURCE as ENTSOG
 from .acer_market import load_lng, TERMINAL
-from .terna_power import load_power, latest_day, PORTAL
+from .terna_power import load_power, latest_day, PORTAL, power_attempt
 from .terna_forward import acquire as load_forward, outlook as power_outlook, STATE as FORWARD
 from .advanced_kpis import benchmark_scores
 from .public_data import SourceUnavailable, SourceSchemaError
@@ -187,6 +187,7 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
     # Existing API-generated snapshots only, never arbitrary imported series.
     prior=state.get(CACHE,{})
     live_power=state.get("terna_power_v1",{}).get("power")
+    power_key="power_day" if day is not None else "power"
     def fresh(value):
         try:return timedelta(0)<=now-datetime.fromisoformat(value["acquired"])<=timedelta(hours=12)
         except (TypeError,ValueError,KeyError):return False
@@ -224,15 +225,24 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         end=day or latest_day(now)
         if end>latest_day(now):
             raise ValueError("Giorno elettrico non concluso")
-        for p in (live_power,prior.get("power")):
+        # Prefer the assistant's full current window over a shorter manual
+        # view; preserve partial evidence if no authenticated refresh is possible.
+        for p in (prior.get(power_key),live_power,prior.get("power")):
             if p and fresh(p):
                 try:
-                    return power_context(p,clock(),day=day),p
-                except ValueError:
+                    # Do not let yesterday's window suppress a new publication.
+                    if day is None and can_call and (
+                            str(p.get("last",""))!=end.isoformat()
+                            or not p.get("first")
+                            or str(p["first"])>(end-timedelta(days=13)).isoformat()):
+                        continue
+                    return power_context(p,clock(),day=day),p,False
+                except (ValueError,TypeError,KeyError):
                     pass
         if not can_call:raise ValueError("Terna non configurata")
-        p=load_power(*terna,end if day else end-timedelta(days=2),end,now=now)
-        return power_context(p,clock(),day=day),p
+        # Same two endpoints and the same bounded window used by source health.
+        p=load_power(*terna,end if day else end-timedelta(days=13),end,now=now)
+        return power_context(p,clock(),day=day),p,True
     def terna_forecast():
         b=prior.get("forward")
         if not b or not fresh(b):
@@ -243,7 +253,7 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         if not result:raise ValueError("Previsione Terna non disponibile")
         return {**result,"source_url":result["url"],"scope":"Italia elettrica","kind":"forecast",
                 "unit":"GWh elettrici/giorno","status":"available","period":result["to"]},b
-    if can_call or live_power or prior.get("power"):tasks["Terna · elettricità"]=terna_actual
+    if can_call or live_power or prior.get(power_key) or prior.get("power"):tasks["Terna · elettricità"]=terna_actual
     else:out["Terna · elettricità"]=_missing("Terna · elettricità","Credenziali Terna non configurate.")
     if can_call or prior.get("forward"):tasks["Terna · outlook"]=terna_forecast
     else:out["Terna · outlook"]=_missing("Terna · outlook","Credenziali Terna non configurate.")
@@ -254,7 +264,7 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         if name not in tasks:continue
         at=attempted.get(name)
         if at and timedelta(0)<=now-at<timedelta(minutes=1):
-            snapshot=prior.get("power" if name=="Terna · elettricità" else "forward")
+            snapshot=prior.get(power_key if name=="Terna · elettricità" else "forward")
             if not snapshot or not fresh(snapshot):
                 tasks.pop(name)
                 out[name]=_missing(name,"Aggiornamento appena tentato; riprovare dopo un minuto.")
@@ -266,11 +276,17 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         for name,future in futures.items():
             try:
                 value=future.result()
-                if name in ("Terna · elettricità","Terna · outlook"):
+                if name=="Terna · elettricità":
+                    value,snapshot,queried=value
+                    cache[power_key]=snapshot
+                    if queried and day is None:power_attempt(state,result=snapshot)
+                elif name=="Terna · outlook":
                     value,snapshot=value
-                    cache["power" if name=="Terna · elettricità" else "forward"]=snapshot
+                    cache["forward"]=snapshot
                 out[name]=value
             except (SourceUnavailable,SourceSchemaError) as error:
+                # Record only current-window observations, not historical requests.
+                if name=="Terna · elettricità" and day is None:power_attempt(state,error=error)
                 # These adapters emit controlled static diagnostics, not raw responses.
                 out[name]=_missing(name,str(error))
             except Exception:

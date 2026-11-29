@@ -7,7 +7,7 @@ from .visuals import TEAL, BLUE, kpi_grid, plot, info
 from .terna_charts import comparison_bars, timeseries, day_label, acquisition_label
 
 from .terna_power import (ANNUAL_URL,CATALOG,PORTAL,GEN_DOC,LOAD_DOC,TOKEN_DOC,
-    annual_rows,credentials,latest_day,load_power,load_gas,paired,correlation)
+    annual_rows,credentials,latest_day,load_power,load_gas,paired,correlation,power_attempt)
 from .models import utc_now
 from .public_data import SourceUnavailable, SourceSchemaError
 from .session import database
@@ -117,6 +117,8 @@ def _daily():
             if result["detail"]:st.caption(result["detail"])
             if result["business_id"]:st.code(result["business_id"],language=None)
             st.caption("Ultimo controllo: "+result["checked_at"])
+            if result["status"] in ("HTTP 401","HTTP 403"):
+                st.markdown("[Verifica applicazione Public e chiavi](https://developer.terna.it/docs/read/How_to_register_an_application) · [Supporto Terna](https://developer.terna.it/contact)")
     last=latest_day(now)
     with st.form("terna_request"):
         a,b=st.columns(2)
@@ -135,6 +137,7 @@ def _daily():
             try:
                 with st.spinner("Terna ed ENTSOG…"):
                     power=load_power(client,secret,first,end,now=now)
+                    power_attempt(st.session_state,result=power)
                     gas=None
                     try:
                         gas=load_gas(database(),first,end,now=now)
@@ -149,6 +152,7 @@ def _daily():
                     except (ValueError,TypeError,KeyError):
                         st.warning("Dati visualizzati, ma storico non aggiornato: verificare copertura e limite.")
             except (SourceUnavailable,SourceSchemaError) as error:
+                power_attempt(st.session_state,error=error)
                 st.warning(str(error)+" Ultimo risultato valido conservato, se presente.")
             except (ValueError,TypeError,KeyError):
                 st.warning("Dati Terna non validabili. Ultimo risultato valido conservato, se presente.")

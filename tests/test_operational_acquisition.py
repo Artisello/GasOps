@@ -347,6 +347,25 @@ def test_srg_cached_fallback_preserves_rate_limit_and_defers_network(provider,mo
     assert store.cached(f"entsog-srg-window-v1:{DAY}:{DAY}")[0]==NOW.isoformat()
 
 
+def test_late_network_page_429_defers_remaining_points(provider,monkeypatch):
+    from gasops_app.italian_network_sources import Snapshot
+    network,store,run=provider
+    calls=[]
+    def limited(store,binding,first,last,**kw):
+        calls.append(binding.point_direction)
+        return Snapshot(binding.point_direction,(),first,last,NOW,
+                        failed=True,partial=True,warnings=("Pagina successiva non disponibile",),
+                        refresh_reason_code="rate_limit",refresh_http_status=429)
+    monkeypatch.setattr(ops,"load_point",limited)
+    acquire(network,store,run,first=DAY,last=DAY,sources=("network",))
+    saved=ops.journal(store)
+    assert len(calls)==1 and set(saved["attempts"])=={calls[0]}
+    assert saved["connections"]["network"]["http_status"]==429
+    assert saved["connections"]["network"]["reason_code"]=="rate_limit"
+    assert saved["connections"]["network"]["partial"]
+    assert not ops.plan(network,saved,NOW+timedelta(minutes=1),sources=("network","srg"))
+
+
 def test_automatic_gie_missing_day_waits_for_publication_but_manual_does_not(provider):
     network,store,run=provider
     run["inventory_gap"]=DAY
