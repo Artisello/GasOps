@@ -82,7 +82,7 @@ class TernaBatchError(SourceUnavailable):
 
 
 def service_diagnostic(service,now,*,error=None,outcome="acquired",stage="service"):
-    fields=acquisition_diagnostic_fields(error) if error is not None else {"reason_code":None,"http_status":None}
+    fields=acquisition_diagnostic_fields(error) if error is not None else {"reason_code":None,"http_status":200 if outcome in ("acquired","partial") else None}
     return {"at":now.isoformat(),"service":service,"stage":stage,"outcome":outcome,
             "status":"Da aggiornare" if outcome=="failed" else "Acquisito" if outcome=="acquired" else "Da verificare",
             "business_id":error.business_id if isinstance(error,TernaHTTPError) else None,**fields}
@@ -213,6 +213,8 @@ def get_token(client,secret):
         raise SourceUnavailable("Credenziali Terna non configurate.",code="credentials_missing")
     cache=_TOKEN_BATCH.get()
     key=(client,secret)
+    if cache is not None and cache.get(_BATCH_RATE_LIMIT):
+        raise SourceUnavailable("Terna: altre richieste sospese in questo ciclo dopo un limite quota.",code="deferred")
     if cache is not None and key in cache:
         cached,expiry=cache[key]
         if isinstance(cached,TernaHTTPError):
