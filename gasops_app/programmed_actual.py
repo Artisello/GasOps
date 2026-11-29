@@ -29,6 +29,7 @@ def _evidence(o):
             "gas_day":o.gas_day.isoformat() if o.gas_day else None,
             "source_id":o.source_id,"source":o.source,"source_url":o.source_url,
             "point_direction":o.point_direction,"publication_status":o.publication_status,
+            "publication_class":classify(o.indicator,o.publication_status),
             "quality_status":o.quality_status,"published":o.observed_at,
             "acquired":o.retrieved_at.isoformat(),"revision_count":len(o.revisions)}
 
@@ -82,6 +83,12 @@ def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,de
                  and o.mapping_confidence=="confirmed"]
         copies=[s for s in snapshots if s.point_direction==point and s.first<=day<=s.last and s.acquired<=now]
         latest=[s for s in copies if s.acquired==max(x.acquired for x in copies)] if copies else []
+        copy_diagnostics=sorted([{"first":s.first.isoformat(),"last":s.last.isoformat(),
+                                  "acquired":s.acquired.isoformat(),"partial":s.partial,"failed":s.failed,
+                                  "partial_reasons":list(getattr(s,"partial_reasons",()) or
+                                      (("partial_reason_unverified",) if s.partial else ()))}
+                                 for s in latest],key=lambda d:(d["first"],d["last"],d["acquired"],
+                                                               d["partial"],d["failed"],d["partial_reasons"]))
         common=("giorno_non_concluso" if stop>now else
                 "aggiornamento_fallito" if point in failures or any(s.failed for s in latest) else
                 "copia_mancante" if not latest else
@@ -97,7 +104,7 @@ def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,de
                  "actual":str(actual) if actual is not None and not common else None,
                  "programmed":str(planned) if planned is not None and not common else None,
                  "delta_gwh_d":None,"delta_pct":None,"actual_evidence":ae,"program_evidence":pe,
-                 "actual_reason":ar,"program_reason":pr}
+                 "actual_reason":ar,"program_reason":pr,"covering_copy_diagnostics":copy_diagnostics}
             if reason is None:
                 delta=actual-planned
                 row["delta_gwh_d"]=str(delta)

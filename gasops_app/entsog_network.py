@@ -234,8 +234,11 @@ def as_snapshot(result, network):
             "GWh/d",start,stop,day,timestamp(row["retrieved_at"]) if row.get("retrieved_at") else result.acquired,published,"ENTSOG TP Transport Data",SOURCE,
             row.get("source_id") or (ids[0] if len(ids)==1 else result.point),quality,row.get("flow_status") or "Non indicato",
             tuple(row.get("revisions",())),source_period_from=start.isoformat(),source_period_to=stop.isoformat()))
+    reasons=[]
+    if result.metadata_warning:reasons.append("desk_metadata_unverified")
+    if len(result.labels)!=1 or not all(result.labels[0]):reasons.append("desk_label_unverified")
     return Snapshot(result.point,tuple(records),result.first,result.last,result.acquired,
-                    result.cached,result.failed,result.metadata_warning or len(result.labels)!=1 or not all(result.labels[0]),tuple(result.diagnostic))
+                    result.cached,result.failed,bool(reasons),tuple(result.diagnostic),partial_reasons=tuple(reasons))
 
 
 def daily_metrics(result):

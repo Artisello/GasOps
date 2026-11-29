@@ -265,3 +265,28 @@ def test_totals_must_agree_across_pages():
     assert not src.complete_point_pages({200:last})
     assert not src.complete_point_pages({0:first,400:last})
     assert src.complete_point_pages({0:first,200:{**last,"total":201}})
+
+
+@pytest.mark.parametrize("flow_status",["Confirmed","Provisional","Unknown",None])
+def test_publication_is_independent_of_response_completeness(binding,flow_status):
+    payload={"operationalData":[row(binding,flowStatus=flow_status)],"meta":{"count":1,"total":1,"offset":0}}
+    page=src.parse_point_page(json.dumps(payload),binding,DAY,DAY,NOW)
+    assert src.point_partial_reasons({0:page},page["records"])==()
+    assert page["records"][0].publication_status==(flow_status or "Non indicato")
+    partial={**page,"total":2}
+    assert src.point_partial_reasons({0:partial},page["records"])==("pagination_unverified",)
+
+
+def test_partial_diagnostics_distinguish_unaligned_and_conflict(binding):
+    observations=src.parse_observations([row(binding)],binding,DAY,DAY,NOW)
+    page={"count":1,"total":1,"count_verified":True,"failed":False}
+    assert src.point_partial_reasons({0:page},[replace(observations[0],quality_status="unaligned")])==("unaligned_record",)
+    assert src.point_partial_reasons({0:page},[replace(observations[0],quality_status="conflict")])==("conflicting_record",)
+
+
+def test_partial_diagnostics_roundtrip_and_legacy(binding):
+    s=src.Snapshot(binding.point_direction,(),DAY,DAY,NOW,partial=True,partial_reasons=("pagination_unverified",))
+    raw=src.encode_snapshot(s)
+    assert src.decode_snapshot(raw).partial_reasons==s.partial_reasons
+    legacy=json.loads(raw);legacy.pop("partial_reasons")
+    assert src.decode_snapshot(legacy).partial_reasons==()
