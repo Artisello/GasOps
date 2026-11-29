@@ -49,6 +49,16 @@ jobs:
           path: p4-backtest.json
           retention-days: 14
           if-no-files-found: warn
+      - name: P6 offline operational workflow benchmark
+        if: ${{ !cancelled() && steps.pip_check.outcome == 'success' }}
+        run: python -m scripts.p6_acceptance --sha "$(git rev-parse HEAD)" --output p6-operational-benchmark.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: p6-operational-benchmark
+          path: p6-operational-benchmark.json
+          retention-days: 14
+          if-no-files-found: warn
       - name: Test suite
         id: pytest
         if: ${{ !cancelled() && steps.pip_check.outcome == 'success' }}
