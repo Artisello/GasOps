@@ -20,6 +20,8 @@ def actual_evidence(scope,flags,acquired,published,closed):
     """
     tokens=set(flags.split())
     reasons=[]
+    if tokens.intersection({"aggregati_incompleti","versioni_in_conflitto"}):
+        reasons.append("incomplete_or_conflicting_source")
     acquired=instant(acquired)
     published_at=instant(published)
     closed=instant(closed)
@@ -46,7 +48,7 @@ def actual_evidence(scope,flags,acquired,published,closed):
     else:
         reasons.append("unknown_scope")
     invalid=any(r in reasons for r in ("acquisition_before_close_or_invalid","dataset_chronology_invalid",
-        "constituent_chronology_invalid","dataset_update_before_close","unknown_scope"))
+        "constituent_chronology_invalid","dataset_update_before_close","unknown_scope","incomplete_or_conflicting_source"))
     return {"version":1,"state":"invalid" if invalid else "review" if reasons else "qualified",
             "reasons":reasons,"publication_status":publication,
             "constituent_oldest_acquired":oldest.isoformat() if oldest else None,
