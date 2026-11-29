@@ -132,6 +132,7 @@ class OverviewStatus:
     snapshot_id: str | None = None
     captured_at: datetime | None = None
     snapshot_scope: str | None = None
+    snapshot_policy_id: str | None = None
     early_warning: dict = field(default_factory=dict)
     programmed_actual: dict = field(default_factory=dict)
     revision_reconciliation: dict = field(default_factory=dict)
