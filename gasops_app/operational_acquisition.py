@@ -55,7 +55,9 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     cutoff = closed-timedelta(days=REVISION_DAYS-1)
     attempts = saved.get("attempts", {})
     work = []
+    from .event_recovery import provider_paused
     for source in sources:
+        if provider_paused(saved,"entsog" if source in ("srg","network") else "gie",now):continue
         if source in ("agsi","alsi") and not api_key:
             continue
         targets = {b.point_direction:b for b in verified_bindings(network)} if source=="network" else {source:None}
@@ -145,6 +147,8 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
         if source=="network" and catalog is None and family not in throttled:
             try:
                 catalog = load_catalog(store)
+                if catalog.get("failed") and refresh_diagnostic_fields(catalog)["reason_code"]=="rate_limit":
+                    raise SourceUnavailable("Limite richieste",code="rate_limit",http_status=429)
             except FAILURES as error:
                 catalog = network.sources["opd"]
                 if acquisition_error_code(error)=="rate_limit":
@@ -250,9 +254,8 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         if running is not None and not running.done():
             return running
         saved=journal(store)
-        from .event_recovery import plan as event_plan,provider_paused
-        eligible=tuple(s for s in sources if not provider_paused(saved,"entsog" if s in ("srg","network") else "gie",now))
-        work = plan(network,saved,now,api_key=api_key,first=first,last=last,force=force,sources=eligible)
+        from .event_recovery import plan as event_plan
+        work = plan(network,saved,now,api_key=api_key,first=first,last=last,force=force,sources=sources)
         event_tasks=event_plan(network,saved,now,api_key=api_key,force=force) if events else ()
         if not work and not event_tasks:
             _RUNNING.pop(key,None)
