@@ -6,7 +6,7 @@ No provider refresh, LLM invocation or extra model fit.
 from datetime import date,timedelta
 from math import isfinite
 
-from .gas_calendar import closed_gas_day
+from .gas_calendar import closed_gas_day,gas_day_bounds
 from .models import Agent,Kind
 from .italiano import numero
 
@@ -38,7 +38,11 @@ def _measure(m):
 
 
 def _comparable(current,previous,day):
-    return (current["value"] is not None and previous["value"] is not None
+    start,stop=gas_day_bounds(day)
+    prior_start,prior_stop=gas_day_bounds(day-timedelta(days=1))
+    equal_duration=(stop-start)==(prior_stop-prior_start)
+    return ((current["unit"]!="GWh/d" or equal_duration)
+            and current["value"] is not None and previous["value"] is not None
             and current["period"]==day.isoformat()
             and previous["period"]==(day-timedelta(days=1)).isoformat()
             and all(current[k]==previous[k] for k in ("source_id","scope","unit","expected"))
