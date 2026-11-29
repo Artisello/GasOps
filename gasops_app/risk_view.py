@@ -20,14 +20,14 @@ PRESETS={
 }
 
 
-def compare_stress(demand,supply,price,settings:RiskSettings,stress:Stress,*,demand_sd=None,demand_sd_source="Ipotesi relativa dell’operatore",demand_posterior=None):
+def compare_stress(demand,supply,price,settings:RiskSettings,stress:Stress,*,demand_sd=None,demand_sd_source="Ipotesi relativa dell’operatore",demand_posterior=None,joint_history=None):
     """Common random numbers; stress shifts central values, not shock correlations.
 
     A historical residual SD, if provided, remains an absolute SD in GWh.
     Otherwise relative demand and supply volatilities apply to each scenario's
     own central values. The fixed price SD is unchanged.
     """
-    kwargs={"demand_sd":demand_sd,"demand_sd_source":demand_sd_source,"demand_posterior":demand_posterior}
+    kwargs={"demand_sd":demand_sd,"demand_sd_source":demand_sd_source,"demand_posterior":demand_posterior,"joint_history":joint_history}
     base=simulate(demand,supply,price,settings,**kwargs)
     if not any((stress.demand_pct,stress.supply_pct,stress.price_delta)):
         return base,base.summary
