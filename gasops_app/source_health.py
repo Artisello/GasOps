@@ -259,7 +259,12 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
             publication,counts=summary(classes)
             review=review or any(c!="confirmed" for c in classes)
             publication_fields={"publication_status":publication,"publication_counts":counts}
-    return {**row(label,scope,"Osservato",values,expected,now,acquired=provider.retrieved_at,
+    acquired=provider.retrieved_at
+    if daily and latest is not None and flags is not None:
+        from .temporal_provenance import srg_acquired
+        selected=bundle.rows.loc[bundle.rows.period==latest.isoformat(),"source_flag"]
+        if len(selected)==1:acquired=srg_acquired(selected.iloc[0],acquired,now)
+    return {**row(label,scope,"Osservato",values,expected,now,acquired=acquired,
                failed=provider.refresh_failed,review=review,cached=provider.cached,age_limit=timedelta(days=3 if daily else 93),
                attempt=attempt,period_limit=limit,note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata"),**publication_fields}
 

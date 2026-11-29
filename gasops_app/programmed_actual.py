@@ -9,6 +9,7 @@ from .gas_calendar import gas_day_bounds
 from .italian_network import verified_bindings
 from .entsog_publication import classify
 from .indicator_qualification import scope_blockers
+from .temporal_provenance import edition_end
 
 LIMITATION=("Confronto retrospettivo delle pubblicazioni ENTSOG nei soli punti/direzioni mappati. "
             "Nomina e rinomina non sono previsioni della domanda né allocazioni commerciali. "
@@ -129,10 +130,14 @@ def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,de
         point=b.point_direction
         records=[o for o in observations if o.point_direction==point and o.infrastructure_id==b.infrastructure_id
                  and o.mapping_confidence=="confirmed"]
-        copies=[s for s in snapshots if s.point_direction==point and s.first<=day<=s.last and s.acquired<=now]
+        copies=[s for s in snapshots if s.point_direction==point and s.first<=day<=s.last
+                and edition_end(s) is not None and edition_end(s)<=now]
         latest=[s for s in copies if s.acquired==max(x.acquired for x in copies)] if copies else []
         copy_diagnostics=sorted([{"first":s.first.isoformat(),"last":s.last.isoformat(),
-                                  "acquired":s.acquired.isoformat(),"partial":s.partial,"failed":s.failed,
+                                  "acquired":s.acquired.isoformat(),"completed_at":edition_end(s).isoformat(),
+                                  "page_manifest":list(getattr(s,"page_manifest",())),
+                                  "acquisition_mode":getattr(s,"acquisition_mode","legacy"),
+                                  "partial":s.partial,"failed":s.failed,
                                   "partial_reasons":list(getattr(s,"partial_reasons",()) or
                                       (("partial_reason_unverified",) if s.partial else ()))}
                                  for s in latest],key=lambda d:(d["first"],d["last"],d["acquired"],

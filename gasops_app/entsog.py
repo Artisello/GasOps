@@ -211,7 +211,7 @@ def month_windows(last: date, months: int=MAX_MONTHS):
 def combine(months: list[Month], first: date, last: date) -> Bundle:
     if not months:
         raise SourceUnavailable("ENTSOG non disponibile; scegli Eurostat o l’archivio locale.")
-    data,notes,revisions,publications={},{},{},{}
+    data,notes,revisions,publications,acquisitions={},{},{},{},{}
     for month in months:
         notes.update(month.flags)
         for key,value in month.values.items():
@@ -225,7 +225,10 @@ def combine(months: list[Month], first: date, last: date) -> Bundle:
             if known is not None and edition==known and value!=data[key]:
                 value = None
                 notes.setdefault(key[0],set()).add("versioni_in_conflitto")
+            # Repeated identical editions are new observations of the same
+            # publication; keep the actual acquisition of the selected value.
             data[key],revisions[key],publications[key] = value,edition,state
+            acquisitions[key]=month.retrieved_at
     periods=pd.date_range(first,last,freq="D")
     rows=[]
     latest=None
@@ -237,6 +240,8 @@ def combine(months: list[Month], first: date, last: date) -> Bundle:
         states={publications.get((day,field),"missing") for field in FIELDS}
         publication=next(iter(states)) if len(states)==1 else "mixed"
         flags.add("publication_"+publication)
+        contributing=[acquisitions[(day,field)] for field in FIELDS if row[field] is not None]
+        if contributing:flags.add("acquisition_oldest="+min(contributing).isoformat())
         if not complete:
             flags.add("aggregati_incompleti")
         else:

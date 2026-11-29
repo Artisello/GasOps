@@ -9,6 +9,7 @@ from .gas_calendar import gas_day_bounds
 from .italian_network import verified_bindings
 from .entsog_publication import classify
 from .indicator_qualification import scope_blockers
+from .temporal_provenance import edition_end,page_times
 
 INDICATORS=("Physical Flow","Nomination","Renomination")
 LIMITATION=("Confronto delle sole edizioni conservate e revisioni documentate; "
@@ -54,7 +55,7 @@ def _cell(copies,b,indicator,day):
             if (o.point_direction!=b.point_direction or o.infrastructure_id!=b.infrastructure_id
                 or o.mapping_confidence!="confirmed" or o.gas_day!=day or (o.period_from,o.period_to)!=(start,stop)
                 or o.unit!="GWh/d" or o.quality_status!="valid" or v is None or t is None
-                or t>o.retrieved_at or o.retrieved_at>copy.acquired):
+                or t>o.retrieved_at or o.retrieved_at not in page_times(copy)):
                 return None,"cella_non_qualificata"
             if indicator=="Physical Flow" and (t<stop or classify(indicator,o.publication_status) not in ("confirmed","provisional")):
                 return None,"cella_non_qualificata"
@@ -126,7 +127,8 @@ def reconcile(network,snapshots,day,now,*,failures=()):
     for b in bindings:
         editions={}
         for s in snapshots:
-            if s.point_direction==b.point_direction and s.first<=day<=s.last and s.acquired<=now:
+            if (s.point_direction==b.point_direction and s.first<=day<=s.last
+                and edition_end(s) is not None and edition_end(s)<=now):
                 editions.setdefault(s.acquired,[]).append(s)
         times=sorted(editions,reverse=True)
         for indicator in INDICATORS:
@@ -143,6 +145,8 @@ def reconcile(network,snapshots,day,now,*,failures=()):
             row["after"]=after
             if issue:row["reason"]=issue;continue
             if len(times)>=2:
+                if any(edition_end(s)>=times[0] for s in editions[times[1]]):
+                    row["reason"]="finestre_acquisizione_sovrapposte";continue
                 before,issue=_cell(editions[times[1]],b,indicator,day)
                 row["before"]=before
                 if issue:row["reason"]=issue;continue
