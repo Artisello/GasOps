@@ -74,21 +74,40 @@ class Store:
         state = Path(os.environ.get("GASOPS_STATE_DIR") or ROOT / ".gasops")
         self.path = path if path is not None else state / "state.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as connection:
-            connection.executescript(SCHEMA)
-        self._apply_budget_reset()
+        # Streamlit recreates this wrapper on reruns and background refreshes
+        # can hold a write transaction. Healthy stores need no writer lock.
+        with closing(self._connect()) as db:
+            if self._initialized(db):
+                return
+            # executescript starts with an explicit transaction, so DDL, the
+            # migration and the one-time reset are atomic on the same connection.
+            with db:
+                db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA)
+                self._apply_budget_reset(db)
 
-    def _apply_budget_reset(self):
-        """One-time operator-requested daily reset; preserve minute throttling."""
-        with closing(self._connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            columns={row[1] for row in db.execute("PRAGMA table_info(llm_requests)")}
-            if "daily_counted" not in columns:
-                db.execute("ALTER TABLE llm_requests ADD COLUMN daily_counted INTEGER NOT NULL DEFAULT 1")
-            added=db.execute("INSERT INTO llm_budget_resets VALUES (?,?) ON CONFLICT DO NOTHING",
-                             (LLM_RESET_ID,utc_now().isoformat())).rowcount
-            if added:
-                db.execute("UPDATE llm_requests SET daily_counted=0")
+    @staticmethod
+    def _initialized(db):
+        tables={name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        indexes={name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        if not {"source_cache","entsog_revision_editions","runs","llm_requests",
+                "llm_budget_resets","forecast_ledger","forecast_actuals","reviews"}<=tables:
+            return False
+        if not {"entsog_revision_time","llm_requests_time"}<=indexes:
+            return False
+        columns={row[1] for row in db.execute("PRAGMA table_info(llm_requests)")}
+        return ("daily_counted" in columns and db.execute(
+            "SELECT 1 FROM llm_budget_resets WHERE reset_id=?",(LLM_RESET_ID,)).fetchone() is not None)
+
+    @staticmethod
+    def _apply_budget_reset(db):
+        """One-time operator-requested daily reset inside initialization transaction."""
+        columns={row[1] for row in db.execute("PRAGMA table_info(llm_requests)")}
+        if "daily_counted" not in columns:
+            db.execute("ALTER TABLE llm_requests ADD COLUMN daily_counted INTEGER NOT NULL DEFAULT 1")
+        added=db.execute("INSERT INTO llm_budget_resets VALUES (?,?) ON CONFLICT DO NOTHING",
+                         (LLM_RESET_ID,utc_now().isoformat())).rowcount
+        if added:
+            db.execute("UPDATE llm_requests SET daily_counted=0")
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5)
