@@ -291,7 +291,7 @@ def _report(report:Run,selection,*,fresh=False):
         if selection is not None and ((not report.assumptions.get("requested_country") and (not selection.bundle or
                 report.input_sha256!=selection.bundle.fingerprint)) or report.assumptions.get("model")!=selection.model):
             st.warning("Questo risultato usa dati o un modello previsionale diversi dalla selezione corrente. Esegui una nuova analisi per aggiornarlo.")
-    for warning in report.warnings:
+    for warning in dict.fromkeys(report.warnings):
         st.warning(warning)
     if report.source.refresh_failed:
         st.warning("La fonte non è stata aggiornata correttamente.")
@@ -358,7 +358,7 @@ def _report(report:Run,selection,*,fresh=False):
         critical=[f for f in report.findings if f.severity=="high"]
         if critical:
             st.warning("Rilievi ad alta priorità: "+str(len(critical))+". Apri Rilievi da verificare.")
-        with st.expander("Fonti e risultati degli agenti"):
+        with st.expander("Dati, fonti e calcoli" if report.assumptions.get("essential_briefing") else "Fonti e risultati degli agenti"):
             for agent in available:
                 item=report.results[agent]
                 st.markdown("**"+AGENT_LABELS[agent]+" · "+ESITI[item.status]+"**")
