@@ -83,6 +83,8 @@ def configuration(secrets=None) -> LLMConfig | None:
         raise ValueError("La chiave Groq richiede un endpoint api.groq.com. Controlla GASOPS_LLM_URL.")
     if not candidate.local and not candidate.api_key:
         raise ValueError("Chiave API del modello mancante.")
+    if setting("GASOPS_LLM_FREE_ONLY").lower()=="true" and not (candidate.local or candidate.groq):
+        raise ValueError("Free Only: provider primario remoto non consentito.")
     if not candidate.local and not candidate.groq and setting("GASOPS_ALLOW_PAID_LLM").lower()!="true":
         raise ValueError("Endpoint remoto non Groq disabilitato per evitare costi. Verifica il provider.")
     return candidate
@@ -110,6 +112,43 @@ def fallback_configuration(primary, secrets=None):
     return candidate
 
 
+GEMINI_URL="https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_MODEL="gemini-3.5-flash-lite"
+OPENROUTER_URL="https://openrouter.ai/api/v1"
+OPENROUTER_MODEL="openrouter/free"
+
+
+def free_only_configuration(primary,secrets=None):
+    """Fixed free endpoints. None means legacy mode, () means no eligible fallback.
+
+    Account-level billing cannot be verified with an inference key. Explicit
+    operator confirmation is required; never enable billing programmatically.
+    """
+    def setting(name):
+        value=secrets.get(name) if secrets is not None else None
+        return str(value if value is not None else os.environ.get(name,"")).strip()
+    if setting("GASOPS_LLM_FREE_ONLY").lower()!="true":
+        return None
+    if primary is None or not primary.groq:
+        return ()
+    from .access import profile,PRIVATE,PRIVATE_DEMO
+    result=[]
+    gemini=setting("GEMINI_API_KEY")
+    # Google unpaid access is only for the operator's individual development,
+    # never a shared client offered to EEA users. Server profile alone is not
+    # a proof of sole use; require a separate explicit declaration.
+    if (gemini and gemini!=primary.api_key and not gemini.startswith("gsk_")
+        and profile() in (PRIVATE,PRIVATE_DEMO)
+        and setting("GASOPS_GEMINI_SOLE_DEVELOPER_NO_BILLING").lower()=="true"):
+        result.append(LLMConfig(GEMINI_MODEL,GEMINI_URL,gemini))
+    router=setting("OPENROUTER_API_KEY")
+    if (router and not router.startswith("gsk_") and router!=primary.api_key
+        and router!=gemini
+        and setting("GASOPS_OPENROUTER_NO_CREDITS").lower()=="true"):
+        result.append(LLMConfig(OPENROUTER_MODEL,OPENROUTER_URL,router))
+    return tuple(result)
+
+
 class ProviderTransient(ModelUnavailable):
     """Only transport/provider capacity failures may trigger a failover."""
 
@@ -132,20 +171,35 @@ def _evidence(results: Mapping[Agent, Result], *, external=False) -> dict:
 
 
 class CompatibleReasoner:
-    def __init__(self, config: LLMConfig, reserve=None, synthesis_cache=None, fallback=None):
+    def __init__(self, config: LLMConfig, reserve=None, synthesis_cache=None, fallback=None, *, free_only=False):
         self.config = config
         self.reserve = reserve
-        if fallback is not None and (config.local or fallback.local or reserve is None
-            or urlsplit(config.base_url).hostname==urlsplit(fallback.base_url).hostname
-            or not fallback.api_key or fallback.api_key==config.api_key
-            or urlsplit(fallback.base_url).scheme!="https"):
-            raise ValueError("Fallback AI incompatibile con il perimetro di sicurezza.")
-        self.fallback=fallback
-        self.fallback_selected=False
+        fallbacks=() if fallback is None else fallback if isinstance(fallback,tuple) else (fallback,)
+        seen_hosts={urlsplit(config.base_url).hostname}
+        seen_keys={config.api_key}
+        if len(fallbacks)>2:
+            raise ValueError("Massimo due provider alternativi.")
+        if free_only and not (config.groq or config.local):
+            raise ValueError("Free Only: provider primario non consentito.")
+        for candidate in fallbacks:
+            parsed=urlsplit(candidate.base_url)
+            if (config.local or candidate.local or reserve is None
+                or parsed.hostname in seen_hosts or not candidate.api_key
+                or candidate.api_key in seen_keys or parsed.scheme!="https"
+                or parsed.username or parsed.password or parsed.query or parsed.fragment):
+                raise ValueError("Fallback AI incompatibile con il perimetro di sicurezza.")
+            if free_only and (candidate.base_url,candidate.model) not in (
+                (GEMINI_URL,GEMINI_MODEL),(OPENROUTER_URL,OPENROUTER_MODEL)):
+                raise ValueError("Free Only: endpoint o modello non consentito.")
+            seen_hosts.add(parsed.hostname)
+            seen_keys.add(candidate.api_key)
+        self.free_only=free_only
+        self.fallbacks=fallbacks
+        self.fallback_index=0
         self.fallback_failed=False
         self.fallback_attempts=0
         self.fallback_successes=0
-        self.synthesis_cache=synthesis_cache if fallback is None else None
+        self.synthesis_cache=synthesis_cache if not fallbacks else None
         self.synthesis_cache_hits=0
         self.provider_blocked=0
         self.completion_budget=0
@@ -161,35 +215,40 @@ class CompatibleReasoner:
         self.pending: list[tuple[str, Agent]] = []
 
     def _chat(self, messages: list[dict], tools: Mapping[Agent, Tool] | None = None, *, structured=False) -> dict:
-        eligible=(self.fallback is not None and not tools and messages
+        eligible=(bool(self.fallbacks) and not tools and messages
                   and messages[0].get("content")==SYNTHESIS_SYSTEM
                   and "verified_tool_results" in messages[-1].get("content",""))
         if not eligible:
             return self._chat_one(messages,tools,structured=structured)
         if self.fallback_failed:
             raise ModelUnavailable("Provider alternativi non disponibili. Usa il report deterministico.")
-        if not self.fallback_selected:
+        primary=self.config
+        chain=(primary,*self.fallbacks)
+        while self.fallback_index<len(chain):
+            index=self.fallback_index
+            self.config=chain[index]
+            before=self.calls
             try:
-                return self._chat_one(messages,tools,structured=structured)
+                answer=self._chat_one(messages,tools,structured=structured)
+                if index:
+                    self.fallback_successes+=1
+                self.label=self.config.model
+                return answer
             except requests.exceptions.SSLError:
+                self.fallback_failed=True
                 raise
             except (ProviderTransient,requests.Timeout,requests.ConnectionError):
-                if self.calls>=3:raise
-                self.fallback_selected=True
-        primary=self.config
-        self.config=self.fallback
-        before=self.calls
-        try:
-            answer=self._chat_one(messages,tools,structured=structured)
-            self.fallback_successes+=1
-            self.label=self.fallback.model
-            return answer
-        except Exception:
-            self.fallback_failed=True
-            raise
-        finally:
-            self.fallback_attempts+=self.calls-before
-            self.config=primary
+                if self.calls>=3 or index+1>=len(chain):
+                    self.fallback_failed=True
+                    raise
+                self.fallback_index+=1
+            except Exception:
+                self.fallback_failed=True
+                raise
+            finally:
+                if index:self.fallback_attempts+=self.calls-before
+                self.config=primary
+        raise ModelUnavailable("Provider alternativi non disponibili.")
 
     def _chat_one(self, messages, tools=None, *, structured=False):
         body = {"model": self.config.model, "messages": messages, "stream": False, "max_tokens": 1024}
@@ -225,6 +284,11 @@ class CompatibleReasoner:
                              "parameters": tool.arguments.model_json_schema()},
             } for agent, tool in tools.items()]
             body["tool_choice"] = "auto"
+        if self.free_only and self.config.base_url==OPENROUTER_URL:
+            if self.config.model!=OPENROUTER_MODEL:
+                raise ModelUnavailable("Free Only: modello OpenRouter non consentito.")
+            # Explicit zero price ceiling, no paid models, tools or plugins.
+            body["provider"]={"max_price":{"prompt":0,"completion":0,"request":0,"image":0}}
         size=len(json.dumps(body).encode("utf-8"))
         if size>32_000 or self.calls>=3:
             raise ModelUnavailable("Limite interno della richiesta AI raggiunto.")
@@ -267,6 +331,11 @@ class CompatibleReasoner:
         try:
             payload=json.loads(content)
             usage=payload.get("usage")
+            if self.free_only and self.config.base_url==OPENROUTER_URL:
+                if isinstance(usage,dict) and "cost" in usage:
+                    cost=usage["cost"]
+                    if type(cost) not in (int,float) or cost!=0:
+                        raise ModelUnavailable("Free Only: costo inatteso segnalato dal provider.")
             if isinstance(usage,dict):
                 keys=("prompt_tokens","completion_tokens","total_tokens")
                 if all(type(usage.get(k)) is int and usage[k]>=0 for k in keys):
