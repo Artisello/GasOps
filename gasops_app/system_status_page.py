@@ -132,6 +132,11 @@ def balance(status, *, compact=False):
             if d:
                 st.caption(f'{d["qualified"]}/{d["expected"]} componenti con dati completi, osservati e recenti nel proprio perimetro.')
             st.caption("Copertura = componenti disponibili, anche parziali; non quota del bilancio fisico. Ingressi escluso GNL; prelievi SRG distinti dalle importazioni. Aggregati sovrapposti non sommati.")
+            issues=[r for r in d.get("components",[]) if r.get("state")!="qualified" and r.get("primary_reason")]
+            if issues:
+                st.caption("Perché le componenti non sono qualificate")
+                st.dataframe([{"Componente":r["label"],"Diagnosi":r["diagnosis"],"Prossima verifica":r["next_check"]}
+                              for r in issues],hide_index=True,width="stretch")
             st.dataframe([{"Componente":c.label, "Valore":str(c.measure.value) if c.measure.value is not None else None,
                 "Unità":c.measure.unit, "Giorno gas":c.measure.gas_day, "Fonte":c.measure.source_id,
                 "Stato":KINDS[c.measure.status], "Freschezza":freshness_label(measure_evidence(c.measure,status.captured_at or utc_now())),

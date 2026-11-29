@@ -170,6 +170,9 @@ def lines(run):
     quality=b.get("quality") or {}
     qualified=f' · {quality["qualified"]}/{b["expected"]} complete e recenti nel proprio perimetro' if quality else ""
     out.append(f'Bilancio: {b["valid"]}/{b["expected"]} componenti disponibili'+qualified+". "+b["message"]+".")
+    from .physical_balance import concise_diagnosis
+    diagnosis=concise_diagnosis(quality)
+    if diagnosis:out.append(diagnosis)
     for row in data["indicators"]:
         if row["value"] is None:
             if run.assumptions.get("essential_briefing"):out.append(row["label"]+": non disponibile.")
@@ -201,7 +204,14 @@ def priorities(run):
     if any(f.severity=="high" for f in run.findings):
         result.append("Verificare i rilievi ad alta priorità dell’analisi.")
     if data.get("status")!="available" or not data.get("balance",{}).get("reconcilable"):
-        result.append("Completare e verificare le componenti del bilancio mancanti o non confrontabili.")
+        quality=data.get("balance",{}).get("quality") or {}
+        pending=[r for r in quality.get("components",[]) if r.get("state")!="qualified"
+                 and r.get("primary_reason") not in ("authorized_daily_source_missing","physical_boundary_stocks_missing")
+                 and r.get("label") and r.get("next_check")]
+        if pending:
+            result.append(pending[0]["label"]+": "+pending[0]["next_check"])
+        else:
+            result.append("Completare e verificare le componenti del bilancio mancanti o non confrontabili.")
     if data.get("events",{}).get("status")!="complete_mapped_scope":
         result.append("Verificare copertura ENTSOG e avvisi IIP; non inferire assenza di eventi.")
     if data.get("attention"):

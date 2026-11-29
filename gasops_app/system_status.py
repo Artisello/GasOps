@@ -242,6 +242,7 @@ def _inventory(state, platform, column, day, now, policy, *, unit="GWh/d", previ
     partial=review or status!="C" or target>closed_gas_day(now) or bool(result.get("no_observation"))
     warnings = tuple(t for t, active in (("Ultima copia valida · da aggiornare", stale),
         ("Giorno diverso dal bilancio selezionato", target != day),
+        ("Aggiornamento non riuscito", bool(result.get("failed") or saved.get("error"))),
         ("Valore da verificare", review),("Stato di pubblicazione non confermato",status!="C"),
         ("Ultima richiesta senza osservazioni utilizzabili",bool(result.get("no_observation")))) if active)
     return Measure(value, unit, target, code, label, None, acquired,
@@ -274,11 +275,16 @@ def _demand(state, day, now, inspections, policy):
             return missing(len(fields))
         retrieved = state.get("srg_window_acquisitions",{}).get(day,source.retrieved_at)
         failed = state.get("operational_connections",{}).get("srg",{}).get("failed")
+        stale=bool(failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours))
+        notes=("Perimetro SRG, non domanda nazionale certificata",)
+        if not published:notes+=("Stato pubblicazione aggregati SRG non confermato",)
+        if stale:notes+=("Ultima copia valida · da aggiornare",)
+        if failed or source.refresh_failed:notes+=("Aggiornamento non riuscito",)
         return Measure(sum(values), "GWh/d", day, source_id, label, source.published_at, retrieved,
             "historical" if day < closed_gas_day(now) else "observed",
-            "stale" if failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours) else "fresh" if published else "partial",
+            "stale" if stale else "fresh" if published else "partial",
             Coverage(len(fields), len(fields)), "SRG · aggregati settoriali",
-            ("Perimetro SRG, non domanda nazionale certificata",)+(() if published else ("Stato pubblicazione aggregati SRG non confermato",)), (bundle.fingerprint,))
+            notes, (bundle.fingerprint,))
     conventional = measure(("distribution_gwh", "industry_gwh"))
     power = measure(("power_gwh",))
     total = measure(("distribution_gwh", "industry_gwh", "power_gwh"))
