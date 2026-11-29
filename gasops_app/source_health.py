@@ -385,7 +385,8 @@ def _terna(state,now,metric):
     attempt=scoped or state.get(STATUS,{}).get("sources",{}).get("terna")
     end=latest_day(now); expected=dates(end)
     from .briefing_market_sources import CACHE
-    candidates=(state.get("terna_power_v1",{}).get("power"),state.get(CACHE,{}).get("power"))
+    from .terna_acceptance import SNAPSHOT
+    candidates=(state.get("terna_power_v1",{}).get("power"),state.get(CACHE,{}).get("power"),state.get(SNAPSHOT))
     item=None; vals={}; rank=None
     # Compare independently validated session snapshots. Never combine vintages
     # or use an explicit historical lookup to re-date the current coverage.

@@ -232,7 +232,7 @@ def get_token(client,secret):
         raise
     token=payload.get("access_token")
     if not isinstance(token,str) or not token or len(token)>4096 or any(c.isspace() for c in token):
-        raise SourceUnavailable("Terna: token non valido.")
+        raise SourceUnavailable("Terna: token non valido.",code="schema_invalid_shape",http_status=200)
     lifetime=payload.get("expires_in")
     if cache is not None and isinstance(lifetime,(int,float)) and not isinstance(lifetime,bool) and math.isfinite(lifetime) and lifetime>15:
         cache[key]=(token,started+min(lifetime,300)-15)
