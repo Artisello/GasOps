@@ -237,7 +237,8 @@ def priorities(run):
 
 def forecast_line(run):
     result=run.results.get(Agent.FORECAST)
-    if any(f.id in ("forecast-timing","forecast-interval","market-gap") and f.severity=="high" for f in run.findings):
+    if (run.assumptions.get("supervisor_decisions_v1",{}).get("validation")=="failed"
+        or any(f.id in ("forecast-timing","forecast-interval","market-gap") and f.severity=="high" for f in run.findings)):
         return "Previsione: da verificare prima dell’utilizzo (validazione indipendente)."
     forecast=result.values.get("forecast",{}) if result and result.status=="completed" else {}
     points=forecast.get("points",[])
