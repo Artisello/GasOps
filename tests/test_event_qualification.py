@@ -51,6 +51,9 @@ def test_bad_event_neither_qualifies_direction_nor_creates_notice(sample, defect
     assert s.event_coverage.valid==0 and not s.active_events
     assert row["state"]=="partial" and reason in row["reasons"]
     assert row["response_evidence"]=="unverified"
+    assert s.event_monitoring["entsog_invalid_records"]==(0 if defect=="unknown" else 1)
+    assert s.event_monitoring["entsog_conflicting_copies"]==0
+    assert s.event_monitoring["entsog_no_positive_records_returned"]==0
     assert s.event_monitoring["active_event_count"] is None
 
 
@@ -71,6 +74,9 @@ def test_complete_response_distinguishes_returned_evidence(sample,kind):
     s,row = evaluate(sample,({**copy,"records":records},))
     assert s.event_coverage.valid==1 and row["state"]=="complete"
     assert row["response_evidence"]==("positive_records" if kind=="positive" else "no_positive_records_returned")
+    assert s.event_monitoring["entsog_no_positive_records_returned"]==(0 if kind=="positive" else 1)
+    assert s.event_monitoring["entsog_invalid_records"]==0
+    assert s.event_monitoring["entsog_conflicting_copies"]==0
     assert len(s.active_events)==(1 if kind=="positive" else 0)
     assert s.event_monitoring["active_event_count"] is None
 
