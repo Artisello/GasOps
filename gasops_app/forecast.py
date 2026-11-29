@@ -51,6 +51,7 @@ class Forecast(BaseModel):
     points: list[ForecastPoint] = Field(default_factory=list)
     backtest: list[BacktestPoint] = Field(default_factory=list)
     horizon_backtest: list[HorizonBacktestPoint] = Field(default_factory=list)
+    horizon_diagnostics: dict = Field(default_factory=dict)
     mae: float | None = None
     rmse: float | None = None
     interval_kind: Literal["posterior", "empirical", "model_based"] = "empirical"
@@ -149,13 +150,28 @@ def forecast(series: pd.Series, grain: str, model: ModelName, *, include_horizon
     freq, horizon, holdout = ("D", 14, 56) if daily else ("MS", 6, 30)
     series = series.asfreq(freq)
     future = pd.date_range(series.index[-1], freq=freq, periods=horizon + 1)[1:]
-    fitted, lower_fit, upper_fit = _predict(series, future, daily, model)
+    if include_horizons:
+        result.horizon_diagnostics={"historical_status":"completed","failed_origins":[]}
+    try:
+        fitted, lower_fit, upper_fit = _predict(series, future, daily, model)
+    except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
+        if not include_horizons:raise
+        fitted, lower_fit, upper_fit = np.full(len(future),np.nan), None, None
+        result.details="Previsione finale non disponibile: errore numerico."
+    if include_horizons:
+        result.horizon_diagnostics["final_forecast_available"]=bool(np.isfinite(fitted).any())
     errors: list[list[float]] = [[] for _ in range(horizon)]
     covered = []
     for cutoff in range(max(1, len(series) - holdout), len(series)):
         actuals = series.iloc[cutoff:cutoff + horizon]
         train = series.iloc[:cutoff]
-        estimates, low, high = _predict(train, actuals.index, daily, model)
+        try:
+            estimates, low, high = _predict(train, actuals.index, daily, model)
+        except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
+            if not include_horizons:raise
+            result.horizon_diagnostics["historical_status"]="partial"
+            result.horizon_diagnostics["failed_origins"].append(train.index[-1].date().isoformat())
+            continue
         for step, (actual, estimate) in enumerate(zip(actuals.to_numpy(), estimates, strict=True)):
             if not (np.isfinite(actual) and np.isfinite(estimate)):
                 continue
