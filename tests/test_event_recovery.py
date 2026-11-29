@@ -83,3 +83,55 @@ def test_failed_attempt_does_not_cross_gas_day():
     saved={"event_attempts":{"interruptions:test":{"period":str(DAY),"at":NOW.isoformat(),"outcome":"failed"}}}
     assert r.failed_after(saved,"interruptions:test",DAY,NOW-timedelta(minutes=1),NOW)
     assert not r.failed_after(saved,"interruptions:test",DAY-timedelta(days=1),NOW-timedelta(minutes=1),NOW)
+
+
+@pytest.mark.parametrize("reason,http,streak,minutes",[
+    ("timeout",None,1,15),("timeout",None,2,30),("timeout",None,8,120),
+    ("http_error",404,1,360),("http_error",503,2,30),
+    ("rate_limit",429,1,30),("validation_or_unavailable",None,1,15),
+])
+def test_retry_delay_is_bounded_even_for_manual_refresh(reason,http,streak,minutes):
+    item={"outcome":"failed","reason_code":reason,"http_status":http,"failure_streak":streak}
+    assert r.retry_delay(item,force=True)==timedelta(minutes=minutes)
+
+
+def test_same_day_timeout_recovery_and_streak_reset(tmp_path,monkeypatch):
+    network=load_network_assets()
+    b=next(iter(verified_bindings(network)))
+    key="interruptions:"+b.point_direction
+    store=Store(tmp_path/"events.sqlite3")
+    now=[NOW];calls=[]
+    def load(*a,**kw):
+        calls.append(kw["recovery"])
+        if len(calls)<3:
+            raise public_data.SourceUnavailable("Timeout",code="timeout")
+        return {"acquired":now[0],"records":(),"partial":False,"cached":False}
+    monkeypatch.setattr(r,"load_interruptions",load)
+    saved={}
+    for wait in (0,15,30):
+        now[0]+=timedelta(minutes=wait)
+        r.execute(store,((key,b,DAY),),saved,clock=lambda:now[0],pause=0)
+        attempt=saved["event_attempts"][key]
+        if len(calls)<3:
+            assert attempt["failure_streak"]==len(calls)
+            assert r.scoped_attempt(saved,key,DAY,now[0])["next_retry_at"]==(now[0]+timedelta(minutes=15*len(calls))).isoformat()
+    assert calls==[False,True,True]
+    assert attempt["outcome"]=="complete" and attempt["failure_streak"]==0
+
+
+def test_persisted_pause_defers_new_points_without_mutating_previous_attempts(tmp_path,monkeypatch):
+    network=load_network_assets()
+    tasks=r.plan(network,{},NOW)
+    store=Store(tmp_path/"events.sqlite3")
+    calls=[]
+    def limited(*a,**kw):
+        calls.append(True)
+        raise public_data.SourceUnavailable("HTTP 429",code="rate_limit",http_status=429)
+    monkeypatch.setattr(r,"load_interruptions",limited)
+    r.execute(store,tasks,{},clock=lambda:NOW,pause=0)
+    saved=ops.journal(store)
+    assert len(calls)==1 and len(saved["event_attempts"])==1
+    assert not r.plan(network,saved,NOW+timedelta(minutes=29),force=True)
+    assert r.plan(network,saved,NOW+timedelta(minutes=30))
+    assert not ops.plan(network,saved,NOW+timedelta(minutes=1),sources=("network","srg"))
+    assert ops.plan(network,saved,NOW+timedelta(minutes=1),api_key="fixture",sources=("agsi",))
