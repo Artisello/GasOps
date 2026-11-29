@@ -10,8 +10,10 @@ from gasops_app.gas_calendar import closed_gas_day
 from gasops_app.italian_network import load_network_assets
 from gasops_app.system_status import build_status, StatusPolicy, Measure, Coverage
 from gasops_app.operational_snapshot import freeze, remember, reusable, projection_valid, KEY
-from gasops_app.operational_reporting import project
+from gasops_app.operational_reporting import project, capture
 from gasops_app.morning_briefing import build
+from gasops_app.models import Kind
+from types import SimpleNamespace
 
 NOW = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
 DAY = closed_gas_day(NOW)
@@ -96,3 +98,27 @@ def test_unbound_comparison_not_reused(pair):
     state = {}
     remember(state, current, data)
     assert KEY not in state
+
+
+@pytest.mark.parametrize("defect", ["empty", "unbound", "tampered", "changed_policy"])
+def test_cache_miss_without_store_returns_unavailable(pair, defect, monkeypatch):
+    from gasops_app import italian_network
+    current, previous = pair
+    state = {}
+    if defect == "unbound":
+        previous = replace(previous, snapshot_id=None, captured_at=None, snapshot_policy_id=None)
+    data = project(current, previous, NOW)
+    if defect != "empty":
+        remember(state, current, data)
+    if defect == "tampered":
+        data["indicators"][0]["delta_d1"] = 999
+        state[KEY] = json.dumps(data)
+    if defect == "changed_policy":
+        state["system_deviation_pct"] = 40
+    monkeypatch.setattr(italian_network, "load_network_assets",
+                        lambda: pytest.fail("No source reads without store"))
+    run = SimpleNamespace(source=SimpleNamespace(kind=Kind.LIVE, archive=False))
+    result = capture(run, None, state, NOW)
+    assert result["status"] == "unavailable"
+    assert "archivio locale" in result["reason"]
+    assert "balance" not in result and "indicators" not in result
