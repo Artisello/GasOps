@@ -80,8 +80,10 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
         try:
             if binding is not None and verify is not None and not verify(binding):
                 raise ValueError("Associazione ENTSOG non verificata")
+            old=attempts.get(key,{})
+            recovery=old.get("period")==str(day) and old.get("outcome")=="failed" and old.get("reason_code")=="timeout"
             result=(load_iip(store,api_key,now=clock(),refresh=True) if binding is None else
-                    load_interruptions(store,binding,day,day,refresh=True))
+                    load_interruptions(store,binding,day,day,refresh=True,recovery=recovery))
             acquired=result["acquired"].isoformat()
             if result.get("failed"):
                 fields=refresh_diagnostic_fields(result)
@@ -117,6 +119,8 @@ def scoped_attempt(saved,key,period,now):
     code=item.get("reason_code")
     outcome=item.get("outcome")
     next_at=at+retry_delay(item) if key.startswith("interruptions:") else None
+    if next_at is not None and provider_paused(saved,"entsog",now):
+        next_at=max(next_at,timestamp(saved["provider_throttle"]["entsog"])+PROVIDER_PAUSE)
     return {"at":at.isoformat(),"next_retry_at":next_at.isoformat() if next_at else None,"outcome":outcome if outcome in ("failed","partial","complete","cached_complete") else "unknown",
             "reason_code":code if isinstance(code,str) and code in DIAGNOSTIC_CODES else None,
             "http_status":safe_http_status(item.get("http_status"))}
