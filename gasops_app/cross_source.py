@@ -114,3 +114,15 @@ def review(day,now,pairs):
     return {"version":1,"gas_day":str(day),"as_of":now.isoformat(),
             "counts":counts,"rows":rows,"national_balance_reconciled":False,
             "limitation":LIMITATION}
+
+
+def reason_label(code):
+    labels={"open_gas_day":"Giorno gas aperto","scope_equivalence_unverified":"Perimetro non equivalente o non verificato",
+            "interval_equivalence_unverified":"Intervallo non verificato","independence_unverified":"Indipendenza non verificata",
+            "shared_evidence":"Evidenza condivisa","tolerance_unverified":"Tolleranza non documentata"}
+    if code in labels:return labels[code]
+    side,_,reason=code.partition("_")
+    issues={"missing":"dato assente","identity":"identità non verificata","day":"giorno diverso",
+            "wrong_unit":"unità incompatibile","invalid_value":"valore non valido","quality":"qualità insufficiente",
+            "chronology":"cronologia non verificata","evidence_id_missing":"identificativo evidenza assente"}
+    return ("Prima fonte" if side=="left" else "Seconda fonte")+": "+issues.get(reason,reason)
