@@ -185,3 +185,66 @@ def test_msd1_denial_keeps_http_status(monkeypatch):
         terna_forward.acquire("id","secret",day,day,NOW)
     assert error.value.http_status==403
     assert set(error.value.diagnostics)=={"Load Forecast","Wind Production Forecast"}
+
+
+
+def _assistant_power(first,last,now,metric="Thermal"):
+    from datetime import timedelta
+    return {"first":first,"last":last,"acquired":now.isoformat(),"warning":None,
+            "rows":[{"gas_day":(first+timedelta(days=i)).isoformat(),"metric":metric,
+                     "gwh":12,"expected_slots":24,"valid_slots":24}
+                    for i in range((last-first).days+1)]}
+
+
+def test_assistant_current_window_populates_monitor_without_extra_calls(monkeypatch):
+    from datetime import timedelta
+    from gasops_app import briefing_market_sources as market
+    from gasops_app.source_health import session_health
+    calls=[]
+    def load(*args,now):
+        first,last=args[-2:]
+        calls.append((first,last))
+        p=_assistant_power(first,last,now)
+        p["service_diagnostics"]={"Actual Generation":power.service_diagnostic("Actual Generation",now)}
+        return p
+    monkeypatch.setattr(market,"load_power",load)
+    state={}
+    opts={"terna":("id","secret"),"only":{"Terna · elettricità"},"clock":lambda:NOW}
+    market.collect_market_sources(None,None,NOW,state,**opts)
+    end=power.latest_day(NOW)
+    assert calls==[(end-timedelta(days=13),end)]
+    rows=session_health(state,NOW)
+    gen=next(r for r in rows if r["source"]=="Terna · generazione termica")
+    assert gen["valid"]==14 and gen["attempt_http_status"]==200
+    market.collect_market_sources(None,None,NOW,state,**opts)
+    assert len(calls)==1
+
+
+def test_assistant_failure_is_scoped_in_monitor(monkeypatch):
+    from gasops_app import briefing_market_sources as market
+    from gasops_app.source_health import session_health
+    diag=power.service_diagnostic("OAuth",NOW,error=power.TernaHTTPError(403,power._SERVICES[power.TOKEN]),outcome="failed",stage="oauth")
+    def load(*args,**kw):
+        raise power.TernaBatchError(["OAuth rifiutato"],{"OAuth":diag})
+    monkeypatch.setattr(market,"load_power",load)
+    state={}
+    market.collect_market_sources(None,None,NOW,state,terna=("id","secret"),only={"Terna · elettricità"},clock=lambda:NOW)
+    rows=session_health(state,NOW)
+    assert all(r["attempt_http_status"]==403 and r["terna_service_diagnostic"]["stage"]=="oauth"
+               for r in rows if r["source"].startswith("Terna ·"))
+
+
+def test_historical_assistant_lookup_does_not_replace_current_snapshot(monkeypatch):
+    from datetime import timedelta
+    from gasops_app import briefing_market_sources as market
+    from gasops_app.source_health import session_health
+    end=power.latest_day(NOW)
+    current=_assistant_power(end-timedelta(days=13),end,NOW)
+    state={market.CACHE:{"power":current}}
+    monkeypatch.setattr(market,"load_power",lambda *a,now:_assistant_power(a[-2],a[-1],now))
+    historical=end-timedelta(days=30)
+    market.collect_market_sources(None,None,NOW,state,terna=("id","secret"),only={"Terna · elettricità"},
+                                  clock=lambda:NOW,day=historical)
+    assert state[market.CACHE]["power"] is current
+    assert state[market.CACHE]["power_day"]["last"]==historical
+    assert next(r for r in session_health(state,NOW) if r["source"]=="Terna · generazione termica")["valid"]==14

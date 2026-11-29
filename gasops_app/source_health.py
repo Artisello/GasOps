@@ -377,15 +377,29 @@ def _terna(state,now,metric):
     from .terna_power import latest_day
     scoped=_terna_attempt(state,metric)
     attempt=scoped or state.get(STATUS,{}).get("sources",{}).get("terna")
-    item=state.get("terna_power_v1",{}).get("power")
     end=latest_day(now); expected=dates(end)
-    vals={}
-    if item:
-        for r in item["rows"]:
-            if r["metric"]==metric and r["expected_slots"]>0 and r["valid_slots"]==r["expected_slots"] and finite(r["gwh"]):
-                d=date.fromisoformat(r["gas_day"])
-                if d in vals and vals[d]!=r["gwh"]:raise ValueError("Serie Terna discordante.")
-                vals[d]=r["gwh"]
+    from .briefing_market_sources import CACHE
+    candidates=(state.get("terna_power_v1",{}).get("power"),state.get(CACHE,{}).get("power"))
+    item=None; vals={}; rank=None
+    # Compare independently validated session snapshots. Never combine vintages
+    # or use an explicit historical lookup to re-date the current coverage.
+    for candidate in candidates:
+        if not candidate:continue
+        try:
+            acquired=stamp(candidate["acquired"])
+            if acquired>now:continue
+            values={}
+            for r in candidate["rows"]:
+                if r["metric"]==metric and r["expected_slots"]>0 and r["valid_slots"]==r["expected_slots"] and finite(r["gwh"]):
+                    d=date.fromisoformat(r["gas_day"])
+                    if d not in expected:continue
+                    if d in values and values[d]!=r["gwh"]:raise ValueError("Serie Terna discordante.")
+                    values[d]=r["gwh"]
+            score=(max(values,default=date.min),len(values),acquired)
+            if rank is None or score>rank:
+                item,vals,rank=candidate,values,score
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            continue
     return row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
                vals,expected,now,acquired=item["acquired"] if item else None,
                review=bool(not scoped and item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
@@ -472,8 +486,8 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             rows[-1]["restored_from_cache"]=True
         if rows[-1].get("restored_from_cache"):
             rows[-1]["note"]+=" · Recupero locale, non nuova acquisizione."
-        if key=="terna" and not rows[-1]["valid"] and not state.get("terna_power_v1",{}).get("power"):
-            rows[-1]["note"]+=" · Consuntivi elettrici non persistiti; acquisizione nella sessione richiesta."
+        if key=="terna" and not rows[-1]["valid"]:
+            rows[-1]["note"]+=" · Nessun giorno valido nella finestra attesa; consuntivi non persistiti."
     if network is not None or gas_rows is not None:
         from .gas_data import collect
         first,last=dates(closed_gas_day(now))[0],closed_gas_day(now)

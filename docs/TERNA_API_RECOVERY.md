@@ -21,3 +21,7 @@ Source health now assesses the observed 14-day window ending at the adapter's co
 4. Refresh selected sources and export igor-system-status.json privately. Inspect terna_service_diagnostic and attempt_http_status for the two observed metrics. Check expected window and valid interval coverage. Do not certify operational availability from HTTP success alone.
 
 Seven new focused offline regression cases cover both denied services, mixed HTTP status, authentication-stage failure, batch quota deferral, cached-only policy, independent source-health status and MSD1 failure. No live credentials, provider entitlement, actual data or deployment was verified. 403 recovery remains pending a successful authorized probe.
+
+## Assistant / source-health follow-up
+
+Current assistant acquisition now requests the same bounded 14-day window (two service calls, larger range), and records its scoped diagnostics only after a real current-window attempt. Source health can use its existing API-generated session snapshot without another request. Per metric it selects one snapshot by latest covered day, then coverage and acquisition timestamp; it does not merge vintages. Historical lookups keep a separate single-session snapshot and cannot replace current coverage. No new persistence, credential handling, endpoint, or live verification. Three additional offline cases.
