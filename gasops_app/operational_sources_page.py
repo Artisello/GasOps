@@ -190,7 +190,7 @@ def _load_once(state,button,loader,key,*args,primary=False):
     previous=st.session_state.get(state)
     if clicked:
         now=utc_now()
-        if previous is not None and now-previous["attempted"]<timedelta(seconds=60):
+        if previous is not None and previous.get("attempted") is not None and now-previous["attempted"]<timedelta(seconds=60):
             st.info("Attendi 60 secondi tra richieste manuali alla stessa fonte.")
         else:
             try:
@@ -352,12 +352,34 @@ def _inventory_panel(platform,loader,key):
                            "gasops-gie-"+platform.lower().replace("+","")+".csv","text/csv",key=platform+"_csv")
 
 
+def _restore_iip(state,store,now):
+    """Reopen the existing current-edition cache without provider access."""
+    from .operational_sources import cached_iip
+    from .operational_acquisition import journal
+    from .event_recovery import scoped_attempt,failed_after
+    from .freshness import timestamp
+    previous=state.get("gie_iip",{})
+    if previous.get("result") is not None:return
+    item=cached_iip(store,now)
+    if item is None:return
+    saved=journal(store)
+    day=now.astimezone(ROME).date()
+    attempt=scoped_attempt(saved,"iip",day,now)
+    at=timestamp(attempt["at"]) if attempt else None
+    existing_at=timestamp(previous.get("attempted"))
+    attempted=max((v for v in (at,existing_at) if v is not None),default=None)
+    failed=failed_after(saved,"iip",day,item["acquired"],now)
+    error=previous.get("error") or ("Aggiornamento IIP non riuscito." if failed else None)
+    state["gie_iip"]={**previous,"result":item,"attempted":attempted,"error":error}
+
+
 def _iip_panel(key):
     st.subheader("Avvisi di mercato · UMM")
     st.caption("GIE IIP · record attivi · nessun filtro geografico alla fonte")
     info("UMM","Avvisi pubblicati dagli operatori. Record ricevuti ≠ eventi distinti o capacità persa aggregata.")
     if not key:
         return
+    _restore_iip(st.session_state,database(),utc_now())
     actions=st.columns([1,1,2],vertical_alignment="bottom")
     with actions[0]:
         result=_load_once("gie_iip","Aggiorna avvisi",load_iip,key,primary=True)
