@@ -364,7 +364,7 @@ def _briefing_panel(selection) -> None:
         with action:
             clicked=st.button(analysis_label(),type="primary",icon=":material/auto_awesome:",width="stretch",key="analysis_launch",disabled=selection.bundle is None)
         with st.popover("Fonti e metodo",icon=":material/info:"):
-            st.write("Sei strumenti locali; il modello interpreta soltanto le evidenze condivisibili. Scenari e settlement restano separati.")
+            st.write("Tre strumenti locali: qualità, mercato e previsioni. Scenari, settlement e normativa si consultano separatamente.")
             extras=["Eurostat, ARERA, ENTSOG, ACER, Terna (perimetro disponibile)"]
             if st.session_state.get("briefing_gie",True):extras.append("GIE AGSI+, ALSI e IIP")
             if st.session_state.get("briefing_weather"):extras.append("Open-Meteo")
@@ -429,7 +429,8 @@ def _briefing_panel(selection) -> None:
                 ai_readout(run,section_ids=set(),usage=True)
             issues=[f for f in run.findings if f.severity in ("high","medium")]
             completed=sum(r.status in ("completed","review") for r in run.results.values())
-            st.caption(f"Analisi eseguite: {completed}/{len(run.steps)} · Da verificare: {len(issues)}")
+            planned=len(run.results) if run.assumptions.get("essential_briefing") else len(run.steps)
+            st.caption(f"Analisi eseguite: {completed}/{planned} · Da verificare: {len(issues)}")
             for finding in issues:
                 if finding.severity=="high" and registered_case(finding.id) is None:
                     st.warning(finding.title+" — "+finding.detail)
@@ -442,14 +443,15 @@ def _briefing_panel(selection) -> None:
                             st.text(finding.detail)
             elif not issues:
                 st.caption("Nessun rilievo nei controlli eseguiti.")
-            with st.expander("Esposizione e stress test · simulazioni"):
-                st.caption("Scenario condizionale sulle ipotesi selezionate, non previsione del deficit di mercato. Monte Carlo e CVaR sono grandezze teoriche dello scenario, non costi di emergenza o settlement effettivo.")
-                for agent in (Agent.SETTLEMENT,Agent.SCENARIO):
-                    item=run.results.get(agent)
-                    if item:
-                        st.markdown("**"+AGENT_LABELS[agent]+"**")
-                        st.text(item.summary)
-                st.caption("Per EPSu, MEPSu e settlement effettivi servono i dati verificati del dossier operativo.")
+            if any(agent in run.results for agent in (Agent.SETTLEMENT,Agent.SCENARIO)):
+                with st.expander("Esposizione e stress test · simulazioni"):
+                    st.caption("Scenario condizionale sulle ipotesi selezionate, non previsione del deficit di mercato. Monte Carlo e CVaR sono grandezze teoriche dello scenario, non costi di emergenza o settlement effettivo.")
+                    for agent in (Agent.SETTLEMENT,Agent.SCENARIO):
+                        item=run.results.get(agent)
+                        if item:
+                            st.markdown("**"+AGENT_LABELS[agent]+"**")
+                            st.text(item.summary)
+                    st.caption("Per EPSu, MEPSu e settlement effettivi servono i dati verificati del dossier operativo.")
             if public:
                 with st.expander("Fonti operative consultate"):
                     for name,source in public.items():
