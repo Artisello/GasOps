@@ -43,10 +43,10 @@ class JointHistory:
 
     def metadata(self):
         values=self.values()
-        sd=values.std(axis=0,ddof=1)
+        varying=np.ptp(values,axis=0)>0
         corr={}
         for i,j,name in ((0,1,"demand_supply"),(0,2,"demand_price"),(1,2,"supply_price")):
-            corr[name]=float(np.corrcoef(values[:,i],values[:,j])[0,1]) if sd[i]>0 and sd[j]>0 else None
+            corr[name]=float(np.corrcoef(values[:,i],values[:,j])[0,1]) if varying[i] and varying[j] else None
         rows=[{"period":d,"demand_relative":r[0],"supply_relative":r[1],"price_delta_eur_mwh":r[2]}
               for d,r in zip(self.dates,self.shocks,strict=True)]
         digest=sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode()).hexdigest()
@@ -65,14 +65,16 @@ def build(bundle,usable,now,cutoff):
     companions=[p for p in origin.companions if "price_eur_mwh" in p.fields]
     if (origin.name!="Eurostat · Italia" or origin.grain!="monthly" or origin.archive
         or origin.kind not in (Kind.LIVE,Kind.HISTORICAL) or not set(FIELDS)<=set(origin.fields)
-        or len(companions)!=1 or companions[0].name!="ARERA · CMEM,m"):
+        or len(companions)!=1 or companions[0].name!="ARERA · CMEM,m"
+        or companions[0].kind not in (Kind.LIVE,Kind.HISTORICAL)):
         raise ValueError("Servono Eurostat Italia e ARERA CMEM,m mensili nello stesso perimetro.")
     price=companions[0]
     if now.utcoffset() is None or any(p.refresh_failed or p.retrieved_at>now or
             p.published_at is not None and p.published_at>p.retrieved_at for p in (origin,price)):
         raise ValueError("Acquisizioni non aggiornate o cronologia non valida.")
+    if cutoff is None:raise ValueError("Mese di riferimento assente.")
     end=pd.Timestamp(cutoff)
-    if end.tzinfo is not None or end.day!=1 or end!=end.normalize():
+    if pd.isna(end) or end.tzinfo is not None or end.day!=1 or end!=end.normalize():
         raise ValueError("Mese di riferimento non valido.")
     closed=utc_starts(pd.DatetimeIndex([end+pd.offsets.MonthBegin(1)]),"monthly")[0].to_pydatetime()
     if closed>min(now,origin.retrieved_at,price.retrieved_at):
