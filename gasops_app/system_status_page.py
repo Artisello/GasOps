@@ -318,7 +318,7 @@ def operational_priorities(status):
         st.caption(" · ".join(categories[c] for c in g["categories"])+" · "+str(g["signal_count"])+" segnali")
         st.text(primary["detail"])
         st.caption(g["next_check"])
-        if primary.get("source_url"):st.link_button("Fonte ufficiale",primary["source_url"])
+        if primary.get("source_url"):st.markdown("[Fonte ufficiale]("+primary["source_url"]+")")
     for g in data["rows"][:5]:show(g)
     if not data["rows"]:st.caption("Nessuna verifica generata dalle evidenze disponibili; copertura non certificata.")
     with st.expander("Tutte le verifiche e le evidenze"):

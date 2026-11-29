@@ -1,6 +1,5 @@
 """Deterministic triage of public snapshot evidence; no operational instructions."""
 from collections import Counter
-from decimal import Decimal
 from .gas_calendar import closed_gas_day
 
 LIMITATION=("Priorità di verifica I.G.O.R., non severità ufficiali o istruzioni di dispacciamento. "
@@ -15,6 +14,8 @@ def build(status,now):
         g=groups.setdefault(key,{"id":key,"title":title,"rank":rank,"signals":[]})
         if any(s["ref"]==ref for s in g["signals"]):return
         g["rank"]=min(g["rank"],rank)
+        if key.startswith("point:") and category in ("revision","screening"):
+            g["title"]=title
         g["signals"].append({"category":category,"rank":rank,"detail":detail,"next_check":action,
                              "ref":ref,**meta})
     def point(infra,direction):
@@ -48,7 +49,8 @@ def build(status,now):
         category={"event":"event","quality":"coverage","deviation":"screening","capacity":"screening"}.get(a.category,"coverage")
         rank=1 if category=="event" else 2 if category=="coverage" else 3
         # Legacy capacity readout is not independently qualified by this engine.
-        title=a.description.split(" · ")[0] if a.infrastructure_id else a.source_id
+        title=(a.description.split(" · ")[0]+" · "+str(a.direction or "direzione N/D")
+               if a.infrastructure_id and a.category!="event" else a.infrastructure_id or a.source_id)
         if key=="event-coverage":title="Copertura avvisi ENTSOG / IIP"
         add(key,category,rank,title,a.description,
             "Controllare la pubblicazione, il periodo e la qualità; non dedurre la causa.",

@@ -615,7 +615,7 @@ def overview_panel():
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
     system.operational_priorities(status)
-    with st.expander("Approfondimenti operativi"):
+    if not status.operational_priorities or st.toggle("Approfondimenti operativi",key="system_show_operational_details"):
         system.early_warning(status)
         system.programmed_actual(status)
         system.revision_reconciliation(status)
