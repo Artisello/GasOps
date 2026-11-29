@@ -65,7 +65,10 @@ def test_historical_notice_cannot_override_newer_revocation(monkeypatch):
     current={"messages":[{"message_id":"fixture","status":"revoked"}],"acquired":NOW,
              "request_from":str(NOW.date()),"request_to":str(NOW.date()+timedelta(days=7)),
              "pagination_verified":True,"reported_total":1,"partial":False}
-    monkeypatch.setattr(ss,"iip_events",lambda network,item,*a: (({"source_id":"fixture"},),0) if item is historical else ((),0))
+    def fake_iip_events(network,item,first,last,*,now):
+        assert now==NOW and first==last==DAY
+        return (({"source_id":"fixture"},),0) if item is historical else ((),0)
+    monkeypatch.setattr(ss,"iip_events",fake_iip_events)
     monkeypatch.setattr(iip_view,"project_messages",lambda messages:messages)
     status=ss.build_status(network,(),{"gie_iip":{"result":current},"historical_iip_evidence":historical},NOW,gas_day=DAY)
     assert status.event_monitoring["iip_historical_documented"]==0
