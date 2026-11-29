@@ -87,7 +87,9 @@ def metrics(status):
             detail += " · Stimato"
         if m.freshness == "stale":
             detail += " · ultima copia valida"
-        qualification=classify(m,status.gas_day,now,REPORT_UNITS[key])
+        frozen=getattr(status,"indicator_qualifications",{})
+        qualification=(frozen.get(key) if key!="demand" or demand is status.demand_actual else None)
+        if qualification is None:qualification=classify(m,status.gas_day,now,REPORT_UNITS[key])
         if qualification["state"]=="review":detail+=" · "+LABELS["review"]
         cards.append((label, m.value, m.unit, detail, 1, ""))
     with st.container(key="system_status_kpis"):
