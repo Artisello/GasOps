@@ -38,7 +38,6 @@ def _count(value):
 
 
 def snapshot(config,now=None):
-    if not config.groq:return {}
     now=monotonic() if now is None else now
     with _lock:
         item=_state.get(identity(config))
@@ -52,11 +51,11 @@ def snapshot(config,now=None):
 
 
 def observe(config,status,headers,now=None):
-    if not config.groq:return
+    if not config.groq and status!=429:return
     now=monotonic() if now is None else now
     headers={str(k).lower():v for k,v in (headers or {}).items()}
-    requests=_count(headers.get("x-ratelimit-remaining-requests"))
-    tokens=_count(headers.get("x-ratelimit-remaining-tokens"))
+    requests=_count(headers.get("x-ratelimit-remaining-requests")) if config.groq else None
+    tokens=_count(headers.get("x-ratelimit-remaining-tokens")) if config.groq else None
     retry=duration(headers.get("retry-after"))
     resets=[]
     for remaining,key in ((requests,"requests"),(tokens,"tokens")):

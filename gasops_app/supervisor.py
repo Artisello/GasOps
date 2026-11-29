@@ -161,6 +161,7 @@ def execute(
             if not isinstance(narrative,str) or not narrative.strip() or not (references or source_refs):
                 raise ValueError("No grounded AI answer")
             run.interpretation, run.interpretation_sources = narrative, references
+            run.model=reasoner.label
         except Exception as error:
             run.ai_sections=[]
             _fallback(run, "sintesi", error)
