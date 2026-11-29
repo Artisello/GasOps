@@ -636,7 +636,7 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
     model = None if ai_policy == "off" else assistant_reasoner() if ai_policy=="automatic" else reasoner()
     if ai_policy in ("required","automatic") and model is None:
         raise ModelUnavailable("AI non attiva. Nessuna domanda eseguita.")
-    from .assistant_sources import fast_lookup_command, ELECTRIC_PRICE, complete_requirements
+    from .assistant_sources import fast_lookup_command, ELECTRIC_PRICE, GAS_SPOT, PSV_QUOTE, TTF_QUOTE, complete_requirements
     fast_readout=automatic and not full and fast_lookup_command(question)
     expanded,issue=expand_command(question)
     if issue:
@@ -661,9 +661,9 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
                 report=query_report(question,database(),utc_now(),gie_key=_briefing_gie_key() if "AGSI+" in requested or "riempimento" in question.casefold() else "")
             st.session_state["last_run"]=report
             return report
-    if automatic and requested==(ELECTRIC_PRICE,):
-        # PUN is a session-local readout, not provider evidence. No API or
-        # model call can turn gas evidence into an electricity observation.
+    if automatic and requested and set(requested)<={ELECTRIC_PRICE,GAS_SPOT,PSV_QUOTE,TTF_QUOTE}:
+        # A missing direct quote cannot be recovered from another market.
+        # Avoid unrelated acquisition and inference.
         public=complete_requirements({},requested)
         report=lookup_report(question,public,utc_now(),day=day,scope=country or "IT",reasoner=None)
         st.session_state["last_run"]=report

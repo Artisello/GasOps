@@ -187,6 +187,76 @@ def model_context(context):
     return safe
 
 
+def _price_family(sentence):
+    """Recognize explicit price families; ambiguous combinations fail closed."""
+    cmem=bool(re.search(r"\bcmem(?:\s*,\s*m)?\b|\barera\b",sentence,re.I))
+    spread=bool(re.search(r"\b(?:differenziale|spread|benchmark)\s+(?:tra\s+)?(?:gnl|lng)\s*(?:[–—/-]|e|rispetto\s+al?)\s*ttf\b",sentence,re.I))
+    lng=bool(re.search(r"\b(?:gnl|lng)\b",sentence,re.I))
+    ttf=bool(re.search(r"\bttf\b",sentence,re.I))
+    psv=bool(re.search(r"\bpsv\b",sentence,re.I))
+    local=bool(re.search(r"\b(?:igi|ig\s*index|gme|mgp[- ]gas|mi[- ]gas|pun)\b|prezz\w*\s+(?:medio\s+)?(?:di\s+)?(?:remunerazione|sbilanciamento)",sentence,re.I))
+    if local:return "local"
+    if psv:
+        # A colon after the benchmark name is not necessarily a hub quote.
+        # Allow only an explicit CMEM-subject definition followed by one price.
+        # The numeric claim still has to match the cited monthly ARERA value.
+        definition=re.match(
+            r"^\s*(?:il\s+)?cmem\s*,\s*m(?:\s+arera)?\s+"
+            r"(?:è\s+(?:la\s+)?|è\s+calcolato\s+come\s+(?:la\s+)?|corrisponde\s+alla\s+)"
+            r"media\s+mensile\s+(?:del|dei\s+prezzi\s+del|delle\s+quotazioni\s+del)\s+"
+            r"psv\s+day[- ]ahead\s*:\s*",sentence,re.I)
+        claims=list(_CLAIM.finditer(sentence))
+        monthly_definition=bool(definition and len(claims)==1
+            and claims[0].start()==definition.end()
+            and re.fullmatch(r"\s*[.!?]?\s*",sentence[claims[0].end():])
+            and len(re.findall(r"\bpsv\b",sentence,re.I))==1)
+        if not monthly_definition:return "psv"
+    if ttf and not spread:return "ttf"
+    families=[]
+    if cmem:families.append("cmem")
+    if spread:families.append("spread")
+    elif lng:families.append("lng")
+    if len(families)>1:return "ambiguous"
+    return families[0] if families else None
+
+
+def _verify_labeled_price(sentence,section,public,match):
+    from .assistant_sources import PRICE,ACER,METRIC_CATALOG,metric_value,query_days,query_months
+    family=_price_family(sentence)
+    if family in ("local","psv","ttf","ambiguous"):
+        raise InvalidSynthesis("Indicatore prezzo non verificabile: quotazione diretta PSV/TTF e prezzi GME non sono disponibili nelle evidenze AI; separa gli indicatori.")
+    if not family:return
+    source=PRICE if family=="cmem" else ACER
+    if "src:"+source not in section["references"]:
+        raise InvalidSynthesis("Valore non coerente con l’indicatore esplicitamente citato.")
+    item=public.get(source,{})
+    metrics=METRIC_CATALOG[source]
+    if family=="spread":
+        metrics=tuple(m for m in metrics if m.field=="benchmark")
+    elif family=="lng":
+        scope=("nwe" if re.search(r"nord[- ]ovest|\bnwe\b",sentence,re.I) else
+               "south" if re.search(r"\bsud\b|\bsouth\b",sentence,re.I) else "eu")
+        metrics=tuple(m for m in metrics if m.field==scope)
+    if family=="cmem" and re.search(r"\bcmem(?:\s*,\s*m)?\s+(?:spot|intraday|giornalier\w*|orar\w*)\b",sentence,re.I):
+        raise InvalidSynthesis("Indicatore prezzo: CMEM,m è mensile, non una quotazione spot o giornaliera.")
+    forms=_decimal_forms(match["number"])
+    days=query_days(sentence)
+    months=query_months(sentence)
+    for metric in metrics:
+        value=metric_value(source,item,metric)
+        if value is None:continue
+        obs=item if source==PRICE else item.get("values",{}).get(metric.field,{})
+        period=obs.get("period") or obs.get("gas_day")
+        if days or months:
+            try:actual=date.fromisoformat(period)
+            except (TypeError,ValueError):continue
+            if days and (len(days)!=1 or actual!=days[0] or source==PRICE and days[0].day!=1):continue
+            if months and (len(months)!=1 or source!=PRICE or actual!=months[0]):continue
+        if any(abs(amount-Decimal(str(value)))<=Decimal("0.5").scaleb(-places) for amount,places in forms):
+            return
+    raise InvalidSynthesis("Valore non coerente con l’indicatore esplicitamente citato.")
+
+
 def verify_price_semantics(sections, public):
     """Reject gas-price figures relabelled as electrical wholesale prices.
 
@@ -206,6 +276,7 @@ def verify_price_semantics(sections, public):
                 # stated separately, regardless of which comes first.
                 if electricity_price_question(sentence):
                     raise InvalidSynthesis("Prezzo elettrico non verificabile: le fonti gas non sono quotazioni elettriche.")
+                _verify_labeled_price(sentence,section,public,match)
             # A recommendation to use PSV/TTF as an electricity spot
             # price is erroneous even without a numerical claim.
             if electricity_price_question(sentence) and re.search(r"\b(?:psv|ttf|cmem)\b",sentence,re.I):

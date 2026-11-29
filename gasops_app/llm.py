@@ -598,6 +598,7 @@ class CompatibleReasoner:
                 instruction+=" Domanda osservata, confronto e periodo; distingui le frequenze."
         if repair and self._repair_code:
             instruction+="\nCorrezione richiesta: "+REPAIR_HINTS[self._repair_code]
+        instruction+="\nPrezzi: CMEM,m ARERA = media mensile del PSV day-ahead, non quotazione giornaliera; ACER GNL e differenziale GNL–TTF non sono TTF diretto. Prezzi GME (IGI, remunerazione, sbilanciamento, PUN) restano locali: non attribuire loro numeri. Separa ogni indicatore e il suo periodo in una frase distinta. Non sostituire quotazioni mancanti con altri prezzi."
         instruction+="\nCodici ammessi in references (lista chiusa): "+", ".join(codes)+". Copia soltanto questi codici, non nomi, URL, date o numeri di pagina. Non inventare codici e non usare quelli di una risposta precedente. Se una fonte non è disponibile cita il suo codice solo per descrivere il limite."
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
