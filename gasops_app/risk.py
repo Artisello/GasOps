@@ -43,17 +43,18 @@ def tail_metrics(losses, confidence: float) -> dict:
             "tail_sample_mass": float(mass)}
 
 
-def tail_diagnostics(losses, confidence):
+def tail_diagnostics(losses, confidence, *, variance_supported=True):
     """Five disjoint iid Monte Carlo blocks; variability, not model uncertainty."""
     values=np.asarray(losses,dtype=float)
     full=tail_metrics(values,confidence)
     blocks=np.array_split(values,5)
     mass=min(len(b) for b in blocks)*(1-Fraction(str(confidence)))
-    out={"status":"insufficient_tail_support" if mass<20 else "evaluated",
+    out={"status":"heavy_tail_variance_unverified" if not variance_supported else
+                  "insufficient_tail_support" if mass<20 else "evaluated",
          "blocks":5,"minimum_tail_mass_per_block":float(mass),
          "positive_loss_runs":int(np.count_nonzero(values>0)),
          "var_block_se":None,"cvar_block_se":None}
-    if mass>=20:
+    if mass>=20 and variance_supported:
         tails=[tail_metrics(b,confidence) for b in blocks]
         for metric in ("var","cvar"):
             out[metric+"_block_se"]=float(np.std([t[metric] for t in tails],ddof=1)/sqrt(len(blocks)))
@@ -167,7 +168,11 @@ def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
     center = (prob+w*w/(2*n))/den
     radius = w*sqrt(prob*(1-prob)/n+w*w/(4*n*n))/den
     loss = None if price is None else shortage*1000*np.maximum(price+s.price_sd*zp, 0)
-    tail = None if loss is None else {"95": tail_diagnostics(loss, .95), "99": tail_diagnostics(loss, .99)}
+    # For shared t shocks, shortage times a stochastic price may grow
+    # quadratically; df<=4 does not ensure a finite second moment.
+    variance_supported=df is None or df>4 or s.price_sd==0
+    tail = None if loss is None else {str(level):tail_diagnostics(loss,level/100,variance_supported=variance_supported)
+                                      for level in (95,99)}
     out = {
         "kind": "SIMULATION", "horizon": "one native source period",
         "method": "correlated_gaussian_clipped_volumes_v1" if df is None else "correlated_student_t_clipped_volumes_v2",
