@@ -5,7 +5,8 @@ import streamlit as st
 
 from .entsog import _last_completed, SOURCE
 from .entsog_network import (PRESETS,PRESET_REFERENCE,MANUAL,TERMS,CATALOG,INDICATORS,NAMES,
-                             check_point,load_network,daily_metrics,export_csv)
+                             check_point,load_network,daily_metrics,export_csv,
+                             PRODUCTION_POINT,PRODUCTION_LABEL,production_catalog_match,load_production_candidate)
 from .models import utc_now
 from .public_data import SourceUnavailable, SourceSchemaError
 from .terna_charts import timeseries, day_label, acquisition_label
@@ -35,6 +36,8 @@ def panel():
     lookup={i.id:i for i in network.infrastructure}
     catalog={b.point_direction:b for b in bindings}
     presets=dict(PRESETS)
+    if production_catalog_match(network.sources["opd"]):
+        presets[PRODUCTION_LABEL]=PRODUCTION_POINT
     labels={}
     for b in bindings:
         existing=next((k for k,v in presets.items() if v==b.point_direction),None)
@@ -62,16 +65,36 @@ def panel():
                 if not 0<=(to_day-from_day).days<31:raise SourceSchemaError("Seleziona da 1 a 31 giorni gas.")
                 st.session_state[ATTEMPT]=now
                 with st.spinner("Acquisizione ENTSOG…"):
-                    result=load_network(database(),point,from_day,to_day,now=now)
-                st.session_state[STATE]=result
-                from .entsog_vintages import capture,merge,STATE as ARCHIVE,SELECT
-                st.session_state[SELECT]=point
-                try:st.session_state[ARCHIVE]=merge(st.session_state.get(ARCHIVE,[]),[capture(result,utc_now())],utc_now())
-                except ValueError:st.caption("Estrazione disponibile; archivio non aggiornato.")
+                    if point==PRODUCTION_POINT:
+                        st.session_state["entsog_production_candidate_v1"]=load_production_candidate(
+                            database(),network.sources["opd"],from_day,to_day,now=now)
+                    else:
+                        result=load_network(database(),point,from_day,to_day,now=now)
+                if point!=PRODUCTION_POINT:
+                    st.session_state[STATE]=result
+                    from .entsog_vintages import capture,merge,STATE as ARCHIVE,SELECT
+                    st.session_state[SELECT]=point
+                    try:st.session_state[ARCHIVE]=merge(st.session_state.get(ARCHIVE,[]),[capture(result,utc_now())],utc_now())
+                    except ValueError:st.caption("Estrazione disponibile; archivio non aggiornato.")
             except (SourceSchemaError,SourceUnavailable) as exc:
                 st.warning(str(exc))
                 if STATE in st.session_state:
                     st.caption("Mostro l'ultima estrazione riuscita, non la richiesta fallita.")
+    if selected==PRODUCTION_LABEL or (selected=="Altro punto ENTSOG" and custom.strip()==PRODUCTION_POINT):
+        st.caption("Aggregato di produzione immessa SRG · verifica esplorativa, non produzione nazionale qualificata.")
+        item=st.session_state.get("entsog_production_candidate_v1")
+        if item:
+            st.caption(f'{item["valid"]}/{item["expected"]} osservazioni · {item["first"]} – {item["last"]} · acquisito {item["acquired"]}'
+                       +(" · cache" if item["cached"] else ""))
+            if item["failed"] or not item["pagination_verified"]:
+                st.warning("Aggiornamento fallito o completezza non verificata; consultare la diagnostica.")
+            st.dataframe(item["rows"],hide_index=True,width="stretch")
+            import json
+            st.download_button("Esporta verifica produzione",json.dumps(item,ensure_ascii=False,indent=2),
+                               "igor-production-candidate.json","application/json")
+        else:st.info("Carica al massimo 14 giorni gas conclusi.")
+        sources()
+        return
     from .entsog_vintages_page import panel as archive_panel
     result=st.session_state.get(STATE)
     if result is None:

@@ -24,7 +24,7 @@ REASONS={
 }
 
 ACTIONS={
-    "authorized_daily_source_missing":"Acquisire un consuntivo energetico giornaliero autorizzato; non ripartire MASE mensile.",
+    "authorized_daily_source_missing":"Verificare ENTSOG PRD-00154 (aggregato SRG) e consuntivo energetico giornaliero; non ripartire MASE mensile.",
     "physical_boundary_stocks_missing":"Acquisire due giacenze fisiche energetiche ai confini del giorno gas, stesso perimetro.",
     "conflicting_publications":"Verificare le edizioni della fonte; non scegliere arbitrariamente un valore.",
     "no_value":"Verificare disponibilità e acquisizione della fonte per il giorno selezionato.",
