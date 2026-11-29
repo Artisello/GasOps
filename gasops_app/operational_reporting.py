@@ -95,6 +95,10 @@ def project(status,previous,now):
         prior_issue=amount_issue(prior_measure.value,prior_measure.unit,expected) if prior_measure.value is not None else None
         qualification=classify(measure,day,now,expected)
         prior_qualification=classify(prior_measure,day-timedelta(days=1),now,expected)
+        for snapshot,computed in ((status,qualification),(previous,prior_qualification)):
+            frozen=getattr(snapshot,"indicator_qualifications",{})
+            if frozen and frozen.get(key)!=computed:
+                raise ValueError("Qualificazione della fotografia incoerente")
         comparable=(qualification["qualified"] and prior_qualification["qualified"] and _comparable(current,before,day))
         delta=_number(measure.value-prior_measure.value) if comparable else None
         if delta is not None and not isfinite(delta):delta=None
