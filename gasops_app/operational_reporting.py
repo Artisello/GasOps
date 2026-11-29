@@ -160,7 +160,11 @@ def lines(run):
     if not data:return []
     out=["Giorno gas "+data["gas_day"]+" · fotografia "+data["captured_at"]]
     if "balance" not in data:
-        return out+[data.get("reason","Fotografia operativa non disponibile.")]
+        out.append(data.get("reason","Fotografia operativa non disponibile."))
+        if run.assumptions.get("essential_briefing"):
+            price=price_line(run)
+            if price:out.append(price)
+        return out
     b=data["balance"];e=data["events"]
     quality=b.get("quality") or {}
     qualified=f' · {quality["qualified"]}/{b["expected"]} complete e recenti nel proprio perimetro' if quality else ""
