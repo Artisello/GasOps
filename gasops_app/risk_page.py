@@ -8,13 +8,14 @@ from .agents import MarketContext
 from .italiano import numero
 from .models import Kind, utc_now
 from .risk import RiskSettings, forecast_uncertainty, forecast_error_posterior
+from .risk_bootstrap import build as build_joint_history
 from .risk_view import PRESETS, Stress, compare_stress, gap_distribution, cost_distribution
 from .session import assumptions, fixture, save_assumptions, public_series
 from .visuals import BLUE, ROSE, TEAL, info, kpi_grid, plot, header
 
 
 # Single versioned session key for the risk UI and its integration tests.
-RISK_WORKSPACE_KEY = "risk_workspace_v3"
+RISK_WORKSPACE_KEY = "risk_workspace_v4"
 
 
 def _graph(title,unit):
@@ -30,6 +31,9 @@ def _graph(title,unit):
 def _results(result,base,r,unit):
     st.subheader("Risultati della simulazione")
     st.caption(r["scenario"]+" · "+numero(r["settings"]["simulations"],0)+" simulazioni · "+r["analysis_period"])
+    history=r.get("historical_bootstrap")
+    if history:
+        st.caption(f"Bootstrap congiunto · {history['n']}/{history['expected']} mesi · {history['first_period']} – {history['last_period']}. Ripetere gli shock non aumenta lo storico.")
     p=r["probability_deficit"]
     kpi_grid([
         ("Probabilità di carenza",100*p,"%","Quota delle simulazioni con offerta < domanda",1,""),
@@ -106,7 +110,11 @@ def _results(result,base,r,unit):
         st.caption("P05, P50 e P95 · "+unit)
         st.write(r["limitations"])
         st.caption("Deviazione standard domanda: "+numero(r["inputs"]["demand_sd_gwh"])+" "+unit+" · "+r["inputs"]["demand_sd_source"])
-        st.caption("Distribuzione: "+r["inputs"]["shock_family"]+" · correlazione latente offerta/prezzo implicita = "+numero(r["inputs"]["supply_price_latent_correlation"],2)+".")
+        if history:
+            st.caption("Correlazioni empiriche degli errori storici; non stime prospettiche.")
+            st.json(history["correlations"],expanded=False)
+        else:
+            st.caption("Distribuzione: "+r["inputs"]["shock_family"]+" · correlazione latente offerta/prezzo implicita = "+numero(r["inputs"]["supply_price_latent_correlation"],2)+".")
         if r["inputs"]["student_df"] is not None:st.caption("Student-t: "+str(r["inputs"]["student_df"])+" gradi di libertà · scala comune ipotetica.")
         st.caption("Gli shock sui valori centrali non modificano una deviazione standard storica assoluta. Le volatilità relative si applicano ai nuovi valori.")
         with st.expander("Parametri e risultati completi"):
@@ -114,6 +122,10 @@ def _results(result,base,r,unit):
     if view!="Ipotesi e metodo":
         tails=r["deficit_tail_gwh"] if view=="Carenza di gas" else r["gross_cost_tail_eur"]
         if tails:
+            if history:
+                exact=history["exact_empirical_deficit" if view=="Carenza di gas" else "exact_empirical_gross_cost"][level]
+                st.caption("Riferimento esatto sui mesi originali: VaR "+numero(exact["var"])+" · CVaR "+numero(exact["cvar"])+" · massa di coda storica "+numero(exact["tail_sample_mass"],2)+" mesi.")
+                st.warning("Coda storica insufficiente per validare il rischio estremo; le estrazioni replicate non aggiungono evidenza.")
             diagnostic=tails[level]["mc_diagnostics"]
             if diagnostic["status"]=="insufficient_tail_support":
                 st.caption("Coda poco campionata: aumenta le simulazioni per valutare la stabilità del VaR/CVaR.")
@@ -161,6 +173,8 @@ def risk_page(*, auto_demo=False):
     forecast_period=forecast_model=None
     sd=None
     posterior=None
+    joint_history=None
+    history_candidate=None
     sd_source="Ipotesi relativa dell’operatore"
     demand_base=facts.get("demand_gwh")
     if use_forecast:
@@ -193,6 +207,17 @@ def risk_page(*, auto_demo=False):
         st.warning("Offerta non disponibile nella fonte: il valore proposto è ipotetico.")
         supply_base=demand_base if demand_base is not None else 2400.
     p=facts.get("price_eur_mwh")
+    if not use_forecast and origin.name=="Eurostat · Italia" and origin.grain=="monthly":
+        try:
+            history_candidate=build_joint_history(data,context.inspection.usable,context.as_of,facts.get("period"))
+        except (ValueError,TypeError,KeyError) as error:
+            info("Bootstrap storico non disponibile",str(error))
+        if history_candidate is not None:
+            method=st.radio("Metodo",["Parametrico","Bootstrap storico congiunto"],horizontal=True,key="risk_joint_method")
+            if method=="Bootstrap storico congiunto":
+                joint_history=history_candidate
+                st.caption(f"{len(joint_history.dates)}/{joint_history.expected} mesi comuni · Eurostat / ARERA · disponibilità contabile, non rischio fisico.")
+                info("Metodo storico","Shock relativi dei volumi rispetto allo stesso mese dell’anno precedente, variazioni del prezzo rispetto al mese precedente. Terne estratte insieme; i valori centrali sono ipotesi, non previsioni.")
     settings=state.risk
     preset=st.selectbox("Scenario",[*PRESETS,"Personalizzato"],key="risk_preset",
                         help="Lo scenario modifica i valori centrali; il modello resta probabilistico.")
@@ -219,25 +244,27 @@ def risk_page(*, auto_demo=False):
             with st.expander("Volatilità, correlazioni e parametri avanzati"):
                 a,b=st.columns(2)
                 with a:
-                    dv=st.number_input("Volatilità domanda (%)",0.,100.,float(settings.demand_cv*100),disabled=sd is not None or posterior is not None)
+                    dv=st.number_input("Volatilità domanda (%)",0.,100.,float(settings.demand_cv*100),disabled=sd is not None or posterior is not None or joint_history is not None)
                     if sd is not None:
                         st.caption("Deviazione storica: "+numero(sd)+" "+unit)
-                    sv=st.number_input("Volatilità offerta (%)",0.,100.,float(settings.supply_cv*100))
-                    pv=st.number_input("Deviazione standard prezzo (€/MWh)",0.,1000.,float(settings.price_sd))
+                    sv=st.number_input("Volatilità offerta (%)",0.,100.,float(settings.supply_cv*100),disabled=joint_history is not None)
+                    pv=st.number_input("Deviazione standard prezzo (€/MWh)",0.,1000.,float(settings.price_sd),disabled=joint_history is not None)
                 with b:
                     family=st.selectbox("Distribuzione degli shock",["gaussian","student_t"],
                         format_func=lambda x:"Gaussiana" if x=="gaussian" else "Student-t · code pesanti",
-                        index=0 if settings.shock_family=="gaussian" else 1,disabled=posterior is not None)
-                    df=st.number_input("Gradi di libertà Student-t",3,30,settings.student_df,disabled=posterior is not None)
-                    rho_ds=st.slider("Correlazione domanda/offerta",-1.,1.,float(settings.rho_ds),.05)
-                    rho_dp=st.slider("Correlazione domanda/prezzo",-1.,1.,float(settings.rho_dp),.05)
+                        index=0 if settings.shock_family=="gaussian" else 1,disabled=posterior is not None or joint_history is not None)
+                    df=st.number_input("Gradi di libertà Student-t",3,30,settings.student_df,disabled=posterior is not None or joint_history is not None)
+                    rho_ds=st.slider("Correlazione domanda/offerta",-1.,1.,float(settings.rho_ds),.05,disabled=joint_history is not None)
+                    rho_dp=st.slider("Correlazione domanda/prezzo",-1.,1.,float(settings.rho_dp),.05,disabled=joint_history is not None)
                     n=st.select_slider("Simulazioni",options=[1000,10000,25000,50000,100000],
                                        value=settings.simulations if settings.simulations in [1000,10000,25000,50000,100000] else 10000)
                     seed=st.number_input("Seed",0,2**32-1,settings.seed)
             submitted=st.form_submit_button("Esegui simulazione",type="primary",width="stretch")
     fingerprint={"source_fingerprint":data.fingerprint,"forecast_period":forecast_period,
                  "forecast_model":forecast_model,"scenario":preset,
-                 "uncertainty_mode":mode if use_forecast else None}
+                 "uncertainty_mode":mode if use_forecast else None,
+                 "joint_history_sha256":joint_history.metadata()["shock_sha256"] if joint_history is not None else None,
+                 "joint_history_origin":origin.model_dump_json() if joint_history is not None else None}
     if submitted or (auto_demo and RISK_WORKSPACE_KEY not in st.session_state):
         try:
             if preset=="Personalizzato":
@@ -246,7 +273,7 @@ def risk_page(*, auto_demo=False):
                                 price_sd=pv,rho_ds=rho_ds,rho_dp=rho_dp,shock_family=family,student_df=df)
             result,base=compare_stress(float(demand_base) if use_forecast else demand,supply,
                                         price if price_enabled else None,chosen,stress,
-                                        demand_sd=sd,demand_sd_source=sd_source,demand_posterior=posterior)
+                                        demand_sd=sd,demand_sd_source=sd_source,demand_posterior=posterior,joint_history=joint_history)
             base_summary=base.copy()
             result.summary.update({**fingerprint,"source":origin.name,"source_kind":origin.kind.value,
                                    "grain":origin.grain,"source_period":facts.get("period"),
