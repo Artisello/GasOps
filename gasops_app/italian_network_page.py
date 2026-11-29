@@ -563,7 +563,7 @@ def overview_panel():
             previous_day=completed-timedelta(days=1)
             previous=build_status(network,snapshots,_status_state(context,data,now,previous_day),now,
                                   gas_day=previous_day,interruptions=context["interruptions"],policy=policy)
-            morning_projection=project(status,previous,now)
+            morning_projection=project(status,freeze(previous,now,"live_cache",policy),now)
             remember(st.session_state,status,morning_projection)
         else:
             st.session_state.pop(KEY,None)

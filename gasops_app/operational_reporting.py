@@ -3,7 +3,7 @@
 The briefing is an evidence snapshot, not an instruction to dispatch gas.
 No provider refresh, LLM invocation or extra model fit.
 """
-from datetime import date,timedelta
+from datetime import date,timedelta,timezone
 from math import isfinite
 
 from .gas_calendar import closed_gas_day,gas_day_bounds
@@ -68,11 +68,33 @@ def project(status,previous,now):
     day=status.gas_day
     if day!=closed_gas_day(now) or previous.gas_day!=day-timedelta(days=1):
         raise ValueError("Giorni gas non allineati")
+    from .operational_snapshot import projection_id
+    from .temporal_provenance import closed_measure_chronology
+    if now.utcoffset() is None:
+        raise ValueError("Timestamp con fuso richiesto")
+    current_id=getattr(status,"snapshot_id",None)
+    prior_id=getattr(previous,"snapshot_id",None)
+    for item in (status,previous):
+        captured=getattr(item,"captured_at",None)
+        if captured is not None and (captured.utcoffset() is None
+                or captured.astimezone(timezone.utc)!=now.astimezone(timezone.utc)):
+            raise ValueError("Fotografia con acquisizione diversa")
+    policy=getattr(status,"snapshot_policy_id",None)
+    paired=bool(current_id and prior_id)
+    if paired and (not policy or policy!=getattr(previous,"snapshot_policy_id",None)
+                   or status.snapshot_scope!="live_cache" or previous.snapshot_scope!="live_cache"
+                   or status.captured_at is None or previous.captured_at is None):
+        raise ValueError("Fotografie con policy o perimetro incompatibile")
     indicators=[]
     earlier=_indicators(previous)
+    inputs=[]
     for key,(label,measure) in _indicators(status).items():
         current,before=_measure(measure),_measure(earlier[key][1])
-        comparable=_comparable(current,before,day)
+        prior_measure=earlier[key][1]
+        inputs.append({"id":key,**before,"exact_value":str(prior_measure.value) if prior_measure.value is not None else None})
+        comparable=(_comparable(current,before,day)
+                    and all(closed_measure_chronology(m.gas_day,now,m.retrieved_at,m.observed_at) is None
+                            for m in (measure,prior_measure)))
         delta=current["value"]-before["value"] if comparable else None
         if delta is not None and not isfinite(delta):delta=None
         indicators.append({"id":key,"label":label,**current,
@@ -83,9 +105,12 @@ def project(status,previous,now):
     operational=[f for f in status.attention if f.category in ("deviation","capacity","event")]
     ordered=sorted(operational,key=lambda f:({"event":0,"capacity":1,"deviation":2}[f.category],f.id))
     components=[{"id":c.id,"label":c.label,**_measure(c.measure)} for c in status.components]
-    return {"version":VERSION,"status":"available" if status.source_coverage.valid or any(i["value"] is not None for i in indicators) else "unavailable",
+    data={"version":VERSION,"status":"available" if status.source_coverage.valid or any(i["value"] is not None for i in indicators) else "unavailable",
             "captured_at":now.isoformat(),"gas_day":day.isoformat(),"source_status":status.source_status,
-            "snapshot_id":getattr(status,"snapshot_id",None),"snapshot_scope":getattr(status,"snapshot_scope",None),
+            "snapshot_id":current_id,"snapshot_scope":getattr(status,"snapshot_scope",None),
+            "comparison_provenance":{"binding":"paired_frozen" if paired else "unbound",
+                "policy_id":policy if paired else None,"previous_snapshot_id":prior_id,
+                "previous_gas_day":previous.gas_day.isoformat(),"inputs":inputs},
             "balance":{"valid":status.source_coverage.valid,"expected":status.source_coverage.expected,
                        "reconcilable":status.reconcilable,"message":status.balance_message,
                        "quality":getattr(status,"balance_diagnostics",{}),
@@ -103,6 +128,8 @@ def project(status,previous,now):
                       "iip_historical_documented":monitoring.get("iip_historical_documented",0),
                       "documented_count":monitoring.get("documented_count"),"active_event_count":None},
             "limitation":"Solo evidenze già acquisite; perimetro mappato, non bilancio nazionale certificato. Gli scostamenti non dimostrano cause o interruzioni."}
+    data["projection_id"]=projection_id(data)
+    return data
 
 
 def capture(run,store,state,now):
@@ -116,13 +143,15 @@ def capture(run,store,state,now):
     from .gas_data import source_context
     from .operational_acquisition import journal
     from .system_status import build_status,StatusPolicy
-    shared=reusable(state,day,now)
-    if shared is not None:
-        return shared
-    network=load_network_assets()
     policy=StatusPolicy(capacity_pct=state.get("system_capacity_pct",90),
                         deviation_pct=state.get("system_deviation_pct",30),
                         baseline_min_days=state.get("system_baseline_min_days",14))
+    shared=reusable(state,day,now,policy)
+    if shared is not None:
+        return shared
+    if store is None:
+        return {**absent,"reason":"Fotografia verificabile non disponibile: archivio locale non accessibile."}
+    network=load_network_assets()
     with read_view(store) as view:
         window=source_context(network,(),state,now,store=view,first=day-timedelta(days=34),last=day)
         base=dict(state,operational_acquisition=journal(view))
@@ -134,7 +163,7 @@ def capture(run,store,state,now):
                                 interruptions=window["interruptions"],policy=policy,
                                 health_store=view if d==day else None)
         current=freeze(for_day(day),now,"live_cache",policy)
-        return project(current,for_day(day-timedelta(days=1)),now)
+        return project(current,freeze(for_day(day-timedelta(days=1)),now,"live_cache",policy),now)
 
 
 
