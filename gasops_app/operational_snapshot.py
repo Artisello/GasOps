@@ -45,7 +45,7 @@ def freeze(status,now,scope,policy):
     if now.utcoffset() is None or scope not in ("live_cache","bundled_archive"):
         raise ValueError("Invalid snapshot capture")
     if scope=="bundled_archive":
-        status=replace(status,early_warning={},programmed_actual={},revision_reconciliation={},storage_intelligence={},operational_priorities={})
+        status=replace(status,early_warning={},programmed_actual={},revision_reconciliation={},storage_intelligence={},operational_priorities={},cross_source_reconciliation={})
     else:
         from .operational_priorities import build
         status=replace(status,operational_priorities=build(status,now))

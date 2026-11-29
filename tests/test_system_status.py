@@ -117,6 +117,11 @@ def test_lng_sources_are_alternatives_and_storage_level_is_not_a_balance_flow(ne
     assert s.storage_level.value == 100 and s.storage_level.unit == "TWh"
     assert component(s, "withdrawal").value == 20 and component(s, "injection").value == 0
     assert s.source_coverage.valid == 4
+    cross=s.cross_source_reconciliation
+    row=next(r for r in cross["rows"] if r["id"]=="lng")
+    assert row["left"]["value"]=="80" and row["right"]["value"]=="40"
+    assert row["state"]=="not_comparable" and row["delta"] is None
+    assert cross["counts"]["not_comparable"]==3
     state["ALSI_IT"]["result"]["scope"] = "EU"
     assert build_status(network, snaps, state, NOW).lng_sendout.value == 40
 

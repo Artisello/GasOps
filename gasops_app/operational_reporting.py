@@ -117,7 +117,7 @@ def project(status,previous,now):
                        "reconcilable":status.reconcilable,"message":status.balance_message,
                        "quality":getattr(status,"balance_diagnostics",{}),
                        "components":components},
-            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"programmed_actual":getattr(status,"programmed_actual",{}),"revision_reconciliation":getattr(status,"revision_reconciliation",{}),"storage_intelligence":getattr(status,"storage_intelligence",{}),"operational_priorities":getattr(status,"operational_priorities",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
+            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"programmed_actual":getattr(status,"programmed_actual",{}),"revision_reconciliation":getattr(status,"revision_reconciliation",{}),"storage_intelligence":getattr(status,"storage_intelligence",{}),"operational_priorities":getattr(status,"operational_priorities",{}),"cross_source_reconciliation":getattr(status,"cross_source_reconciliation",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
             "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
             "events":{"status":monitoring.get("status","unavailable"),
                       "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
