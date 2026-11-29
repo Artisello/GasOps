@@ -472,9 +472,9 @@ def _open_stress(identifier,day):
     st.switch_page(st.Page(balancing,title="Bilanciamento",icon=":material/balance:",url_path="balancing"))
 
 
-def _status_state(context, saved, now, day):
+def _status_state(context, saved, now, day, *, all_srg=False):
     from .operational_snapshot import state_for_day
-    return state_for_day(context,saved,now,day)
+    return state_for_day(context,saved,now,day,all_srg=all_srg)
 
 
 def _publish_details(result):
@@ -553,11 +553,11 @@ def overview_panel():
         context = _window_context(network,bundled,st.session_state,now,view,anchor-timedelta(days=34),anchor,archive)
         data = {} if archive else dict(st.session_state,operational_acquisition=acquisition.journal(view))
         snapshots = context["snapshots"]
-        state = _status_state(context,data,now,chosen)
+        state = _status_state(context,data,now,chosen,all_srg=not archive)
         status = build_status(network,snapshots,state,now,gas_day=chosen,
                               interruptions=context["interruptions"],policy=policy,health_store=view if chosen is not None else None)
         if chosen is None and not archive:
-            state = _status_state(context,data,now,status.gas_day)
+            state = _status_state(context,data,now,status.gas_day,all_srg=True)
             status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
                                   interruptions=context["interruptions"],policy=policy,health_store=view)
         status=freeze(status,now,"bundled_archive" if archive else "live_cache",policy)
@@ -614,6 +614,7 @@ def overview_panel():
                 _empty_selection(reading)
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
+    system.early_warning(status)
     system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
 

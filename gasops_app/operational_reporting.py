@@ -86,7 +86,7 @@ def project(status,previous,now):
                        "reconcilable":status.reconcilable,"message":status.balance_message,
                        "quality":getattr(status,"balance_diagnostics",{}),
                        "components":components},
-            "indicators":indicators,"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
+            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
             "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
             "events":{"status":monitoring.get("status","unavailable"),
                       "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
@@ -199,6 +199,13 @@ def lines(run):
     out.append(f'Monitoraggio eventi {state} · ENTSOG {e["valid"]}/{e["expected"]} punti/direzioni · IIP {iip}. Totale eventi attivi non determinabile.')
     if e.get("iip_status")=="window_unverified" and e.get("iip_historical_editions"):
         out.append(f'IIP: {e["iip_historical_editions"]} edizioni precedenti consultate · avvisi documentati, non copertura storica certificata.')
+    warning=data.get("early_warning",{})
+    if warning:
+        counts=warning["counts"]
+        out.append(f'Monitor anomalie: {counts["high"]} sopra soglia alta · {counts["watch"]} attenzione · {counts["unknown"]} non valutabili · {counts["normal"]} entro soglia.')
+        for item in [r for r in warning["rows"] if r["state"] in ("high","watch")][:2]:
+            out.append("Screening: "+item["label"]+" · "+numero(float(item["score"]),2,signed=item["score_unit"]=="%")+" "+item["score_unit"]+
+                       (" D−1" if item["rule"]=="d1_pct" else " rispetto ai 7 giorni precedenti"))
     if data["attention_counts"]["quality"]:
         out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
     for item in data["attention"][:2]:
