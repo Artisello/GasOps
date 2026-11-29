@@ -380,6 +380,22 @@ def reference_index(agents, public):
     return codes,{key:next(iter(refs)) for key,refs in aliases.items() if len(refs)==1}
 
 
+def briefing_schema(codes,ids,*,repair=False):
+    """Constrain generation to the exact evidence and sections of this run."""
+    references={"type":"array","items":{"type":"string","enum":list(codes)}}
+    def obj(properties):
+        return {"type":"object","properties":properties,"required":list(properties),
+                "additionalProperties":False}
+    if repair:
+        schema=obj({"interpretation":{"type":"string"},"references":references})
+    else:
+        section=obj({"id":{"type":"string","enum":list(ids)},
+                     "text":{"type":"string"},"references":references})
+        schema=obj({"sections":{"type":"array","items":section}})
+    return {"type":"json_schema","json_schema":{"name":"igor_grounded_briefing",
+                                                "strict":True,"schema":schema}}
+
+
 def normalize_references(raw, aliases):
     if isinstance(raw,str):
         raw=[raw]
