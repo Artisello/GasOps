@@ -8,6 +8,7 @@ from math import isfinite
 
 from .gas_calendar import closed_gas_day
 from .unit_period import REPORT_UNITS, amount_issue, comparable_daily_periods
+from .measure_qualification import classify
 from .models import Agent,Kind
 from .italiano import numero
 
@@ -67,7 +68,6 @@ def project(status,previous,now):
     if day!=closed_gas_day(now) or previous.gas_day!=day-timedelta(days=1):
         raise ValueError("Giorni gas non allineati")
     from .operational_snapshot import projection_id
-    from .temporal_provenance import closed_measure_chronology
     if now.utcoffset() is None:
         raise ValueError("Timestamp con fuso richiesto")
     current_id=getattr(status,"snapshot_id",None)
@@ -93,13 +93,14 @@ def project(status,previous,now):
         expected=REPORT_UNITS[key]
         current_issue=amount_issue(measure.value,measure.unit,expected) if measure.value is not None else None
         prior_issue=amount_issue(prior_measure.value,prior_measure.unit,expected) if prior_measure.value is not None else None
-        comparable=(not current_issue and not prior_issue and _comparable(current,before,day)
-                    and all(closed_measure_chronology(m.gas_day,now,m.retrieved_at,m.observed_at) is None
-                            for m in (measure,prior_measure)))
+        qualification=classify(measure,day,now,expected)
+        prior_qualification=classify(prior_measure,day-timedelta(days=1),now,expected)
+        comparable=(qualification["qualified"] and prior_qualification["qualified"] and _comparable(current,before,day))
         delta=_number(measure.value-prior_measure.value) if comparable else None
         if delta is not None and not isfinite(delta):delta=None
         indicators.append({"id":key,"label":label,**current,
                            "unit_value_issue":current_issue,"d1_unit_value_issue":prior_issue,
+                           "qualification":qualification,"d1_qualification":prior_qualification,
                            "delta_d1":delta,"d1":before if comparable else None})
     # Explicitly document the limited scope; no national event total.
     monitoring=status.event_monitoring
@@ -219,7 +220,8 @@ def lines(run):
             if run.assumptions.get("essential_briefing"):out.append(row["label"]+": non disponibile.")
             continue
         label=row["label"]+": "+numero(row["value"],1)+" "+row["unit"]+" · "+row["period"]+" · "+row["source"]
-        if row.get("unit_value_issue"):label+=" · unità o valore da verificare"
+        if row.get("qualification",{}).get("state")=="review":label+=" · Da verificare"
+        elif row.get("unit_value_issue"):label+=" · unità o valore da verificare"
         if row["period"]!=data["gas_day"]:label+=" · periodo precedente"
         if row["status"]=="estimated":label+=" · stima"
         if row["freshness"]=="stale":label+=" · copia non recente o aggiornamento fallito"
