@@ -131,6 +131,7 @@ class OverviewStatus:
     snapshot_id: str | None = None
     captured_at: datetime | None = None
     snapshot_scope: str | None = None
+    early_warning: dict = field(default_factory=dict)
 
 
 def _stamp(value):
@@ -584,6 +585,27 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
             flags.append("events:stale")
             finding("quality", "GIE IIP · copia degli avvisi non recente", "stale_critical_source", "GIE:IIP",
                 value=Decimal(str((now-acquired).total_seconds()/3600)), threshold=Decimal(str(policy.event_ttl_hours)), unit="ore", retrieved=acquired)
+    # Reuse the same bounded source window. No extra reads or network calls.
+    from .early_warning import screen
+    prev=day-timedelta(days=1)
+    (prior_demand,prior_conventional,prior_power),_= _demand(state,prev,now,inspections,policy)
+    def prior_network(category,direction,code,label,*,aggregate=False):
+        bindings=group(category,direction)
+        m=_network_measure(bindings,observations,snapshots,prev,now,policy,code,label,
+                           network=network if aggregate else None)
+        if m.value is not None and any(b.point_direction in failed_points for b in bindings):
+            m=replace(m,freshness="stale")
+        return m
+    prior_lng=(_inventory(state,"ALSI","sendout_gwh_d",prev,now,policy)
+               if lng.source_id=="GIE:ALSI:IT" else
+               prior_network("lng","entry","ENTSOG:LNG-entry","ENTSOG · terminali GNL"))
+    prior={"demand":prior_demand,"conventional":prior_conventional,"power":prior_power,
+           "imports":prior_network("entry","entry","ENTSOG:border-entry","ENTSOG · frontiere",aggregate=True),
+           "lng":prior_lng,"exports":prior_network("entry","exit","ENTSOG:border-exit","ENTSOG · frontiere in uscita")}
+    withdrawal_history={d:_inventory(state,"AGSI+","withdrawal_gwh_d",d,now,policy)
+                        for d in (day-timedelta(days=n) for n in range(1,8))}
+    early_warning=screen(day,now,{**measures,"demand":demand},prior,withdrawal_history,
+                         deviation_pct=policy.deviation_pct)
     used = [m for m in (*measures.values(), storage, forecast) if m.value is not None]
     retrieved = [m.retrieved_at for m in used if m.retrieved_at]
     observed = [m.observed_at for m in used]
@@ -594,4 +616,4 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         "partial" if balance_diagnostics["qualified"] < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
         tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
-        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics)
+        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning)
