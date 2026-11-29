@@ -451,8 +451,10 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             if at:records.append(("dedicated_view_request",{"at":at,"outcome":"completed_unverified"}))
         if key=="weather":
             from .weather_source import STATE
-            at=state.get(STATE,{}).get("attempted")
-            if at:records.append(("weather_batch",{"at":at,"outcome":"completed_unverified"}))
+            weather=state.get(STATE,{})
+            kind="era5" if name=="Open-Meteo · ERA5" else "forecast"
+            at=weather.get("attempts",{}).get(kind) if "attempts" in weather else weather.get("attempted")
+            if at:records.append(("weather_"+kind,{"at":at,"outcome":"completed_unverified"}))
         rows[-1].update(acquisition_diagnostic(now,*records))
         from .source_hydration import HYDRATED
         restored_key={"Eurostat · consumo":"monthly","ENTSOG · prelievi":"daily","GIE · AGSI+":"AGSI+",
