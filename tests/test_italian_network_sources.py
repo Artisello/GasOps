@@ -90,7 +90,8 @@ def test_loader_pagination_merges_revisions_across_pages_and_preserves_timezone(
     monkeypatch.setattr(src,"retrieve",fake)
     result=src.load_point(None,binding,DAY,DAY,now=NOW)
     assert len(calls) == 2 and result.records[0].value == 3 and len(result.records[0].revisions) == 201
-    assert not result.partial
+    assert result.partial and result.partial_reasons==("page_vintage_unverified",)
+    assert result.acquisition_mode=="fresh_sequence" and len(result.page_manifest)==2
     assert calls[0]["params"]["timeZone"] == "CET" and "timezone" not in calls[0]["params"]
     assert calls[0]["attempts"] == 1 and calls[0]["max_bytes"] == 2_000_000
     with pytest.raises(ValueError):
@@ -233,7 +234,7 @@ def test_later_page_rate_limit_retains_first_page_and_stops(monkeypatch,binding,
     assert src.decode_snapshot(src.encode_snapshot(result))==result
 
 
-@pytest.mark.parametrize("total,expected_calls,partial",[(200,1,False),(400,2,False),(600,3,False),(601,3,True)])
+@pytest.mark.parametrize("total,expected_calls,partial",[(200,1,False),(400,2,True),(600,3,True),(601,3,True)])
 def test_full_page_stops_only_on_verified_total(monkeypatch,binding,total,expected_calls,partial):
     calls=[]
     def fake(store,**kw):
@@ -245,6 +246,8 @@ def test_full_page_stops_only_on_verified_total(monkeypatch,binding,total,expect
     monkeypatch.setattr(src,"retrieve",fake)
     result=src.load_point(None,binding,DAY,DAY,now=NOW)
     assert len(calls)==expected_calls and result.partial is partial and not result.failed
+    assert ("pagination_unverified" in result.partial_reasons)==(total>600)
+    assert ("page_vintage_unverified" in result.partial_reasons)==(expected_calls>1)
 
 
 @pytest.mark.parametrize("meta",[

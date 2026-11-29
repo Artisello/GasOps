@@ -45,27 +45,48 @@ def _daily_rank(bundle,now,inspections):
     return (values.index[-1].date() if not values.empty else date.min,len(values),bundle.origin.retrieved_at)
 
 
+def _weather_rank(item,kind,now):
+    """Rank actual complete target days; never merge different forecast vintages."""
+    import math
+    at=item.get("acquired")
+    if at is None or at.utcoffset() is None or at>now:return None
+    today=now.astimezone(ROME).date()
+    first,last=(today-timedelta(days=20),today-timedelta(days=7)) if kind=="era5" else (today+timedelta(days=1),today+timedelta(days=7))
+    frame=item["frame"].loc[str(first):str(last)]
+    if frame.index.has_duplicates:return None
+    valid=[d.date() for d,r in frame.iterrows()
+           if math.isfinite(float(r.temperature_c)) and math.isfinite(float(r.hdd))]
+    if not valid:return None
+    usable=not item.get("failed") and (kind!="forecast" or now-at<=timedelta(hours=12))
+    return (usable,len(valid),max(valid),at)
+
+
 def _weather(store,kind,now):
     from .weather_gas import hourly_weather
     today=now.astimezone(ROME).date()
     prefix=f"weather-gas-v2-{kind}-"
     expected=(today-timedelta(days=20),today-timedelta(days=7)) if kind=="era5" else (today+timedelta(days=1),today+timedelta(days=7))
+    best=None;rank=None;budget=4_000_000
     # Exact known prefix and bounded metadata search; no arbitrary cache keys.
     for key,_,size in store.cached_entries(prefix,limit=8):
         try:
             suffix=key[len(prefix):]
             if len(suffix)!=21 or suffix[10]!="-":continue
             first,last=date.fromisoformat(suffix[:10]),date.fromisoformat(suffix[11:])
-            if not 0<=(last-first).days<=366 or last<expected[0] or first>expected[1] or size>2_000_000:continue
-            raw=_raw(store,key,now,2_000_000)
+            if not 0<=(last-first).days<=366 or last<expected[0] or first>expected[1] or size>min(2_000_000,budget):continue
+            raw=_raw(store,key,now,min(2_000_000,budget))
             if raw is None:continue
             text,at=raw
+            budget-=len(text.encode("utf-8"))
             if kind=="era5" and last>at.astimezone(ROME).date()-timedelta(days=7):continue
             frame,at,cached,failed=hourly_weather(text,at,first=first,last=last,cached=True)
-            return {"frame":frame,"acquired":at,"cached":cached,"failed":failed}
+            item={"frame":frame,"acquired":at,"cached":cached,"failed":failed}
+            candidate=_weather_rank(item,kind,now)
+            if candidate is not None and (rank is None or candidate>rank):
+                best,rank=item,candidate
         except ERRORS:
             continue
-    return None
+    return best
 
 
 def hydrate(state,store,now,*,inspections=None):
@@ -141,7 +162,13 @@ def hydrate(state,store,now,*,inspections=None):
             for kind in ("era5","forecast"):
                 try:
                     item=_weather(store,kind,now)
-                    if item and (kind not in weather or weather[kind]["acquired"]>now or item["acquired"]>weather[kind]["acquired"]):
+                    prior=weather.get(kind)
+                    old=_weather_rank(prior,kind,now) if prior else None
+                    rank=_weather_rank(item,kind,now) if item else None
+                    if rank is not None and (old is None or rank>old):
+                        # Preserve a known later failed refresh: restoration is not reachability.
+                        if prior and prior.get("failed"):
+                            item={**item,"failed":True}
                         weather[kind]=item
                         hydrated.add(kind)
                 except ERRORS:pass

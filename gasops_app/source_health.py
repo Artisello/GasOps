@@ -287,9 +287,9 @@ def _arera_health(state,now,inspections):
     at=prices.source.retrieved_at
     if original["latest"] and original["acquired"] and (latest.isoformat(),at)<(original["latest"],stamp(original["acquired"])):
         return original
-    # Monthly refresh is a joint Eurostat/ARERA batch, not a standalone ARERA probe.
+    # A joint monthly refresh failure does not identify which provider failed.
     return {**row("ARERA · CMEM,m","Italia","Osservato",vals,months(latest),now,
-               acquired=at,cached=True,age_limit=timedelta(days=93),period_limit=end,
+               acquired=at,cached=True,failed=prices.source.refresh_failed,age_limit=timedelta(days=93),period_limit=end,
                note="Cache ufficiale ARERA indipendente dal bilancio Eurostat; ultimi 6 mesi disponibili"),
             "restored_from_cache":True}
 
