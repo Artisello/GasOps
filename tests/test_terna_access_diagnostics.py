@@ -248,3 +248,26 @@ def test_historical_assistant_lookup_does_not_replace_current_snapshot(monkeypat
     assert state[market.CACHE]["power"] is current
     assert state[market.CACHE]["power_day"]["last"]==historical
     assert next(r for r in session_health(state,NOW) if r["source"]=="Terna · generazione termica")["valid"]==14
+
+
+
+def test_http_200_with_invalid_schema_retains_transport_success(monkeypatch):
+    day=power.latest_day(NOW)
+    monkeypatch.setattr(power,"get_token",lambda *_:"fixture-token")
+    monkeypatch.setattr(power,"_json_request",lambda *a,**kw:{})
+    with pytest.raises(power.TernaBatchError) as err:
+        power.load_power("id","secret",day,day,now=NOW)
+    assert all(r["http_status"]==200 and r["outcome"]=="failed"
+               for r in err.value.diagnostics.values())
+
+
+def test_short_manual_view_does_not_replace_full_current_assistant_window(monkeypatch):
+    from datetime import timedelta
+    from gasops_app import briefing_market_sources as market
+    end=power.latest_day(NOW)
+    current=_assistant_power(end-timedelta(days=13),end,NOW)
+    short=_assistant_power(end,end,NOW)
+    state={market.CACHE:{"power":current},"terna_power_v1":{"power":short}}
+    monkeypatch.setattr(market,"load_power",lambda *a,**kw:pytest.fail("Unexpected data call"))
+    market.collect_market_sources(None,None,NOW,state,terna=("id","secret"),only={"Terna · elettricità"},clock=lambda:NOW)
+    assert state[market.CACHE]["power"] is current

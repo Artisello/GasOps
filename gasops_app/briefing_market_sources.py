@@ -225,11 +225,16 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         end=day or latest_day(now)
         if end>latest_day(now):
             raise ValueError("Giorno elettrico non concluso")
-        for p in (live_power,prior.get(power_key),prior.get("power")):
+        # Prefer the assistant's full current window over a shorter manual
+        # view; preserve partial evidence if no authenticated refresh is possible.
+        for p in (prior.get(power_key),live_power,prior.get("power")):
             if p and fresh(p):
                 try:
                     # Do not let yesterday's window suppress a new publication.
-                    if day is None and str(p.get("last",""))!=end.isoformat():
+                    if day is None and can_call and (
+                            str(p.get("last",""))!=end.isoformat()
+                            or not p.get("first")
+                            or str(p["first"])>(end-timedelta(days=13)).isoformat()):
                         continue
                     return power_context(p,clock(),day=day),p,False
                 except (ValueError,TypeError,KeyError):

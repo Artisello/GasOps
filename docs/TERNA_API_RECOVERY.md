@@ -25,3 +25,5 @@ Seven new focused offline regression cases cover both denied services, mixed HTT
 ## Assistant / source-health follow-up
 
 Current assistant acquisition now requests the same bounded 14-day window (two service calls, larger range), and records its scoped diagnostics only after a real current-window attempt. Source health can use its existing API-generated session snapshot without another request. Per metric it selects one snapshot by latest covered day, then coverage and acquisition timestamp; it does not merge vintages. Historical lookups keep a separate single-session snapshot and cannot replace current coverage. No new persistence, credential handling, endpoint, or live verification. Three additional offline cases.
+
+HTTP 200 is retained when a response was obtained but its schema fails validation, with outcome still failed. The assistant prefers its complete current-window request to a short manual view, while unauthenticated reads can reuse existing valid session evidence. Two additional regression cases.

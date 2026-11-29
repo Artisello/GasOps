@@ -200,9 +200,9 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
     except requests.RequestException as error:
         raise SourceUnavailable(f"Terna · {_SERVICES[url]}: connessione non riuscita.",code=acquisition_diagnostic_fields(error)["reason_code"]) from None
     except (UnicodeError,ValueError) as error:
-        raise SourceUnavailable(f"Terna · {_SERVICES[url]}: risposta non valida.",code=acquisition_diagnostic_fields(error)["reason_code"]) from None
+        raise SourceUnavailable(f"Terna · {_SERVICES[url]}: risposta non valida.",code=acquisition_diagnostic_fields(error)["reason_code"],http_status=200) from None
     if not isinstance(payload,dict):
-        raise SourceUnavailable("Terna: risposta non riconosciuta.")
+        raise SourceUnavailable("Terna: risposta non riconosciuta.",code="schema_invalid_shape",http_status=200)
     return payload
 
 
@@ -320,8 +320,10 @@ def load_power(client,secret,first,last,*,now=None):
     for kind,url,filters in (("generation",GEN,{"type":list(SOURCES)}),
                              ("load",LOAD,{"biddingZone":"Italy"})):
         service=_SERVICES[url]
+        response_ok=False
         try:
             payload=_json_request("GET",url,params={**params,**filters},headers=headers)
+            response_ok=True
             part=parse_power(payload,kind,first,last)
             rows.extend(part)
             complete=all(r["gwh"] is not None for r in part)
@@ -331,6 +333,8 @@ def load_power(client,secret,first,last,*,now=None):
             notes.append(str(error) if safe else f"Terna · {service}: copertura o schema non validabile.")
             outcome="deferred" if getattr(error,"diagnostic_code",None)=="deferred" else "failed"
             diagnostics[service]=service_diagnostic(service,now,error=error,outcome=outcome)
+            if response_ok:
+                diagnostics[service]["http_status"]=200
             if isinstance(error,TernaHTTPError) and error.status in (401,429):
                 if kind=="generation":
                     diagnostics["Total Load"]=service_diagnostic("Total Load",now,outcome="deferred")
