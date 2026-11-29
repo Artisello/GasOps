@@ -7,7 +7,7 @@ import streamlit as st
 from .agents import MarketContext
 from .italiano import numero
 from .models import Kind, utc_now
-from .risk import RiskSettings, forecast_uncertainty
+from .risk import RiskSettings, forecast_uncertainty, forecast_error_posterior
 from .risk_view import PRESETS, Stress, compare_stress, gap_distribution, cost_distribution
 from .session import assumptions, fixture, save_assumptions, public_series
 from .visuals import BLUE, ROSE, TEAL, info, kpi_grid, plot, header
@@ -102,10 +102,19 @@ def _results(result,base,r,unit):
         st.caption("P05, P50 e P95 · "+unit)
         st.write(r["limitations"])
         st.caption("Deviazione standard domanda: "+numero(r["inputs"]["demand_sd_gwh"])+" "+unit+" · "+r["inputs"]["demand_sd_source"])
-        st.caption("Correlazioni gaussiane ipotetiche; correlazione latente offerta/prezzo implicita = "+numero(r["inputs"]["supply_price_latent_correlation"],2)+".")
+        st.caption("Distribuzione: "+r["inputs"]["shock_family"]+" · correlazione latente offerta/prezzo implicita = "+numero(r["inputs"]["supply_price_latent_correlation"],2)+".")
+        if r["inputs"]["student_df"] is not None:st.caption("Student-t: "+str(r["inputs"]["student_df"])+" gradi di libertà · scala comune ipotetica.")
         st.caption("Gli shock sui valori centrali non modificano una deviazione standard storica assoluta. Le volatilità relative si applicano ai nuovi valori.")
         with st.expander("Parametri e risultati completi"):
             st.json({"scenario":r,"base":base},expanded=False)
+    if view!="Ipotesi e metodo":
+        tails=r["deficit_tail_gwh"] if view=="Carenza di gas" else r["gross_cost_tail_eur"]
+        if tails:
+            diagnostic=tails[level]["mc_diagnostics"]
+            if diagnostic["status"]=="insufficient_tail_support":
+                st.caption("Coda poco campionata: aumenta le simulazioni per valutare la stabilità del VaR/CVaR.")
+            else:
+                st.caption("Variabilità Monte Carlo per blocchi (SE indicativa): VaR "+numero(diagnostic["var_block_se"])+" · CVaR "+numero(diagnostic["cvar_block_se"])+". Non include rischio di modello.")
     st.download_button("Scarica simulazione JSON",json.dumps({"scenario":r,"base":base},ensure_ascii=False,indent=2,allow_nan=False),
                        "igor-risk.json","application/json",key="risk_export")
 
@@ -143,6 +152,7 @@ def risk_page(*, auto_demo=False):
     use_forecast=st.checkbox("Parti dalla prossima previsione della domanda",key="risk_forecast")
     forecast_period=forecast_model=None
     sd=None
+    posterior=None
     sd_source="Ipotesi relativa dell’operatore"
     demand_base=facts.get("demand_gwh")
     if use_forecast:
@@ -154,12 +164,20 @@ def risk_page(*, auto_demo=False):
         point=projection.points[0]
         forecast_period,forecast_model=point.period,projection.model
         demand_base=point.estimate
-        sd,count=forecast_uncertainty(projection)
         st.caption("Previsione: "+forecast_period+" · "+forecast_model+" · offerta e prezzo restano ipotesi.")
-        if sd is not None:
-            sd_source=f"Deviazione standard di {count} errori storici a un passo ({forecast_model}); bias non corretto"
-        else:
-            st.warning("Meno di 20 errori validi: usa la volatilità ipotetica.")
+        mode=st.selectbox("Incertezza della domanda",["Bayes · errori previsionali","Deviazione storica","Volatilità ipotetica"],key="risk_forecast_uncertainty")
+        if mode=="Bayes · errori previsionali":
+            posterior,count=forecast_error_posterior(projection,origin.grain,facts.get("period"),forecast_period)
+            if posterior is not None:
+                sd_source=f"Posterior predittivo t · {count} errori maturati · bias corretto"
+                st.caption("Correzione bias: "+numero(posterior.mean,signed=True)+" "+unit+" · SD predittiva: "+numero(posterior.predictive_sd)+" "+unit+".")
+            else:
+                st.warning("Posterior non disponibile: usa la volatilità ipotetica. Servono almeno 20 errori univoci a un passo e varianza positiva.")
+        elif mode=="Deviazione storica":
+            sd,count=forecast_uncertainty(projection)
+            if sd is not None:
+                sd_source=f"Deviazione standard di {count} errori storici a un passo ({forecast_model}); bias non corretto"
+            else:st.warning("Meno di 20 errori validi: usa la volatilità ipotetica.")
     if demand_base is None:
         st.warning("Domanda assente: inserisci un valore ipotetico.")
     supply_base=facts.get("supply_gwh")
@@ -193,12 +211,16 @@ def risk_page(*, auto_demo=False):
             with st.expander("Volatilità, correlazioni e parametri avanzati"):
                 a,b=st.columns(2)
                 with a:
-                    dv=st.number_input("Volatilità domanda (%)",0.,100.,float(settings.demand_cv*100),disabled=sd is not None)
+                    dv=st.number_input("Volatilità domanda (%)",0.,100.,float(settings.demand_cv*100),disabled=sd is not None or posterior is not None)
                     if sd is not None:
                         st.caption("Deviazione storica: "+numero(sd)+" "+unit)
                     sv=st.number_input("Volatilità offerta (%)",0.,100.,float(settings.supply_cv*100))
                     pv=st.number_input("Deviazione standard prezzo (€/MWh)",0.,1000.,float(settings.price_sd))
                 with b:
+                    family=st.selectbox("Distribuzione degli shock",["gaussian","student_t"],
+                        format_func=lambda x:"Gaussiana" if x=="gaussian" else "Student-t · code pesanti",
+                        index=0 if settings.shock_family=="gaussian" else 1,disabled=posterior is not None)
+                    df=st.number_input("Gradi di libertà Student-t",3,30,settings.student_df,disabled=posterior is not None)
                     rho_ds=st.slider("Correlazione domanda/offerta",-1.,1.,float(settings.rho_ds),.05)
                     rho_dp=st.slider("Correlazione domanda/prezzo",-1.,1.,float(settings.rho_dp),.05)
                     n=st.select_slider("Simulazioni",options=[1000,10000,25000,50000,100000],
@@ -206,27 +228,28 @@ def risk_page(*, auto_demo=False):
                     seed=st.number_input("Seed",0,2**32-1,settings.seed)
             submitted=st.form_submit_button("Esegui simulazione",type="primary",width="stretch")
     fingerprint={"source_fingerprint":data.fingerprint,"forecast_period":forecast_period,
-                 "forecast_model":forecast_model,"scenario":preset}
-    if submitted or (auto_demo and "risk_workspace_v2" not in st.session_state):
+                 "forecast_model":forecast_model,"scenario":preset,
+                 "uncertainty_mode":mode if use_forecast else None}
+    if submitted or (auto_demo and "risk_workspace_v3" not in st.session_state):
         try:
             if preset=="Personalizzato":
                 stress=Stress(demand_pct=dp,supply_pct=sp,price_delta=pp)
             chosen=RiskSettings(simulations=n,seed=seed,demand_cv=dv/100,supply_cv=sv/100,
-                                price_sd=pv,rho_ds=rho_ds,rho_dp=rho_dp)
+                                price_sd=pv,rho_ds=rho_ds,rho_dp=rho_dp,shock_family=family,student_df=df)
             result,base=compare_stress(float(demand_base) if use_forecast else demand,supply,
                                         price if price_enabled else None,chosen,stress,
-                                        demand_sd=sd,demand_sd_source=sd_source)
+                                        demand_sd=sd,demand_sd_source=sd_source,demand_posterior=posterior)
             base_summary=base.copy()
             result.summary.update({**fingerprint,"source":origin.name,"source_kind":origin.kind.value,
                                    "grain":origin.grain,"source_period":facts.get("period"),
                                    "analysis_period":forecast_period or facts.get("period") or "Periodo ipotetico",
                                    "stress":stress.model_dump(mode="json"),"executed_at":utc_now().isoformat()})
-            st.session_state["risk_workspace_v2"]={"result":result,"base":base_summary}
+            st.session_state["risk_workspace_v3"]={"result":result,"base":base_summary}
             save_assumptions(state.model_copy(update={"risk":chosen}))
         except (ValueError,ArithmeticError) as error:
-            st.session_state.pop("risk_workspace_v2",None)
+            st.session_state.pop("risk_workspace_v3",None)
             st.error("Simulazione non eseguita: "+str(error))
-    saved=st.session_state.get("risk_workspace_v2")
+    saved=st.session_state.get("risk_workspace_v3")
     if not saved:
         st.caption("Il risultato apparirà qui dopo il calcolo.")
         return
