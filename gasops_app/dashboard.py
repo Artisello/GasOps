@@ -384,7 +384,7 @@ def _briefing_panel(selection) -> None:
             actual_ai=run.mode=="LLM-assisted" and bool(run.interpretation)
             st.markdown("**Ultimo bollettino generato**")
             from .ai_attribution import mode_label
-            mode=mode_label(run)
+            mode=mode_label(run) if actual_ai else "Calcoli locali"
             st.caption(" · ".join((local_time(run.finished_at),run.source.name,_briefing_period(run),mode)))
             if run.source.kind==Kind.SYNTHETIC:
                 st.caption("Simulazione · dati fittizi.")

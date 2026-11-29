@@ -1,6 +1,12 @@
 name: I.G.O.R. dependency vulnerability audit
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - requirements.txt
+      - .github/workflows/security-audit.yml
+      - scripts/security_acceptance.py
+      - tests/test_security_acceptance.py
 permissions:
   contents: read
 jobs:
@@ -14,14 +20,41 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
-      - run: python -m pip check
-      - run: python -m pip install pip-audit
-      - run: python -m pip_audit --strict --progress-spinner off --format json --output dependency-audit.json
+      - name: Install isolated application environment
+        id: application
+        run: |
+          python -m venv "$RUNNER_TEMP/gasops-app"
+          "$RUNNER_TEMP/gasops-app/bin/python" -m pip install -r requirements.txt
+          "$RUNNER_TEMP/gasops-app/bin/python" -m pip check
+          "$RUNNER_TEMP/gasops-app/bin/python" -m pip list --format=json > security-resolved.json
+          "$RUNNER_TEMP/gasops-app/bin/python" -m pip list --format=freeze > security-resolved.txt
+      - name: Install isolated auditor
+        id: auditor
+        run: |
+          python -m venv "$RUNNER_TEMP/gasops-auditor"
+          "$RUNNER_TEMP/gasops-auditor/bin/python" -m pip install pip-audit==2.10.1
+      - name: Audit exact resolved application versions
+        id: scan
+        run: |
+          set +e
+          "$RUNNER_TEMP/gasops-auditor/bin/python" -m pip_audit --strict --no-deps --disable-pip \
+            -r security-resolved.txt --progress-spinner off --format json --output dependency-audit.json
+          code=$?
+          set -e
+          printf '%s\n' "$code" > security-scan-exit.txt
+          exit "$code"
+      - name: Verify coverage and classify security evidence
+        if: always()
+        run: python -m scripts.security_acceptance --sha "$(git rev-parse HEAD)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: dependency-audit
-          path: dependency-audit.json
-          if-no-files-found: ignore
+          path: |
+            dependency-audit.json
+            security-resolved.json
+            security-resolved.txt
+            security-scan-exit.txt
+            security-acceptance.json
+          if-no-files-found: warn
           retention-days: 7

@@ -24,7 +24,7 @@ class Response:
         yield json.dumps({"model":"vendor/model-free","choices":[{"message":{"content":json.dumps({"interpretation":"Consumo 100 GWh.","references":["S99" if self.invalid else "market_intelligence"]})}}]}).encode()
 
 def run():
-    return Run(question="Consumo?",source=Origin(name="Fixture",kind=Kind.SYNTHETIC,grain="daily",fields=(),description="fixture"),
+    return Run(question="Consumo?",source=Origin(name="Fixture",kind=Kind.SYNTHETIC,grain="daily",fields=(),description="fixture",retrieved_at=datetime(2026,11,29,tzinfo=timezone.utc)),
                input_sha256="fixture",assumptions={})
 
 @pytest.mark.parametrize("invalid",[False,True])
