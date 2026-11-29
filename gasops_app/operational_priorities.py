@@ -68,6 +68,12 @@ def build(status,now):
             "Verificare programma pubblicato e flusso confermato; non è settlement.",
             "program:"+r["point_direction"]+":"+r["basis"],period=day,source_id="ENTSOG")
     for r in getattr(status,"revision_reconciliation",{}).get("rows",[]):
+        lineage=r.get("lineage") or {}
+        if lineage.get("older_conflicts"):
+            add(point(r["infrastructure_id"],r["direction"]),"revision",0,
+                r["label"]+" · "+r["direction"],r["indicator"]+" · conflitto nelle edizioni precedenti conservate",
+                "Verificare la sequenza originale; il confronto più recente non risolve il conflitto precedente.",
+                "revision-lineage:"+r["point_direction"]+":"+r["indicator"],period=day,source_id="ENTSOG")
         if r["state"] not in ("conflict","missing","value_changed","status_changed"):continue
         add(point(r["infrastructure_id"],r["direction"]),"revision",0 if r["state"]=="conflict" else 3,
             r["label"]+" · "+r["direction"],r["indicator"]+" · "+r["reason"].replace("_"," "),
