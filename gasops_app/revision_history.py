@@ -6,6 +6,7 @@ from datetime import date
 from .italian_network_sources import encode_snapshot,decode_snapshot,timestamp
 from .indicator_qualification import covering_copies
 from .italian_network import verified_bindings
+from .temporal_provenance import fresh_sequence_valid,edition_end
 
 LOG=logging.getLogger(__name__)
 MAX_READ_BYTES=8_000_000
@@ -14,8 +15,8 @@ MAX_READ_BYTES=8_000_000
 def retain(store,snapshot):
     if snapshot.cached or snapshot.failed or not hasattr(store,"retain_entsog_edition"):return False
     if snapshot.partial and (not snapshot.partial_reasons or
-        not set(snapshot.partial_reasons)<={"unaligned_record","conflicting_record"}):return False
-    if any(o.retrieved_at!=snapshot.acquired for o in snapshot.records):return False
+        not set(snapshot.partial_reasons)<={"unaligned_record","conflicting_record","page_vintage_unverified"}):return False
+    if not fresh_sequence_valid(snapshot):return False
     try:
         return store.retain_entsog_edition(snapshot.point_direction,snapshot.first,snapshot.last,
                                           snapshot.acquired,encode_snapshot(snapshot))
@@ -42,7 +43,8 @@ def previous(store,network,snapshots,day,now):
                 if (s.point_direction!=b.point_direction or s.first!=date.fromisoformat(first)
                     or s.last!=date.fromisoformat(last) or s.acquired!=timestamp(at)
                     or not s.first<=day<=s.last or s.acquired>=current[0].acquired
-                    or s.cached or s.failed or any(o.retrieved_at!=s.acquired or
+                    or s.cached or s.failed or not fresh_sequence_valid(s)
+                    or edition_end(s)>=current[0].acquired or any(
                         o.point_direction!=b.point_direction or o.infrastructure_id!=b.infrastructure_id
                         or o.mapping_confidence!="confirmed" for o in s.records)):
                     raise ValueError("Edition identity mismatch")

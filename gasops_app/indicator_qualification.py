@@ -6,6 +6,7 @@ Callers retain their own publication, cutoff, TTL and calculation checks.
 from datetime import datetime
 from decimal import Decimal
 from .gas_calendar import gas_day_bounds
+from .temporal_provenance import edition_end,record_vintage_valid
 
 LOCAL={"unaligned_record":"unaligned","conflicting_record":"conflict"}
 SUPPORTED={"Physical Flow","Nomination","Renomination"}
@@ -28,6 +29,9 @@ def copy_blockers(copy,day,indicators):
     names=set(indicators)
     if not names or not copy.first<=day<=copy.last:return ("scope_unverified",)
     if copy.failed:return ("refresh_failed",)
+    if getattr(copy,"page_manifest",()) and not record_vintage_valid(copy):
+        return ("page_provenance_invalid",)
+    if len(getattr(copy,"page_manifest",()))>1:return ("page_vintage_unverified",)
     reasons=set(getattr(copy,"partial_reasons",()) or ())
     records=copy.records
     if not copy.partial and reasons:return ("inconsistent_copy_metadata",)
@@ -62,7 +66,8 @@ def copy_blockers(copy,day,indicators):
 
 
 def covering_copies(snapshots,point,day,now):
-    eligible=[s for s in snapshots if s.point_direction==point and s.first<=day<=s.last and s.acquired<=now]
+    eligible=[s for s in snapshots if s.point_direction==point and s.first<=day<=s.last
+              and edition_end(s) is not None and edition_end(s)<=now]
     latest=max((s.acquired for s in eligible),default=None)
     return tuple(s for s in eligible if s.acquired==latest)
 

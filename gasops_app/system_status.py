@@ -276,7 +276,10 @@ def _demand(state, day, now, inspections, policy):
         values = [_number(frame.loc[pd.Timestamp(day), f]) for f in fields]
         if any(v is None for v in values):
             return missing(len(fields))
-        retrieved = state.get("srg_window_acquisitions",{}).get(day,source.retrieved_at)
+        from .temporal_provenance import srg_acquired
+        retrieved=srg_acquired(flags.iloc[0] if len(flags)==1 else "",
+                               state.get("srg_window_acquisitions",{}).get(day,source.retrieved_at),now)
+        if retrieved is None or retrieved>now:return missing(len(fields))
         failed = state.get("operational_connections",{}).get("srg",{}).get("failed")
         stale=bool(failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours))
         notes=("Perimetro SRG, non domanda nazionale certificata",)

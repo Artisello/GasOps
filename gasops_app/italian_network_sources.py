@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import re
+from hashlib import sha256
 
 from .entsog import URL, SOURCE, _start, _last_completed, gas_timestamp
 from .entsog_network import INDICATORS, _amount, query_params
@@ -80,6 +81,8 @@ class Snapshot:
     refresh_reason_code: str | None = None
     refresh_http_status: int | None = None
     partial_reasons: tuple[str, ...] = ()
+    page_manifest: tuple[dict, ...] = ()
+    acquisition_mode: str = "legacy"
 
 
 def parse_observations(items, binding, first, last, acquired):
@@ -160,7 +163,7 @@ def coalesce_records(records):
             observed_at=revision["observed_at"], source_id=revision["source_id"],
             publication_status=combine_status(r["publication_status"] for r in latest), revisions=tuple(revisions),
             source_period_from=revision["source_period_from"], source_period_to=revision["source_period_to"],
-            retrieved_at=max(r.retrieved_at for r in rows)))
+            retrieved_at=min(r.retrieved_at for r in rows if any(v in r.revisions for v in latest))))
     return tuple(combined)
 
 
@@ -184,7 +187,8 @@ def parse_point_page(text, binding, first, last, acquired, *, offset=0, cached=F
         raise SourceSchemaError("Nessuna pubblicazione restituita")
     return {"records":parse_observations(items,binding,first,last,acquired),"count":len(items),
             "total":total,"acquired":acquired,"cached":cached,"failed":failed,
-            "count_verified":meta.get("count") is not None and (offset==0 or meta.get("offset") is not None)}
+            "count_verified":meta.get("count") is not None and (offset==0 or meta.get("offset") is not None),
+            "payload_sha256":sha256(text.encode("utf-8")).hexdigest()}
 
 
 def complete_point_pages(pages):
@@ -198,10 +202,17 @@ def complete_point_pages(pages):
     return {p["total"] for p in pages.values()}=={counts}
 
 
+def page_manifest(pages):
+    return tuple({"offset":offset,"acquired_at":page["acquired"].isoformat(),
+                  "sha256":page.get("payload_sha256"),"count":page["count"],"total":page["total"]}
+                 for offset,page in sorted(pages.items()))
+
+
 def point_partial_reasons(pages,records):
     """Explain response-level quality independently of flowStatus."""
     reasons=[]
     if not complete_point_pages(pages):reasons.append("pagination_unverified")
+    if len(pages)>1:reasons.append("page_vintage_unverified")
     if any(p.get("failed") for p in pages.values()):reasons.append("page_refresh_failed")
     if any(o.quality_status=="unaligned" for o in records):reasons.append("unaligned_record")
     if any(o.quality_status=="conflict" for o in records):reasons.append("conflicting_record")
@@ -257,15 +268,16 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
         partial = True
     if any(o.indicator in CAPACITIES and o.gas_day is None for o in records):
         warnings.append("Le capacità mantengono gli intervalli originali della fonte")
+    assembled_fresh=not cached and not failed and complete_point_pages(pages)
     reasons=list(point_partial_reasons(pages,records))
+    partial=partial or bool(reasons)
     if failed and "page_refresh_failed" not in reasons:reasons.append("page_refresh_failed")
     if partial and not reasons:reasons.append("partial_reason_unverified")
     snapshot=Snapshot(binding.point_direction, tuple(records), first, last, min(times), cached, failed, partial, tuple(warnings),
-                    diagnostics["reason_code"],diagnostics["http_status"],tuple(reasons))
-    # A single validated fresh page is an independently acquired edition.
-    # Multi-page reconstruction has different page times; do not manufacture
-    # a single acquisition vintage until page provenance is explicitly modelled.
-    if len(pages)==1 and not cached and not failed and complete_point_pages(pages):
+                    diagnostics["reason_code"],diagnostics["http_status"],tuple(reasons),
+                    page_manifest(pages),"fresh_sequence" if assembled_fresh else "cache_or_incomplete")
+    # Sequential pages are documentary history, not an atomic publication.
+    if assembled_fresh:
         from .revision_history import retain
         retain(store,snapshot)
     return snapshot
@@ -313,4 +325,5 @@ def decode_snapshot(payload):
             "retrieved_at":timestamp(item["retrieved_at"]), "revisions":tuple(item.get("revisions", []))}))
     return Snapshot(**{**p, "records":tuple(records), "first":date.fromisoformat(p["first"]),
         "last":date.fromisoformat(p["last"]), "acquired":timestamp(p["acquired"]), "warnings":tuple(p.get("warnings", [])),
-        "partial_reasons":tuple(p.get("partial_reasons", []))})
+        "partial_reasons":tuple(p.get("partial_reasons", [])),
+        "page_manifest":tuple(p.get("page_manifest", []))})

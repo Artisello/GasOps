@@ -14,7 +14,7 @@ from .data import ROME
 from .entsog_network import INDICATORS, NAMES, parse_network, combine_results, as_snapshot
 from .gas_calendar import closed_gas_day, gas_day_bounds
 from .italian_network import merge_observations, validated_observations, verified_bindings, applicable_observations
-from .italian_network_sources import (Snapshot, parse_point_page, coalesce_records, point_partial_reasons,
+from .italian_network_sources import (Snapshot, parse_point_page, coalesce_records, point_partial_reasons, page_manifest,
                                      parse_agsi, parse_alsi)
 from .italian_network_events import parse_interruptions
 from .source_health import finite, stamp
@@ -174,7 +174,8 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
         records=coalesce_records([r for p in group.values() for r in p["records"]])
         reasons=point_partial_reasons(group,records)
         snapshots.append(Snapshot(point,tuple(records),a,z,min(p["acquired"] for p in group.values()),
-                                  True,False,bool(reasons),partial_reasons=reasons))
+                                  True,False,bool(reasons),partial_reasons=reasons,
+                                  page_manifest=page_manifest(group),acquisition_mode="cache_or_incomplete"))
     for group in desks.values():
         result=group[0][1] if len(group)==1 else combine_results(group)
         snapshots.append(as_snapshot(result,network))

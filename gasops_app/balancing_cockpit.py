@@ -209,13 +209,17 @@ def inventory_state(context,state,day,*,history=False):
             frames=[r["frame"] for _,r,_ in tied]
             if history:
                 editions, acquired_by_day = [], {}
-                for acquired,query,_ in sorted(candidates,key=lambda c:c[0]):
-                    frame = query["frame"]
-                    days = set(frame.gas_day)
-                    editions = [(when,rows.loc[~rows.gas_day.isin(days)] if when<acquired else rows)
-                                for when,rows in editions]
+                vintages=[]
+                for acquired,query,_ in candidates:
+                    for d,group in query["frame"].groupby("gas_day"):
+                        at=stamp(query.get("acquired_by_day",{}).get(d,acquired))
+                        if at is not None and at<=acquired:
+                            vintages.append((at,d,group))
+                for acquired,d,frame in sorted(vintages,key=lambda c:c[0]):
+                    editions=[(when,rows.loc[rows.gas_day!=d] if when<acquired else rows)
+                              for when,rows in editions]
                     editions.append((acquired,frame))
-                    acquired_by_day.update(dict.fromkeys(days,acquired))
+                    acquired_by_day[d]=acquired
                 frames = [frame for _,frame in editions]
                 result = {**result,"acquired_by_day":acquired_by_day}
             result={**result,"frame":pd.concat(frames,ignore_index=True).drop_duplicates(),
@@ -237,7 +241,8 @@ def inventory_state(context,state,day,*,history=False):
             prior=state.get(BUNDLES,{}).get("daily")
             if prior is None or prior.origin.retrieved_at<=bundle.origin.retrieved_at:
                 combined[BUNDLES]={**state.get(BUNDLES,{}),"daily":bundle}
+                from .temporal_provenance import srg_acquired
                 combined["srg_window_acquisitions"]={
-                    d:query.retrieved_at for a,b,query in selected
-                    for d in query.flags if first<=d<=last and a<=d<=b}
+                    date.fromisoformat(r.period):at for r in bundle.rows.itertuples()
+                    if (at:=srg_acquired(r.source_flag,None,bundle.origin.retrieved_at)) is not None}
     return combined
