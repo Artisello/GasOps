@@ -185,7 +185,10 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                 elif source=="srg":
                     result = load_range(store,first,last,now=now,refresh=refresh)
                     ok = not result.failed
-                    if not ok:reason_code="unknown"
+                    if not ok:
+                        reason_code=result.refresh_reason_code or "unknown"
+                        http_status=result.refresh_http_status
+                        if reason_code=="rate_limit":throttled.add(family)
                     observed = {day for day,_ in result.values if all(
                         result.values.get((day,field)) is not None
                         for field in FIELDS)}
