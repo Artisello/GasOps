@@ -440,6 +440,7 @@ def test_commercial_workspace_only_renders_selected_task(monkeypatch,tmp_path):
 
 
 def test_risk_workspace_stress_and_confidence_without_recompute(monkeypatch,tmp_path):
+    from gasops_app.risk_page import RISK_WORKSPACE_KEY
     monkeypatch.setenv("GASOPS_STATE_DIR",str(tmp_path))
     app=AppTest.from_string("from gasops_app.risk_page import risk_page\nrisk_page()",default_timeout=30).run()
     assert not app.exception
@@ -447,7 +448,7 @@ def test_risk_workspace_stress_and_confidence_without_recompute(monkeypatch,tmp_
     assert not app.exception
     next(b for b in app.button if b.label=="Esegui simulazione").click().run()
     assert not app.exception
-    saved=app.session_state["risk_workspace_v2"]
+    saved=app.session_state[RISK_WORKSPACE_KEY]
     assert saved["result"].summary["stress"]=={"demand_pct":10.,"supply_pct":-10.,"price_delta":10.}
     assert saved["result"].summary["probability_deficit"]>=saved["base"]["probability_deficit"]
     assert app.radio(key="risk_result_view").options==["Carenza di gas","Impatto economico","Ipotesi e metodo"]
@@ -456,12 +457,12 @@ def test_risk_workspace_stress_and_confidence_without_recompute(monkeypatch,tmp_
     first=saved["result"].summary["executed_at"]
     app.radio(key="risk_confidence").set_value("99").run()
     assert not app.exception
-    assert app.session_state["risk_workspace_v2"]["result"].summary["executed_at"]==first
+    assert app.session_state[RISK_WORKSPACE_KEY]["result"].summary["executed_at"]==first
     assert any("Carenza al percentile 99" in e.proto.body for e in app.get("html"))
     for view in ("Impatto economico","Ipotesi e metodo","Carenza di gas"):
         app.radio(key="risk_result_view").set_value(view).run()
         assert not app.exception
-        assert app.session_state["risk_workspace_v2"]["result"].summary["executed_at"]==first
+        assert app.session_state[RISK_WORKSPACE_KEY]["result"].summary["executed_at"]==first
     assert app.radio(key="risk_confidence").value=="99"
     app.selectbox(key="risk_preset").set_value("Base").run()
     assert not app.exception
