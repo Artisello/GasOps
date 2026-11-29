@@ -19,6 +19,7 @@ from .store import Store
 
 ARERA_URL = "https://www.arera.it/area-operatori/prezzi-e-tariffe/valore-cmemm-vulnerabili"
 ARERA_CACHE = "arera-cmemm-vulnerabili-eur-mwh"
+MONTHLY_PRICES = "arera_independent_session_v1"
 
 
 class _TableRows(HTMLParser):
@@ -130,3 +131,16 @@ def load_monthly(store: Store, *, refresh: bool = False) -> tuple[Bundle, str | 
             return combine(balance, prices.result()), None
         except SourceUnavailable:
             return balance, "Prezzo ARERA temporaneamente non disponibile. I volumi Eurostat sono disponibili."
+
+
+def load_components(store, *, refresh=False):
+    """Independent results and failures; no extra requests or cross-provider fallback."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures={"eurostat":pool.submit(copy_context().run,eurostat.load,store,refresh=refresh),
+                 "arera":pool.submit(copy_context().run,load_arera,store,refresh=refresh)}
+        results={}
+        for name,future in futures.items():
+            try:results[name]=(future.result(),None)
+            except (SourceUnavailable,ValueError,TypeError,KeyError,OSError) as error:
+                results[name]=(None,error)
+    return results

@@ -9,10 +9,10 @@ from .models import Kind,utc_now
 from .quality import inspect
 from .public_data import SourceUnavailable
 from .advanced_kpis import entry
-from .mensile import load_monthly
+from .mensile import load_monthly,load_components,combine,MONTHLY_PRICES
 from .entsog import load as load_daily
 from .operational_sources import load_agsi,load_alsi,load_iip,GIE_LINKS
-from .terna_power import load_power,latest_day,token_batch,TernaHTTPError,power_attempt
+from .terna_power import load_power,latest_day,token_batch,TernaHTTPError,power_attempt,remember_previous_power
 from .terna_history import make_batch,merge,STATE as HISTORY
 from .acer_market import load_lng
 
@@ -94,6 +94,55 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
         old=bundle.origin
         validated(len(bundle.rows),cached=old.retrieved_at<now,failed=old.refresh_failed)
         return "Cache o copertura da verificare." if old.refresh_failed or warning else ""
+    def monthly():
+        parts=load_components(store,refresh=True)
+        usable={}
+        for provider,(value,error) in parts.items():
+            if error is None:
+                try:
+                    if provider=="eurostat":valid_bundle(value,now,"monthly")
+                    elif not value.rows or value.source.retrieved_at>clock():
+                        raise ValueError("Prezzi non validabili")
+                except (ValueError,TypeError,KeyError,AttributeError) as invalid:
+                    error=invalid
+            if error is None:
+                origin=value.origin if provider=="eurostat" else value.source
+                if origin.retrieved_at>clock():
+                    error=ValueError("Acquisizione futura")
+            if error is not None:
+                records[provider]={"at":clock().isoformat(),
+                    "status":"Da verificare" if isinstance(error,SourceNoObservation) else "Da aggiornare",
+                    "outcome":"no_observation" if isinstance(error,SourceNoObservation) else "failed",
+                    **acquisition_diagnostic_fields(error)}
+                continue
+            usable[provider]=value
+            records[provider]={"at":clock().isoformat(),
+                "status":"Da aggiornare" if origin.refresh_failed else "Acquisito",
+                "outcome":"failed" if origin.refresh_failed else "cached" if origin.cached else "acquired",
+                "reason_code":"validation_or_unavailable" if origin.refresh_failed else None,
+                "http_status":None,"validated":True,"records":len(value.rows)}
+        prices=usable.get("arera")
+        if prices is not None:
+            prior=state.get(MONTHLY_PRICES)
+            if prior is None or (prices.source.latest_period or "",prices.source.retrieved_at)>=(
+                    prior.source.latest_period or "",prior.source.retrieved_at):
+                state[MONTHLY_PRICES]=prices
+        balance=usable.get("eurostat")
+        if balance is not None:
+            prior=bundles.get("monthly")
+            if prior is None or (balance.origin.latest_period or "",balance.origin.retrieved_at)>=(
+                    prior.origin.latest_period or "",prior.origin.retrieved_at):
+                price=state.get(MONTHLY_PRICES)
+                bundles["monthly"]=combine(balance,price) if price is not None else balance
+                state[BUNDLES]=dict(bundles)
+        if not usable:
+            evidence.update(outcome="failed")
+            return "Fonti mensili non disponibili; consultare la diagnostica separata."
+        evidence.update(validated=True,records=sum(len(v.rows) for v in usable.values()))
+        if len(usable)<2 or any(records[k]["outcome"]=="failed" for k in parts):
+            return "Copertura mensile parziale; consultare Eurostat e ARERA separatamente."
+        evidence["outcome"]="cached" if all(records[k]["outcome"]=="cached" for k in parts) else "acquired"
+        return ""
     def inventory_scope(platform,loader,scope):
         key=platform+"_"+scope
         try:
@@ -175,13 +224,14 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
         power_attempt(state,result=p)
         if p.get("service_diagnostics"):
             evidence["service_diagnostics"]=p["service_diagnostics"]
-        batch=make_batch(p,clock())
         prior=state.get("terna_power_v1",{})
         old_power=prior.get("power",{})
         gas=prior.get("gas") if (old_power.get("first"),old_power.get("last"))==(p["first"],p["last"]) else None
+        remember_previous_power(state,old_power,now)
         state["terna_power_v1"]={"power":p,"gas":gas}
         validated(len(p["rows"]))
         try:
+            batch=make_batch(p,clock())
             state[HISTORY]=merge(state.get(HISTORY,[]),[batch])
         except ValueError:
             return "Dati acquisiti; archivio di sessione al limite."
@@ -224,7 +274,7 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
         return "Cache non aggiornata." if r.failed else ""
     from .weather_source import refresh as refresh_weather
     actions={"weather":lambda:refresh_weather(state,store,now,force=True),
-             "monthly":lambda:market("monthly",load_monthly,"monthly"),
+             "monthly":monthly,
              "daily":lambda:market("daily",load_daily,"daily"),
              "agsi":lambda:inventory("AGSI+",load_agsi),
              "alsi":lambda:inventory("ALSI",load_alsi),"network":network,"iip":iip,
