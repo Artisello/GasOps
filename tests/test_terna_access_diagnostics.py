@@ -158,7 +158,7 @@ def test_diagnostics_do_not_transfer_denial_to_other_service(monkeypatch):
     load=rows["Terna · fabbisogno"]
     assert gen["valid"]==gen["expected"]==14
     assert gen["latest"]==day.isoformat()
-    assert gen["attempt_http_status"] is None and gen["attempt_outcome"]=="acquired"
+    assert gen["attempt_http_status"]==200 and gen["attempt_outcome"]=="acquired"
     assert load["valid"]==0 and load["attempt_http_status"]==403
     assert load["attempt_outcome"]=="failed"
 
