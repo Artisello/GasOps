@@ -139,9 +139,8 @@ def balance(status, *, compact=False):
                 st.dataframe([{"Componente":r["label"],"Diagnosi":r["diagnosis"],"Prossima verifica":r["next_check"]}
                               for r in issues],hide_index=True,width="stretch")
                 if any(r["id"] in ("production","linepack") for r in issues):
-                    from .jarvis_archive import SOURCE,CATALOG
-                    st.markdown(f"[Pubblicazioni Jarvis]({SOURCE}) · [Catalogo Snam]({CATALOG})")
-                    st.caption("Produzione: candidato PRD-00154 nel desk ENTSOG. Linepack: servono misure fisiche documentate, non la previsione.")
+                    from .physical_source_review_page import panel as physical_review
+                    physical_review(status.gas_day)
             st.dataframe([{"Componente":c.label, "Valore":str(c.measure.value) if c.measure.value is not None else None,
                 "Unità":c.measure.unit, "Giorno gas":c.measure.gas_day, "Fonte":c.measure.source_id,
                 "Stato":KINDS[c.measure.status], "Freschezza":freshness_label(measure_evidence(c.measure,status.captured_at or utc_now())),
