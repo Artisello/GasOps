@@ -1,0 +1,17 @@
+# RISK.2 — Historical joint bootstrap
+
+Baseline main 264990ca69e7698740c9d36f0a9b5506b3e7dd00; #279 merged, CI #639 passed, operator confirmed application works. #278 merged, CI #637 passed. #277 still open at start (CI #633 green). This independent risk branch does not alter forecast selection or prospective ledger.
+
+## Scope and fixed construction
+
+Only already acquired Eurostat Italy monthly accounting balance (IC_OBS and IC_CAL_MG, GWh/month) joined by calendar month with the identified ARERA CMEM,m price companion (EUR/MWh). Require public nonarchive origins, no failed refresh, acquisition no later than evaluation clock, coherent available publication timestamps, closed cutoff month acquired by both sources. Do not mix national monthly balance with daily SRG, GME or other prices. Use the existing quality-inspected calendar; missing/invalid values remain gaps. Row status flags and historical publication versions are not independently validated by this method. No new provider calls.
+
+Relative volume shocks D_t / D_(t-12) - 1 and S_t / S_(t-12) - 1; absolute price shock P_t - P_(t-1). Exact calendar lags; positive volume denominators. No bridging gaps, no filling, no independent resampling of variables. Fixed maximum 60 months after initial lag/price availability, minimum 24 complete rows and 80% coverage; latest usable shock at most two calendar months before cutoff. These engineering gates are not statistical certification. Source snapshot and normalized shock table hashes, acquisition timestamps, paired rows and empirical correlations (undefined constant pairs null) are exported. No inferred vintage availability, no cross-regime adjustment. These are seasonal/persistence reference errors, not fitted Bayesian model residuals.
+
+## Simulation
+
+User chooses historical mode in the existing monthly scenario view (not forecast mode). Center inputs are hypothetical; apply each sampled relative volume shock multiplicatively, price change additively. Use common row indices for base/stress. Do not mix historical bootstrap with posterior or absolute demand SD. Parametric assumptions remain available for other scenarios and are disabled in historical mode. Settings are not silently promoted to the AI agent. One period only; gross adverse cost proxy, not signed P&L or physical shortage.
+
+Preserve sampled VaR/ES at 95/99 and existing simulation diagnostics. Additionally calculate the exact discrete empirical reference using every original row, uniform weight, exact fractional-tail mass. Report actual historical sample size, sampled distinct rows, original tail-equivalent observations and positive-loss rows. With a maximum 60 months, neither 95% nor 99% reaches 20 original tail-equivalent observations; prominently show insufficient historical support. More Monte Carlo draws reduce conditional sampling variation, never add historical information or validate tail probabilities. No EVT extrapolation in this phase.
+
+Eleven synthetic cases (including Streamlit UI) cover exact lags, gaps, future perturbations, scope/source/chronology failures, minimum observations, exact original tail mass, common row pairing, no double uncertainty, stress monotonicity and UI no-recompute behavior. No dependencies, extra paid services or trading. Full CI and real source coverage not yet verified. Next RISK.3: EVT/POT exploratory tail diagnostics with abstention when data are too sparse.
