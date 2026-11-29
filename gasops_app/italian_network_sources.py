@@ -166,8 +166,12 @@ def coalesce_records(records):
 def parse_point_page(text, binding, first, last, acquired, *, offset=0, cached=False, failed=False):
     """The HTTP loader and the offline explorer validate the same cache page."""
     payload = json.loads(text)
+    if not isinstance(payload,dict):
+        raise SourceSchemaError("Risposta operativa ENTSOG non valida",code="schema_invalid_shape")
     items = payload.get("operationalData",payload.get("operationaldatas"))
     meta = payload.get("meta",{})
+    if not isinstance(meta,dict):
+        raise SourceSchemaError("Metadati operativi ENTSOG non validi",code="pagination_invalid")
     if not isinstance(items,list) or len(items)>200 or integer(meta.get("offset",offset))!=offset:
         raise SourceSchemaError("Pagina operativa ENTSOG non valida")
     if integer(meta.get("count",len(items)))!=len(items):
