@@ -353,6 +353,7 @@ def _event_records(network, state, interruptions, day, now, policy):
     iip_state="unavailable"
     iip_records=None
     query_status="unavailable";query_received=None
+    in_window=False
     today=now.astimezone(ROME).date()
     iip_attempt=scoped_attempt(journal,"iip",today,now)
     if iip_result:
@@ -404,6 +405,10 @@ def _event_records(network, state, interruptions, day, now, policy):
                 "entsog_stale":len(stale),"entsog_attempted":len(attempts),"entsog_attempts":attempts,
                 "iip_status":iip_state,"iip_received_records":iip_records,
                 "iip_historical_documented":len(archived),
+                "iip_historical_editions":len(historical.get("historical_editions") or [historical]) if historical and historical.get("historical_active_copy") else 0,
+                "iip_window_covers_gas_day":in_window,
+                "iip_required_from":start.astimezone(ROME).date().isoformat(),
+                "iip_required_to":stop.astimezone(ROME).date().isoformat(),
                 "iip_query_status":query_status,"iip_query_received_records":query_received,"iip_attempt":iip_attempt,
                 "iip_request_from":iip_result.get("request_from") if iip_result else None,
                 "iip_request_to":iip_result.get("request_to") if iip_result else None,

@@ -91,6 +91,10 @@ def project(status,previous,now):
             "events":{"status":monitoring.get("status","unavailable"),
                       "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
                       "iip_status":monitoring.get("iip_status","unavailable"),
+                      "iip_query_status":monitoring.get("iip_query_status","unavailable"),
+                      "iip_window_covers_gas_day":monitoring.get("iip_window_covers_gas_day"),
+                      "iip_historical_editions":monitoring.get("iip_historical_editions",0),
+                      "iip_historical_documented":monitoring.get("iip_historical_documented",0),
                       "documented_count":monitoring.get("documented_count"),"active_event_count":None},
             "limitation":"Solo evidenze già acquisite; perimetro mappato, non bilancio nazionale certificato. Gli scostamenti non dimostrano cause o interruzioni."}
 
@@ -191,6 +195,8 @@ def lines(run):
     state={"unavailable":"non disponibile","partial":"parziale","complete_mapped_scope":"verificato nel perimetro mappato"}.get(e["status"],"non verificato")
     iip={"window_unverified":"periodo non verificato","unavailable":"non disponibile","partial":"parziale","stale":"non recente","complete":"completo nel periodo"}.get(e["iip_status"],"non verificato") if run.assumptions.get("essential_briefing") else e["iip_status"]
     out.append(f'Monitoraggio eventi {state} · ENTSOG {e["valid"]}/{e["expected"]} punti/direzioni · IIP {iip}. Totale eventi attivi non determinabile.')
+    if e.get("iip_status")=="window_unverified" and e.get("iip_historical_editions"):
+        out.append(f'IIP: {e["iip_historical_editions"]} edizioni precedenti consultate · avvisi documentati, non copertura storica certificata.')
     if data["attention_counts"]["quality"]:
         out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
     for item in data["attention"][:2]:

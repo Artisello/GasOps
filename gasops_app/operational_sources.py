@@ -534,19 +534,31 @@ def cached_iip(store,now):
 
 
 def cached_iip_for_day(store,now,day):
-    """Recover at most two prior active-query editions, never historical absence."""
+    """Recover bounded prior active editions whose windows contain the gas day.
+
+    Each edition retains its own acquisition and pagination metadata. This is
+    positive documentary evidence only, not a historical archive or coverage
+    certification. Never make a network request or combine page totals.
+    """
     from .public_data import cached_only
     today=now.astimezone(ROME).date()
     if store is None or day>=today:return None
+    editions=[]
     with cached_only():
-        for query_day in (day,day-timedelta(days=1)):
+        # A seven-civil-day request can cover both gas-day boundary dates
+        # only when its start is in [day-6, day].
+        for offset in range(7):
+            query_day=day-timedelta(days=offset)
             try:
                 result=load_iip(store,None,now=now,query_day=query_day)
-                if result["acquired"]<=now and result["messages"]:
-                    return {**result,"historical_active_copy":True}
+                if (result["acquired"]<=now and result["messages"]
+                    and result["request_from"]<=str(day)<result["request_to"]):
+                    editions.append(result)
             except (ValueError,TypeError,KeyError,SourceUnavailable,OSError):
                 continue
-    return None
+    if not editions:return None
+    editions.sort(key=lambda r:r["acquired"],reverse=True)
+    return {**editions[0],"historical_active_copy":True,"historical_editions":editions}
 
 
 def attributed_iip_json(result):

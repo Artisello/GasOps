@@ -121,8 +121,9 @@ def project_messages(messages):
         row={field:_pick(found,aliases) for field,aliases in FIELDS.items()}
         # 'id' is a generic alternative; prefer an actual message identifier
         # only if explicitly labelled; never use nested unrelated ids.
-        explicit=_pick(found,FIELDS["message_id"][:-1])
-        row["message_id"]=explicit or (str(message["id"]) if isinstance(message.get("id"),(str,int))
+        explicit_values={v for alias in FIELDS["message_id"][:-1] for v in found.get(_norm(alias),[])}
+        explicit=next(iter(explicit_values)) if len(explicit_values)==1 else None
+        row["message_id"]=explicit if explicit_values else (str(message["id"]) if isinstance(message.get("id"),(str,int))
                                         and not isinstance(message["id"],bool) else None)
         row.update({"record_index":i,"published_label":_date_label(row["published"]),
                     "start_label":_date_label(row["start"]),"stop_label":_date_label(row["stop"]),
