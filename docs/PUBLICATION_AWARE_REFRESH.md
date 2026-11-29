@@ -8,7 +8,7 @@ semantics. No new endpoints or packages.
 |---|---|
 | ARERA CMEM,m | Existing 12h interval if previous month absent; 24h once present (monthly publication). |
 | Eurostat | 8h near month end (20th onward), otherwise 24h; heuristic, not a promised publication calendar. |
-| ACER LNG | Latest weekday 18:00 CET + 30m buffer; reuse when that edition has a non-null EU assessment, max 72h. Missing expected edition: retry after 2h, immediately on crossing a new slot. No holiday calendar. |
+| ACER LNG | Latest weekday 18:00 CET + 30m buffer; reuse when that edition has a non-null EU assessment, max 72h. Missing expected edition: retry after 2h only within six hours after the expected release, otherwise existing 24h interval; immediate check on crossing a new slot. No holiday calendar. |
 | GIE AGSI+/ALSI | On automatic latest closed-day incomplete successful retrieval, wait until 19:30 CET + 30m buffer before retrying. Failed transport, historical and manually selected ranges retain existing retry policy. Cold backfill is unchanged. |
 | ENTSOG / GIE IIP | Keep existing bounded event and physical-flow policies. Event publication is not a daily fixed-time promise. |
 | Open-Meteo / Terna | Existing archive/forecast TTL and explicit acquisition unchanged in this patch. Terna API recovery remains P4.7. |

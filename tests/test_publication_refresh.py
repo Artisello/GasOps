@@ -44,3 +44,9 @@ def test_eurostat_bounded_monthly_polling(day, expected):
 def test_gie_window_uses_gas_day_and_cet():
     assert gie_publication_check(date(2026, 11, 27)) == dt(28, 19)
     assert gie_publication_check(date(2026, 7, 27)).utcoffset() == HOUR
+
+
+def test_acer_missing_friday_edition_does_not_poll_every_two_hours_on_weekend():
+    result = SimpleNamespace(rows=[{"date": "2026-11-26", "eu": 85}])
+    assert reusable("acer", result, dt(28, 8), dt(28, 14), 24 * HOUR)
+    assert not reusable("acer", result, dt(28, 8), dt(29, 8), 24 * HOUR)

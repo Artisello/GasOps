@@ -50,5 +50,8 @@ def reusable(source, result, at, now, ttl):
             return age < 72 * HOUR
         if at < slot <= now:
             return False
-        return age < min(ttl, 2 * HOUR)
+        # Retry promptly only shortly after the expected release. A missing
+        # Friday edition must not cause two-hour polling throughout the weekend.
+        retry = min(ttl, 2 * HOUR) if now - slot < 6 * HOUR else ttl
+        return age < retry
     return age < ttl
