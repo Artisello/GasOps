@@ -122,3 +122,42 @@ def test_priority_and_forecast_do_not_claim_outage():
         "status":"evaluated","test_mae":20,"beats_baseline":False,"deterioration":True}}})
     assert "non supera" in report.forecast_line(r)
     assert "riferimento stagionale" in report.priorities(r)[0]
+
+
+def test_essential_snapshot_keeps_price_period_and_missing_measures():
+    from gasops_app.assistant_sources import PRICE
+    data=report.project(status(DAY),status(DAY-timedelta(days=1)),NOW)
+    r=run(data)
+    r.assumptions.update(essential_briefing=True,public_operational_context={
+        PRICE:{"status":"available","period":"2026-10-01","unit":"€/MWh","grain":"mese",
+               "value":88.3585,"change_pct":12.1}})
+    text=" ".join(report.lines(r))
+    assert "CMEM,m ARERA: 88,36 €/MWh · 2026-10" in text
+    assert "non spot" in text and "+12,1%" in text
+    assert "Send-out GNL: non disponibile" in text
+    assert "Totale eventi attivi non determinabile" in text
+    r.assumptions["public_operational_context"][PRICE]["status"]="stale"
+    assert "non recente" in report.price_line(r)
+
+
+@pytest.mark.parametrize("changes",[
+    {"unit":"GWh"},{"grain":"giorno"},{"period":"2026-10-15"},
+    {"status":"unavailable"},{"value":float("nan")},
+])
+def test_essential_price_requires_compatible_monthly_evidence(changes):
+    from gasops_app.assistant_sources import PRICE
+    r=run({})
+    item={"status":"available","period":"2026-10-01","unit":"€/MWh","grain":"mese","value":88.36}
+    item.update(changes)
+    r.assumptions["public_operational_context"]={PRICE:item}
+    assert report.price_line(r)=="CMEM,m ARERA: non disponibile."
+
+
+def test_essential_price_is_independent_of_daily_snapshot():
+    from gasops_app.assistant_sources import MONTHLY
+    r=run({"status":"unavailable","gas_day":DAY.isoformat(),"captured_at":NOW.isoformat()})
+    r.assumptions.update(essential_briefing=True,public_operational_context={
+        MONTHLY:{"price":{"status":"available","period":"2026-10-01","unit":"€/MWh","grain":"mese","value":88.36}}})
+    assert "CMEM,m ARERA: 88,36" in " ".join(report.lines(r))
+    r.source.kind=Kind.SYNTHETIC
+    assert report.price_line(r) is None
