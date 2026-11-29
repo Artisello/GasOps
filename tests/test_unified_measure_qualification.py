@@ -3,11 +3,12 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 import pytest
+import json
 
 from gasops_app.measure_qualification import classify
 from gasops_app.system_status import Measure, Coverage, StatusPolicy, build_status
 from gasops_app.gas_calendar import closed_gas_day
-from gasops_app.operational_snapshot import freeze
+from gasops_app.operational_snapshot import freeze,state_export,quality_export
 from gasops_app.operational_reporting import project, lines, KEY
 from gasops_app.morning_briefing import build
 from gasops_app.italian_network import load_network_assets
@@ -40,6 +41,8 @@ def test_shared_review_blocks_d1_in_report_and_morning(changes,reason):
     projection=project(current,previous,NOW)
     row=projection["indicators"][0]
     assert row["qualification"]==classify(current.demand_actual,DAY,NOW,"GWh/d")
+    assert row["qualification"]==json.loads(state_export(current))["indicator_qualifications"]["demand"]
+    assert row["qualification"]==json.loads(quality_export(current))["indicator_qualifications"]["demand"]
     assert row["qualification"]["state"]=="review" and reason in row["qualification"]["reasons"]
     assert row["delta_d1"] is None
     morning=build(projection,NOW)["indicators"][0]
@@ -72,3 +75,14 @@ def test_aggregate_assistant_retains_qualified_partial_label(monkeypatch):
     result=assistant_network.collect_network(None,{},NOW,"Flussi alle frontiere italiane",day=DAY)
     assert result["status"]=="partial" and result["quality_review"]
     assert result["qualification"]["reasons"]==["coverage_incomplete"]
+
+
+@pytest.mark.parametrize("changes",[{"unit":"TWh"},{"observed_at":NOW},{"retrieved_at":None}])
+def test_aggregate_assistant_never_exposes_hard_invalid_values(monkeypatch,changes):
+    monkeypatch.setattr(assistant_network,"_catalog",lambda:("network",()))
+    monkeypatch.setattr(gas_data,"source_context",lambda *a,**kw:{"snapshots":()})
+    monkeypatch.setattr(system_status,"build_status",lambda *a,**kw:SimpleNamespace(
+        entry_flow_observed=measure(**changes),components=()))
+    result=assistant_network.collect_network(None,{},NOW,"Flussi alle frontiere italiane",day=DAY)
+    assert result["status"]=="unavailable" and "values" not in result
+    assert not result["qualification"]["qualified"]
