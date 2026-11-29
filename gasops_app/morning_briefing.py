@@ -99,6 +99,9 @@ def markdown(data):
     c=data["revisions"]
     if c is not None:out.append(f'- Revisioni: {c["value_changed"]} valori modificati · {c["status_changed"]} stati modificati · {c["conflict"]} conflitti · {c["missing"]} non restituiti · {c["unknown"]} non confrontabili.')
     out.append(f'- Avvisi: ENTSOG {e["valid"]}/{e["expected"]} · IIP {e["iip_status"]} · totale eventi attivi non determinabile.')
+    missing=data.get("missing_evidence_summary",{})
+    if missing.get("unknown_comparisons"):
+        out.append(f'- Confronti non valutabili: {missing["unknown_comparisons"]} · verifiche documentali: {missing["actionable_groups"]} gruppi, separati dalle priorità principali.')
     out+=["","## Priorità di verifica",""]
     for i,r in enumerate(data["priorities"],1):
         out.append(f'{i}. {r["title"]} — {r["detail"]} · {r["next_check"]}')
