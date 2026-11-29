@@ -290,8 +290,11 @@ def revision_reconciliation(status):
         names={"Physical Flow":"Flusso fisico","Nomination":"Nomina","Renomination":"Rinomina"}
         def n(v,signed=False):
             return numero(Decimal(v),2,signed=signed) if v is not None else "N/D"
+        lineage=data.get("lineage_summary",{})
+        if lineage.get("older_conflict_rows") or lineage.get("older_change_rows"):
+            st.caption(f'Edizioni precedenti: {lineage.get("older_conflict_rows",0)} celle con conflitti · {lineage.get("older_change_rows",0)} con variazioni. Sequenza nel JSON.')
         show=st.checkbox("Mostra anche invariati e non confrontabili",key="revision_all")
-        visible=[r for r in data["rows"] if show or r["state"] not in ("unknown","unchanged")]
+        visible=[r for r in data["rows"] if show or r["state"] not in ("unknown","unchanged") or (r.get("lineage") or {}).get("older_conflicts") or (r.get("lineage") or {}).get("older_changes")]
         if visible:
             st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),"Indicatore":names[r["indicator"]],
                            "Esito":labels[r["state"]],"Prima (GWh/d)":n((r["before"] or {}).get("value")),
