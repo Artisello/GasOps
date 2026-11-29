@@ -15,7 +15,7 @@ from .agents import Assumptions, MarketContext
 from .data import Bundle, ROOT, ROME, jrc_archive, synthetic
 from .forecast import AUTOMATIC, MODEL_CHOICES, ModelChoice
 from .italiano import MODALITA, MODELLI
-from .llm import CompatibleReasoner, configuration, fallback_configuration
+from .llm import CompatibleReasoner, configuration, fallback_configuration, free_only_configuration
 from .provider_resilience import SynthesisCache, snapshot as provider_snapshot
 from .supervisor import ModelUnavailable
 from .mensile import load_monthly
@@ -133,11 +133,15 @@ def _configuration():
 
 def _fallback_configuration(config):
     try:
-        try:return fallback_configuration(config,st.secrets)
-        except (FileNotFoundError,KeyError):return fallback_configuration(config)
+        try:
+            free=free_only_configuration(config,st.secrets)
+            return (free,True) if free is not None else (fallback_configuration(config,st.secrets),False)
+        except (FileNotFoundError,KeyError):
+            free=free_only_configuration(config)
+            return (free,True) if free is not None else (fallback_configuration(config),False)
     except ValueError:
         LOG.warning("Optional AI fallback configuration invalid")
-        return None
+        return None,False
 
 
 def _reserve_remote_request() -> bool:
@@ -187,8 +191,11 @@ def ai_controls(*, prefix="sidebar") -> None:
                            "Non è il saldo della quota del provider.")
             else:
                 st.caption("Contatore non disponibile: richieste AI bloccate. Se persiste, riavvia l’app.")
-        fallback=_fallback_configuration(config)
-        if fallback:
+        fallback,free_only=_fallback_configuration(config)
+        if free_only:
+            names=" → ".join(c.model for c in fallback)
+            st.caption("Free Only · "+(names if names else "nessun fallback autorizzato")+" · quota condivisa.")
+        elif fallback:
             st.caption("Fallback sintesi · "+fallback.model+" · stessa quota interna · possibili costi API.")
         provider=provider_snapshot(config)
         cooldown=provider.get("cooldown_seconds",0)
@@ -265,8 +272,8 @@ def assistant_reasoner() -> CompatibleReasoner | None:
         if not isinstance(cache,SynthesisCache):
             cache=SynthesisCache()
             st.session_state["assistant_validated_synthesis_v1"]=cache
-    fallback=_fallback_configuration(config)
-    return CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache,fallback=fallback)
+    fallback,free_only=_fallback_configuration(config)
+    return CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache,fallback=fallback,free_only=free_only)
 
 
 def activate_ai(model_name: str) -> None:
