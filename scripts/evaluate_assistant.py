@@ -110,7 +110,7 @@ def matrix_tasks(*,live=False):
         answer("CMEM,m: 34,12 €/MWh a ottobre 2026.", "S1")],True,(r"34[,.]12",r"ottobre")
     yield "storage_and_price","CMEM,m e giacenza degli stoccaggi italiani?",{
         src.PRICE:PRICE,"AGSI+":STORAGE},[
-        answer("CMEM,m: 34,12 €/MWh. Giacenza: 70 TWh.", "S1","S2")],True,(r"34[,.]12",r"70\\s*TWh")
+        answer("CMEM,m: 34,12 €/MWh. Giacenza: 70 TWh.", "S1","S2")],True,(r"34[,.]12",r"70\s*TWh")
     if live:return
     yield "semantic_repair","Valore CMEM,m",{src.PRICE:PRICE},[
         answer("Prezzo spot PSV: 34,12 €/MWh.","S1"),
