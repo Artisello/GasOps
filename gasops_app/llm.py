@@ -12,6 +12,7 @@ import requests
 
 from .models import Agent, Result, Run, Citation
 from . import provider_resilience as resilience
+from . import ai_attribution as attribution
 from .market import demand_trend_question, demand_readout
 from .assistant_sources import citation_requirements, missing_citations, query_day
 from .supervisor import Call, Tool, ModelUnavailable
@@ -207,6 +208,10 @@ class CompatibleReasoner:
         self.usage_reports = []
         self.request_bytes = 0
         self.provider_elapsed_ms = 0
+        self._provider_attempts=[]
+        self._last_provider_response=None
+        self._attempt_http=None
+        self._attempt_model=None
         self.last_sections = []
         self.format_retries = 0
         self.summary_only_full = True
@@ -250,7 +255,37 @@ class CompatibleReasoner:
                 self.config=primary
         raise ModelUnavailable("Provider alternativi non disponibili.")
 
+    def provider_trace(self):
+        return {"attempts":[dict(a) for a in self._provider_attempts],
+                "last_response":dict(self._last_provider_response) if self._last_provider_response else None}
+
     def _chat_one(self, messages, tools=None, *, structured=False):
+        before=self.calls
+        blocked=self.provider_blocked
+        self._attempt_http=None
+        self._attempt_model=None
+        self._last_provider_response=None
+        outcome="invalid_response"
+        try:
+            answer=self._send_chat(messages,tools,structured=structured)
+            outcome="response"
+            return answer
+        except requests.Timeout:
+            outcome="timeout"
+            raise
+        except requests.RequestException:
+            outcome="connection"
+            raise
+        except Exception:
+            outcome=("cooldown" if self.provider_blocked>blocked else "blocked" if self.calls==before else
+                     "http_error" if self._attempt_http not in (None,200) else "invalid_response")
+            raise
+        finally:
+            row=attribution.entry(self.config,outcome,sent=self.calls>before,http=self._attempt_http,actual=self._attempt_model)
+            if len(self._provider_attempts)<12:self._provider_attempts.append(row)
+            if outcome=="response":self._last_provider_response=row
+
+    def _send_chat(self, messages, tools=None, *, structured=False):
         body = {"model": self.config.model, "messages": messages, "stream": False, "max_tokens": 1024}
         if self.config.groq:
             body.pop("max_tokens")
@@ -311,6 +346,7 @@ class CompatibleReasoner:
         try:
             with requests.post(self.config.endpoint, json=body, headers=headers, timeout=(3, 15),
                                allow_redirects=False, stream=True) as response:
+                self._attempt_http=response.status_code
                 resilience.observe(self.config,response.status_code,getattr(response,"headers",{}))
                 if response.status_code == 429 and self.config.groq:
                     cooldown=resilience.snapshot(self.config).get("cooldown_seconds",0)
@@ -330,6 +366,7 @@ class CompatibleReasoner:
             self.provider_elapsed_ms+=round((perf_counter()-started)*1000)
         try:
             payload=json.loads(content)
+            self._attempt_model=attribution.safe_model(payload.get("model"))
             usage=payload.get("usage")
             if self.free_only and self.config.base_url==OPENROUTER_URL:
                 if isinstance(usage,dict) and "cost" in usage:
@@ -533,6 +570,8 @@ class CompatibleReasoner:
         try:
             if cached is not None:
                 self.synthesis_cache_hits+=1
+                self._last_provider_response=attribution.entry(self.config,"cache")
+                if len(self._provider_attempts)<12:self._provider_attempts.append(self._last_provider_response)
                 response={"content":cached}
             else:
                 response=self._chat(messages)

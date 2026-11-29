@@ -279,6 +279,8 @@ def document_lookup_report(question,public,now,*,reasoner=None):
             run.warnings.append("Sintesi documentale non disponibile; consulta gli estratti.")
         if callable(getattr(reasoner,"usage_summary",None)):
             run.ai_usage=reasoner.usage_summary()
+        from .ai_attribution import record_run
+        record_run(run,reasoner)
     elif hits and reasoner is not None:
         run.warnings.append("Ricerca PDF locale: nessun estratto inviato al provider remoto. La sintesi AI di documenti richiede il consenso nella sezione Norme e documenti o un modello locale.")
     run.finished_at=utc_now()

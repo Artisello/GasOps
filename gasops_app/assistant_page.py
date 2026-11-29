@@ -268,10 +268,11 @@ def _report(report:Run,selection,*,fresh=False):
         _document_report(report,fresh=fresh)
         return
     inferred=report.mode=="LLM-assisted" and bool(report.interpretation)
-    mode=("Dati verificati · risposta diretta" if report.assumptions.get("assistant_fast_lookup") else
-          "AI · "+(report.model or "modello selezionato") if inferred else
-          "Calcoli locali · AI non disponibile" if report.mode=="Deterministic fallback" else "Calcoli locali · senza risposta AI")
-    st.caption(mode+" · "+local_time(report.finished_at))
+    from .ai_attribution import mode_label,attempts_label
+    st.caption(mode_label(report)+" · "+local_time(report.finished_at))
+    if path:=attempts_label(report):
+        with st.expander("Percorso AI",expanded=False):
+            st.caption(path)
     if report.assumptions.get("assistant_user_question"):
         st.caption("Quesito interpretato: "+report.question)
     period=report.assumptions.get("source_period") or report.source.latest_period or "non indicato"

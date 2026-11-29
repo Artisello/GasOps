@@ -168,6 +168,9 @@ def execute(
 
     if reasoner and callable(getattr(reasoner,"usage_summary",None)):
         run.ai_usage=reasoner.usage_summary()
+    if reasoner:
+        from .ai_attribution import record_run
+        record_run(run,reasoner)
     run.finished_at = utc_now()
     notify(run)
     return run
