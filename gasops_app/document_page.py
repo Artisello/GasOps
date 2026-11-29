@@ -780,10 +780,14 @@ def document_page(*,ready_example=False):
                           label_visibility="collapsed")
     tool_slot=st.container(key="document_tools")
     with tool_slot:
-        action=st.radio("Strumento",["Cerca","Chiedi all’AI","Leggi PDF","Confronta","Revisore","Registro rilievi","Riferimenti salvati","Compliance"],
+        action=st.radio("Strumento",["Cerca","Chiedi all’AI","Leggi PDF","Confronta","Revisore","Registro rilievi","Riferimenti salvati","Compliance","Scadenze"],
                         horizontal=True,label_visibility="collapsed",key="desk_mode",
                         format_func={"Cerca":"Cerca","Chiedi all’AI":"Chiedi AI","Leggi PDF":"Leggi","Confronta":"Confronta",
-                                     "Revisore":"Verifica","Registro rilievi":"Rilievi","Riferimenti salvati":"Salvati","Compliance":"Compliance"}.__getitem__)
+                                     "Revisore":"Verifica","Registro rilievi":"Rilievi","Riferimenti salvati":"Salvati","Compliance":"Compliance","Scadenze":"Scadenze"}.__getitem__)
+    if action=="Scadenze":
+        from .regulatory_deadline_page import panel as deadline_panel
+        deadline_panel()
+        return
     body=st.container(key="document_workspace")
     with st.container(key="document_management"):
         st.subheader("Archivio PDF")
