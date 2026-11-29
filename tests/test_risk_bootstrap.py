@@ -103,3 +103,28 @@ def test_paired_stress_and_no_double_uncertainty():
     assert r.summary["historical_bootstrap"]["shock_sha256"]==base["historical_bootstrap"]["shock_sha256"]
     with pytest.raises(ValueError):simulate(1000,1000,40,s,joint_history=h,demand_sd=5)
     with pytest.raises(ValueError):simulate(1000,1000,40,s,joint_history=h,demand_posterior=ForecastErrorPosterior(25,1,2))
+
+
+def test_bootstrap_ui_uses_existing_workspace_and_preserves_no_recompute(monkeypatch,tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from gasops_app import risk_page
+    b,_=fixture()
+    monkeypatch.setenv("GASOPS_STATE_DIR",str(tmp_path))
+    monkeypatch.setattr(risk_page,"utc_now",lambda:NOW)
+    monkeypatch.setattr("gasops_app.gme_market.api_configured",lambda:False)
+    app=AppTest.from_string("from gasops_app.risk_page import risk_page\nrisk_page()",default_timeout=30)
+    app.session_state["active_bundle"]=b
+    app.run()
+    assert not app.exception
+    app.radio(key="risk_joint_method").set_value("Bootstrap storico congiunto").run()
+    assert not app.exception
+    next(x for x in app.button if x.label=="Esegui simulazione").click().run()
+    assert not app.exception
+    r=app.session_state[risk_page.RISK_WORKSPACE_KEY]["result"].summary
+    assert r["historical_bootstrap"]["n"]==60
+    assert r["inputs"]["shock_family"]=="historical_bootstrap"
+    assert r["gross_cost_tail_eur"] is not None
+    app.radio(key="risk_confidence").set_value("99").run()
+    assert not app.exception
+    assert app.session_state[risk_page.RISK_WORKSPACE_KEY]["result"].summary==r
+    assert any("Coda storica insufficiente" in w.value for w in app.warning)
