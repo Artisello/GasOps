@@ -36,6 +36,8 @@ def _remember(report):
     allowed={r.id for r in history}
     st.session_state[REVIEWS]={k:v for k,v in st.session_state.get(REVIEWS,{}).items() if k in allowed}
     st.session_state["assistant_gme_readouts_v1"]={k:v for k,v in st.session_state.get("assistant_gme_readouts_v1",{}).items() if k in allowed}
+    from .gme_briefing import STATE as GME_BRIEFING_STATE
+    st.session_state[GME_BRIEFING_STATE]={k:v for k,v in st.session_state.get(GME_BRIEFING_STATE,{}).items() if k in allowed}
     st.session_state[SELECTED]=report.id
 
 
@@ -46,6 +48,8 @@ def _clear():
     st.session_state.pop(SELECTED,None)
     st.session_state.pop(CONTEXT,None)
     st.session_state.pop("assistant_gme_readouts_v1",None)
+    from .gme_briefing import STATE as GME_BRIEFING_STATE
+    st.session_state.pop(GME_BRIEFING_STATE,None)
     st.session_state.pop("assistant_validated_synthesis_v1",None)
 
 
@@ -300,6 +304,10 @@ def _report(report:Run,selection,*,fresh=False):
     snapshot=report.assumptions.get(KEY)
     if snapshot:
         operational_render(report)
+        if (report.assumptions.get("essential_briefing") and snapshot.get("snapshot_scope")=="live_cache"
+            and report.source.kind in (Kind.LIVE,Kind.HISTORICAL) and not report.source.archive):
+            from .gme_market_page import briefing_prices
+            briefing_prices(report.id,snapshot,fresh=fresh)
         if inferred:
             with st.expander("Sintesi AI · interpretazione"):
                 ai_readout(report,compact=True)
