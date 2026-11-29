@@ -22,6 +22,10 @@ def check(text,refs=None,tools=None):
     "3,40 €/MWh è il prezzo GNL UE.",
     "Prezzo GNL UE: 86,60 €/MWh il 26/11/2026.",
     "PSV spot: 88,36 €/MWh, media mensile CMEM,m ARERA.",
+    "Il CMEM,m ARERA è la media mensile del PSV day-ahead: 86,60 €/MWh.",
+    "Il CMEM,m ARERA è la media mensile del PSV day-ahead: 88,36 €/MWh, quotazione giornaliera.",
+    "Il CMEM,m ARERA è la media mensile del PSV day-ahead: 88,36 €/MWh, PSV spot: 88,36 €/MWh.",
+    "Il PSV day-ahead vale 88,36 €/MWh, media mensile del CMEM,m ARERA.",
 ])
 def test_known_numbers_cannot_be_relabelled(text):
     with pytest.raises(InvalidSynthesis):check(text)
@@ -29,6 +33,7 @@ def test_known_numbers_cannot_be_relabelled(text):
 @pytest.mark.parametrize("text",[
     "CMEM,m ARERA: 88,36 €/MWh a ottobre 2026.",
     "Il CMEM,m ARERA è la media mensile del PSV day-ahead: 88,36 €/MWh.",
+    "CMEM,m è calcolato come media mensile dei prezzi del PSV day-ahead: 88,36 €/MWh.",
     "Prezzo GNL UE: 86,60 €/MWh il 27/11/2026.",
     "Differenziale GNL–TTF: 3,40 €/MWh.",
     "PSV spot non disponibile. CMEM,m: 88,36 €/MWh.",

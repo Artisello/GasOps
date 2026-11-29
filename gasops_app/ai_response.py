@@ -197,9 +197,20 @@ def _price_family(sentence):
     local=bool(re.search(r"\b(?:igi|ig\s*index|gme|mgp[- ]gas|mi[- ]gas|pun)\b|prezz\w*\s+(?:medio\s+)?(?:di\s+)?(?:remunerazione|sbilanciamento)",sentence,re.I))
     if local:return "local"
     if psv:
-        definition=cmem and bool(re.search(r"\bmedia\s+mensile\b",sentence,re.I)) and not re.search(
-            r"\bpsv\s+(?:spot|day[- ]ahead)\s*(?:[:=]|(?:è|vale|quota)\s)",sentence,re.I)
-        if not definition:return "psv"
+        # A colon after the benchmark name is not necessarily a hub quote.
+        # Allow only an explicit CMEM-subject definition followed by one price.
+        # The numeric claim still has to match the cited monthly ARERA value.
+        definition=re.match(
+            r"^\s*(?:il\s+)?cmem\s*,\s*m(?:\s+arera)?\s+"
+            r"(?:è\s+(?:la\s+)?|è\s+calcolato\s+come\s+(?:la\s+)?|corrisponde\s+alla\s+)"
+            r"media\s+mensile\s+(?:del|dei\s+prezzi\s+del|delle\s+quotazioni\s+del)\s+"
+            r"psv\s+day[- ]ahead\s*:\s*",sentence,re.I)
+        claims=list(_CLAIM.finditer(sentence))
+        monthly_definition=bool(definition and len(claims)==1
+            and claims[0].start()==definition.end()
+            and re.fullmatch(r"\s*[.!?]?\s*",sentence[claims[0].end():])
+            and len(re.findall(r"\bpsv\b",sentence,re.I))==1)
+        if not monthly_definition:return "psv"
     if ttf and not spread:return "ttf"
     families=[]
     if cmem:families.append("cmem")
