@@ -260,8 +260,15 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
     reasons=list(point_partial_reasons(pages,records))
     if failed and "page_refresh_failed" not in reasons:reasons.append("page_refresh_failed")
     if partial and not reasons:reasons.append("partial_reason_unverified")
-    return Snapshot(binding.point_direction, tuple(records), first, last, min(times), cached, failed, partial, tuple(warnings),
+    snapshot=Snapshot(binding.point_direction, tuple(records), first, last, min(times), cached, failed, partial, tuple(warnings),
                     diagnostics["reason_code"],diagnostics["http_status"],tuple(reasons))
+    # A single validated fresh page is an independently acquired edition.
+    # Multi-page reconstruction has different page times; do not manufacture
+    # a single acquisition vintage until page provenance is explicitly modelled.
+    if len(pages)==1 and not cached and not failed and complete_point_pages(pages):
+        from .revision_history import retain
+        retain(store,snapshot)
+    return snapshot
 
 
 def load_facility(store, api_key, binding, first, last, *, refresh=False):

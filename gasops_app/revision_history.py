@@ -1,0 +1,56 @@
+"""Prospective, bounded ENTSOG revision history, isolated from current values."""
+import logging
+import sqlite3
+from hashlib import sha256
+from datetime import date
+from .italian_network_sources import encode_snapshot,decode_snapshot,timestamp
+from .indicator_qualification import covering_copies
+from .italian_network import verified_bindings
+
+LOG=logging.getLogger(__name__)
+MAX_READ_BYTES=8_000_000
+
+
+def retain(store,snapshot):
+    if snapshot.cached or snapshot.failed or not hasattr(store,"retain_entsog_edition"):return False
+    if snapshot.partial and (not snapshot.partial_reasons or
+        not set(snapshot.partial_reasons)<={"unaligned_record","conflicting_record"}):return False
+    if any(o.retrieved_at!=snapshot.acquired for o in snapshot.records):return False
+    try:
+        return store.retain_entsog_edition(snapshot.point_direction,snapshot.first,snapshot.last,
+                                          snapshot.acquired,encode_snapshot(snapshot))
+    except (sqlite3.Error,OSError,ValueError,TypeError):
+        LOG.warning("Persistenza revisioni ENTSOG non riuscita")
+        return False
+
+
+def previous(store,network,snapshots,day,now):
+    """Only prior copies of currently represented points; no current fallback."""
+    if store is None or not hasattr(store,"retained_entsog_editions"):return (),{"status":"unavailable","copies":0,"points":0}
+    out=[];remaining=MAX_READ_BYTES;issues=0;points=set()
+    for b in sorted(verified_bindings(network),key=lambda b:b.point_direction):
+        current=covering_copies(snapshots,b.point_direction,day,now)
+        if not current:continue
+        try:
+            rows=store.retained_entsog_editions(b.point_direction,day,current[0].acquired,
+                                               max_bytes=min(2_000_000,remaining))
+            candidates=[]
+            for first,last,at,digest,payload in rows:
+                remaining-=len(payload.encode("utf-8"))
+                if sha256(payload.encode("utf-8")).hexdigest()!=digest:raise ValueError("Digest mismatch")
+                s=decode_snapshot(payload)
+                if (s.point_direction!=b.point_direction or s.first!=date.fromisoformat(first)
+                    or s.last!=date.fromisoformat(last) or s.acquired!=timestamp(at)
+                    or not s.first<=day<=s.last or s.acquired>=current[0].acquired
+                    or s.cached or s.failed or any(o.retrieved_at!=s.acquired or
+                        o.point_direction!=b.point_direction or o.infrastructure_id!=b.infrastructure_id
+                        or o.mapping_confidence!="confirmed" for o in s.records)):
+                    raise ValueError("Edition identity mismatch")
+                candidates.append(s)
+            out.extend(candidates)
+            if candidates:points.add(b.point_direction)
+        except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,AttributeError):
+            issues+=1
+    return tuple(out),{"status":"read_with_exclusions" if issues else "bounded_read",
+                       "copies":len(out),"points":len(points),"excluded_points":issues,
+                       "complete_history":False,"read_budget_bytes":MAX_READ_BYTES}

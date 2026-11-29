@@ -615,7 +615,14 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     programmed_actual=compare(network,observations,snapshots,day,now,failures=failed_points,
                               ttl_hours=policy.network_ttl_hours,deviation_pct=policy.deviation_pct)
     from .revision_reconciliation import reconcile
-    revision_reconciliation=reconcile(network,snapshots,day,now,failures=failed_points)
+    from .indicator_qualification import covering_copies
+    history=tuple(s for s in state.get("entsog_revision_history",())
+                  if s.first<=day<=s.last and s.acquired<=now
+                  and (current:=covering_copies(snapshots,s.point_direction,day,now))
+                  and s.acquired<current[0].acquired)
+    revision_reconciliation=reconcile(network,(*snapshots,*history),day,now,failures=failed_points)
+    revision_reconciliation["persistent_history"]=state.get("entsog_revision_history_diagnostics",
+        {"status":"unavailable","copies":0,"points":0,"complete_history":False})
     from .storage_intelligence import analyze as storage_analyze
     storage_history={}
     for d in (day-timedelta(days=n) for n in range(8)):

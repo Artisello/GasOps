@@ -266,6 +266,8 @@ def source_context(network,bundled,state,now,*,store=None,first=None,last=None,i
              "interruptions":[*interruptions,*events,*saved.get("interruptions",{}).values()],
              "srg":cached_ranges(store,first,last,now) if store is not None else (),
              "notices":notices,"first":first,"last":last}
+    context["revision_store"]=store
+    context["revision_network"]=network
     return event_context_for_day(context,store,network,min(last,closed_gas_day(now)),now)
 
 
