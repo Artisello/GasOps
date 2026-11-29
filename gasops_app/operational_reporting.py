@@ -86,7 +86,7 @@ def project(status,previous,now):
                        "reconcilable":status.reconcilable,"message":status.balance_message,
                        "quality":getattr(status,"balance_diagnostics",{}),
                        "components":components},
-            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
+            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"programmed_actual":getattr(status,"programmed_actual",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
             "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
             "events":{"status":monitoring.get("status","unavailable"),
                       "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
@@ -207,6 +207,14 @@ def lines(run):
             from decimal import Decimal
             out.append("Screening: "+item["label"]+" · "+numero(Decimal(item["score"]),2,signed=item["score_unit"]=="%")+" "+item["score_unit"]+
                        (" D−1" if item["rule"]=="d1_pct" else " rispetto ai 7 giorni precedenti"))
+    comparison=data.get("programmed_actual",{})
+    if comparison:
+        c=comparison["counts"]["Nomination"]
+        out.append(f'Nomina pubblicata vs flusso · {c["high"]+c["watch"]} scostamenti sopra soglia · {c["unknown"]} non valutabili · {comparison["point_directions"]} punti/direzioni mappati.')
+        top=next((r for r in comparison["rows"] if r["basis"]=="Nomination" and r["state"] in ("high","watch")),None)
+        if top:
+            from decimal import Decimal
+            out.append("Scostamento da nomina: "+top["label"]+" · "+top["direction"]+" · "+numero(Decimal(top["delta_pct"]),2,signed=True)+"% (confronto retrospettivo).")
     if data["attention_counts"]["quality"]:
         out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
     for item in data["attention"][:2]:

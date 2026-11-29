@@ -132,6 +132,7 @@ class OverviewStatus:
     captured_at: datetime | None = None
     snapshot_scope: str | None = None
     early_warning: dict = field(default_factory=dict)
+    programmed_actual: dict = field(default_factory=dict)
 
 
 def _stamp(value):
@@ -606,6 +607,9 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
                         for d in (day-timedelta(days=n) for n in range(1,8))}
     early_warning=screen(day,now,{**measures,"demand":demand},prior,withdrawal_history,
                          deviation_pct=policy.deviation_pct)
+    from .programmed_actual import compare
+    programmed_actual=compare(network,observations,snapshots,day,now,failures=failed_points,
+                              ttl_hours=policy.network_ttl_hours,deviation_pct=policy.deviation_pct)
     used = [m for m in (*measures.values(), storage, forecast) if m.value is not None]
     retrieved = [m.retrieved_at for m in used if m.retrieved_at]
     observed = [m.observed_at for m in used]
@@ -616,4 +620,4 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         "partial" if balance_diagnostics["qualified"] < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
         tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
-        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning)
+        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual)

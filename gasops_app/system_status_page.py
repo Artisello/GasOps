@@ -209,6 +209,41 @@ def early_warning(status):
                            "igor-early-warning.json","application/json",key="early_warning_export",on_click="ignore")
 
 
+def programmed_actual(status):
+    data=status.programmed_actual
+    if not data or status.snapshot_scope=="bundled_archive":return
+    from decimal import Decimal
+    counts=data["counts"]["Nomination"]
+    title=f'Nomina / flusso · {counts["high"]+counts["watch"]} sopra soglia · {counts["unknown"]} N/D'
+    with st.expander(title):
+        st.caption("Giorno gas "+data_it(status.gas_day)+" · "+data["scope"])
+        basis=st.radio("Riferimento",("Nomination","Renomination"),format_func=lambda x:"Nomina (aggiornata entro inizio giorno)" if x=="Nomination" else "Rinomina (aggiornata entro fine giorno)",horizontal=True,key="programmed_actual_basis")
+        labels={"high":"🔴 Alta","watch":"🟡 Attenzione","unknown":"⚪ N/D","normal":"🟢 Entro soglia"}
+        reasons={"misura_mancante":"Misura mancante","periodo_o_unita_incompatibile":"Periodo o unità incompatibile",
+                 "dato_non_qualificato":"Dato non qualificato","cronologia_non_verificata":"Cronologia non verificata",
+                 "edizione_ambigua":"Edizione ambigua","copia_non_recente":"Copia non recente",
+                 "flusso_non_confermato":"Flusso non confermato","programma_aggiornato_dopo_cutoff":"Programma aggiornato dopo cutoff",
+                 "giorno_non_concluso":"Giorno non concluso","aggiornamento_fallito":"Aggiornamento fallito",
+                 "copia_mancante":"Copia mancante","copia_parziale":"Copia parziale","programma_nullo":"Programma nullo"}
+        def n(v,places=1,signed=False):
+            return numero(Decimal(v),places,signed=signed) if v is not None else "N/D"
+        rows=[r for r in data["rows"] if r["basis"]==basis]
+        c=data["counts"][basis]
+        st.caption(f'{c["high"]} sopra soglia alta · {c["watch"]} attenzione · {c["unknown"]} N/D · {c["normal"]} entro soglia')
+        all_rows=st.checkbox("Mostra anche entro soglia",key="programmed_actual_all")
+        visible=[r for r in rows if all_rows or r["state"]!="normal"]
+        if visible:
+            st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),"Stato":labels[r["state"]],
+                           "Programmato (GWh/d)":n(r["programmed"]),"Flusso (GWh/d)":n(r["actual"]),
+                           "Δ (GWh/d)":n(r["delta_gwh_d"],signed=True),"Δ %":n(r["delta_pct"],2,True),
+                           "Diagnosi":reasons.get(r["reason"],"")} for r in visible],hide_index=True,width="stretch")
+        else:st.caption("Nessuna eccezione nelle regole valutate.")
+        st.caption(data["limitation"]+" Soglie: "+data["warning_threshold_pct"]+"% / "+data["high_threshold_pct"]+"%.")
+        payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
+        st.download_button("Scarica confronti e provenienza",json.dumps(payload,ensure_ascii=False,indent=2),
+                           "igor-programmed-actual.json","application/json",key="programmed_actual_export",on_click="ignore")
+
+
 def attention(status, network, open_point, *, compact=False):
     with st.container(key="system_operational_attention"):
         st.subheader("Attenzione operativa")
