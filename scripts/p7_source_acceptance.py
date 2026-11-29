@@ -2,11 +2,17 @@
 import argparse
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import re
 from .p4_acceptance import BALANCE_IDS,counts,read_snapshot,stamp,identity
+from gasops_app.system_status import Measure, Coverage, BalanceComponent
+from gasops_app.measure_qualification import classify
+from gasops_app.unit_period import REPORT_UNITS
+from gasops_app.physical_balance import diagnostics
+from gasops_app.missing_evidence import build as missing_evidence
+from types import SimpleNamespace
 
 STATES={"normal","watch","high","unknown"}
 REV_STATES={"conflict","missing","value_changed","status_changed","new","republished","unknown","unchanged"}
@@ -20,7 +26,8 @@ def require(ok, message):
 
 
 def numeric(value):
-    v=Decimal(str(value))
+    try:v=Decimal(str(value))
+    except (InvalidOperation,ValueError,TypeError):raise ValueError("Invalid measurement") from None
     require(v.is_finite(),"Nonfinite measurement")
     return v
 
@@ -34,6 +41,47 @@ def state_counts(rows,declared,allowed):
     require(set(declared)==allowed and all(type(n) is int and n>=0 for n in declared.values()),"Invalid state counts")
     actual=Counter(r["state"] for r in rows)
     require(set(actual)<=allowed and all(actual[k]==v for k,v in declared.items()),"State count mismatch")
+
+
+def decode_measure(m):
+    """Decode only normalized export fields; no provider data access."""
+    try:
+        c=counts(m["coverage"])
+        return Measure(numeric(m["value"]) if m["value"] is not None else None,
+            m["unit"],date.fromisoformat(m["gas_day"]),m["source_id"],m["source"],
+            stamp(m["observed_at"]) if m["observed_at"] is not None else None,
+            stamp(m["retrieved_at"]) if m["retrieved_at"] is not None else None,
+            m["status"],m["freshness"],Coverage(c["valid"],c["expected"]),m["scope"],
+            tuple(m["warnings"]),tuple(m["evidence_ids"]))
+    except (KeyError,TypeError,AttributeError,ValueError) as error:
+        raise ValueError("Invalid normalized measure") from error
+
+
+def qualified_contract(s,day,at):
+    """Versioned checks; consistency with exported evidence, not authenticity."""
+    target=date.fromisoformat(day)
+    components=[BalanceComponent(r["id"],r["label"],r["side"],decode_measure(r["measure"]))
+                for r in s["components"]]
+    require(diagnostics(components,target,now=at)==s["balance_diagnostics"],
+            "Versioned balance diagnostics mismatch")
+    keys={"entry":"entry_flow_observed","lng":"lng_sendout","storage":"storage_level","demand":"demand_actual"}
+    expected={key:classify(decode_measure(s[field]),target,at,REPORT_UNITS[key]) for key,field in keys.items()}
+    require(s.get("indicator_qualifications")==expected,"Indicator qualification mismatch")
+    require(isinstance(s.get("snapshot_policy_id"),str) and
+            re.fullmatch(r"[a-f0-9]{64}",s["snapshot_policy_id"]),"Policy identity missing")
+    cross=s.get("cross_source_reconciliation") or {}
+    require(cross.get("gas_day")==day and stamp(cross["as_of"])==at
+            and cross.get("national_balance_reconciled") is False,"Cross-source capture or scope mismatch")
+    rows=cross["rows"]
+    unique(rows,("id",))
+    require({r["id"] for r in rows}=={"lng","withdrawal","injection"},"Cross-source candidate scope mismatch")
+    require(all(r["state"]=="not_comparable" and r["delta"] is None and r["reasons"] for r in rows)
+            and cross["counts"]=={"agreement":0,"discrepancy":0,"not_comparable":3},
+            "Unsupported cross-source comparison")
+    status=SimpleNamespace(gas_day=target,early_warning=s["early_warning"],
+            programmed_actual=s["programmed_actual"],revision_reconciliation=s["revision_reconciliation"])
+    require(s["operational_priorities"].get("missing_evidence")==missing_evidence(status),
+            "Missing-evidence triage mismatch")
 
 
 def audit(s,p,now):
@@ -52,6 +100,9 @@ def audit(s,p,now):
     refs=[r["ref"] for g in p["rows"] for r in g["signals"]]
     require(p["groups"]==len(p["rows"]) and p["signals"]==len(refs)
             and all(g["signal_count"]==len(g["signals"]) for g in p["rows"]),"Priority count mismatch")
+    schema=s.get("qualification_schema")
+    require(schema is None or type(schema) is int and schema==1,"Unknown qualification schema")
+    if schema==1:qualified_contract(s,day,at)
     balance=counts(s["source_coverage"]); events=counts(s["event_coverage"])
     diag=s["balance_diagnostics"]; components=s["components"]; rows=diag["components"]
     unique(components,("id",));unique(rows,("id",))
@@ -64,7 +115,7 @@ def audit(s,p,now):
         if m["value"] is not None:numeric(m["value"])
         qualified=(m["value"] is not None and m["status"] in ("observed","historical")
                    and m["freshness"]=="fresh" and c["expected"]>0 and c["valid"]==c["expected"])
-        expected="missing" if m["value"] is None else "qualified" if qualified else "review"
+        expected=r["state"] if schema==1 else "missing" if m["value"] is None else "qualified" if qualified else "review"
         require(r["state"]==expected,"Balance qualification mismatch")
         actual[expected]+=1
     available=actual["qualified"]+actual["review"]
@@ -133,6 +184,7 @@ def audit(s,p,now):
                         "persistent_copies":rev.get("persistent_history",{}).get("copies")},
             "storage":{"net_days_qualified":storage["net_days_qualified"],"net_days_expected":storage["net_days_expected"]},
             "sources":health,"feature_markers":markers,"all_selected_markers_present":all(markers.values()),
+            "qualification_schema":schema,"current_qualification_contract_checked":schema==1,
             "pair_integrity_passed":True,"independent_live_verification":False,
             "operational_certification":False}
 
@@ -146,7 +198,10 @@ def compare(before,after):
                         ("programmed_actual","qualified_deltas"),("revision","compared")):
         a,b=before[section],after[section]
         require(a["expected"]==b["expected"],"Coverage denominator changed")
-        result[section]={"before":a[key],"after":b[key],"expected":a["expected"],"delta":b[key]-a[key]}
+        same_rules=before.get("qualification_schema")==after.get("qualification_schema")
+        result[section]={"before":a[key],"after":b[key],"expected":a["expected"],
+                         "delta":None if section=="balance" and not same_rules else b[key]-a[key]}
+        if section=="balance" and not same_rules:result[section]["reason"]="qualification_schema_changed"
     return result
 
 
