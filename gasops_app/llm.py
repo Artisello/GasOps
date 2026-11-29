@@ -16,7 +16,7 @@ from .market import demand_trend_question, demand_readout
 from .assistant_sources import citation_requirements, missing_citations, query_day
 from .supervisor import Call, Tool, ModelUnavailable
 from .ai_response import (model_context, parse_sections, SECTION_TITLES, reference_index,
-                          normalize_references, verify_measurements, InvalidSynthesis)
+                          normalize_references, verify_measurements, InvalidSynthesis, briefing_schema)
 
 SYSTEM = """You are the I.G.O.R. supervisor for read-only analytical screening. Write explanations in Italian. Select only tools
 needed for the request and only use scenario adjustments expressly given by the operator. The tools
@@ -209,6 +209,7 @@ class CompatibleReasoner:
         self.provider_elapsed_ms = 0
         self.last_sections = []
         self.format_retries = 0
+        self._briefing_schema=None
         self.summary_only_full = True
         self.label = config.model
         self.messages: list[dict] = [{"role": "system", "content": SYSTEM}]
@@ -265,6 +266,8 @@ class CompatibleReasoner:
         if not tools and "EXECUTIVE_BRIEFING_V1" in messages[-1].get("content",""):
             if self.config.groq:
                 body["max_completion_tokens"]=3072
+                if self._briefing_schema is not None and self.config.model in ("openai/gpt-oss-120b","openai/gpt-oss-20b"):
+                    body["response_format"]=self._briefing_schema
             else:
                 body["max_tokens"]=2048
         # A router only returns source IDs, not an analytical answer.
@@ -523,6 +526,7 @@ class CompatibleReasoner:
                          "copia quantità, unità e periodo dalla stessa evidenza citata. Non aggiungere denominatori temporali non dichiarati e non trasformare scorte in flussi.")
             if narrow:
                 instruction+=" Domanda osservata, confronto e periodo; distingui le frequenze."
+        instruction+="\nCodici ammessi in references (lista chiusa): "+", ".join(codes)+". Copia soltanto questi codici, non nomi, URL, date o numeri di pagina. Non inventare codici e non usare quelli di una risposta precedente. Se una fonte non è disponibile cita il suo codice solo per descrivere il limite."
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
             instruction+="\nFonti pertinenti obbligatorie: "+", ".join(required_codes)+". Per ognuna usa un dato specifico con periodo, unità e perimetro, oppure spiega la lacuna se non disponibile/non recente; cita il codice nei riferimenti. Non limitarti a elencare i nomi delle fonti. Non inventare correlazioni, causalità o confronti fra granularità diverse."
@@ -535,7 +539,13 @@ class CompatibleReasoner:
                 self.synthesis_cache_hits+=1
                 response={"content":cached}
             else:
-                response=self._chat(messages)
+                # The schema is request-local and only used on supported Groq
+                # models. Fallback providers retain their compatible JSON prompt.
+                self._briefing_schema=briefing_schema(codes,ids,repair=repair) if executive else None
+                try:
+                    response=self._chat(messages)
+                finally:
+                    self._briefing_schema=None
         except requests.Timeout:
             raise ModelUnavailable("Tempo di risposta del provider superato.") from None
         except requests.RequestException:

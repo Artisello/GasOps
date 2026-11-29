@@ -64,7 +64,11 @@ def test_groq_http_briefing_context_and_structured_probe(monkeypatch):
                      reasoner=CompatibleReasoner(config,reserve=lambda:True),public_context=data)
     assert run.mode=="LLM-assisted" and run.interpretation and len(run.results)==6
     assert run.assumptions["public_operational_context"]==data
-    assert len(seen)==2 and seen[-1]["response_format"]=={"type":"json_object"}
+    assert len(seen)==2 and seen[0]["response_format"]=={"type":"json_object"}
+    schema=seen[-1]["response_format"]["json_schema"]
+    assert schema["strict"] is True
+    assert schema["schema"]["properties"]["sections"]["items"]["properties"]["references"]["items"]["enum"]
+    assert seen[-1]["response_format"]["type"]=="json_schema"
     sent=seen[-1]["messages"][-1]["content"]
     assert "stock_twh" in sent and "Gas Infrastructure Europe" in sent
     assert all(x in sent for x in ("power_gwh","Thermal","ACER","2026-11-16"))
