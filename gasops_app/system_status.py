@@ -516,7 +516,7 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     components = tuple(BalanceComponent(key, label, side, measures[key]) for key, label, side in BALANCE)
     coverage = Coverage(sum(c.measure.value is not None for c in components), len(BALANCE))
     from .physical_balance import diagnostics
-    balance_diagnostics=diagnostics(components,day)
+    balance_diagnostics=diagnostics(components,day,now=now)
     events, event_coverage, unresolved, monitoring = _event_records(network, state, interruptions, day, now, policy)
     findings, flags = [], []
     def finding(category, description, rule, source_id, *, value=None, threshold=None, unit="", observed=None,
