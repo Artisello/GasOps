@@ -138,6 +138,7 @@ class OverviewStatus:
     revision_reconciliation: dict = field(default_factory=dict)
     storage_intelligence: dict = field(default_factory=dict)
     operational_priorities: dict = field(default_factory=dict)
+    cross_source_reconciliation: dict = field(default_factory=dict)
 
 
 def _stamp(value):
@@ -494,9 +495,10 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         and (category != "entry" or b.external_id.startswith("ITP-")))
     imports = _network_measure(group("entry", "entry"), observations, snapshots, day, now, policy,
         "ENTSOG:border-entry", "ENTSOG · frontiere", network=network)
-    lng = _inventory(state, "ALSI", "sendout_gwh_d", day, now, policy)
-    if lng.value is None:
-        lng = _network_measure(group("lng", "entry"), observations, snapshots, day, now, policy, "ENTSOG:LNG-entry", "ENTSOG · terminali GNL")
+    lng_gie = _inventory(state, "ALSI", "sendout_gwh_d", day, now, policy)
+    lng_network = _network_measure(group("lng", "entry"), observations, snapshots, day, now, policy,
+                                   "ENTSOG:LNG-entry", "ENTSOG · terminali GNL")
+    lng = lng_gie if lng_gie.value is not None else lng_network
     exports = _network_measure(group("entry", "exit"), observations, snapshots, day, now, policy, "ENTSOG:border-exit", "ENTSOG · frontiere in uscita")
     storage = _inventory(state, "AGSI+", "stock_twh", day, now, policy, unit="TWh", previous=True)
     withdrawal = _inventory(state, "AGSI+", "withdrawal_gwh_d", day, now, policy)
@@ -513,6 +515,21 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         if m.value is not None and m.source_id.startswith("ENTSOG:") and any(b.point_direction in failed_points for b in bindings):
             measures[key] = replace(m, freshness="stale", warnings=(*m.warnings, "Aggiornamento non riuscito · ultima copia valida"))
     imports, lng, exports = (measures[k] for k in ("imports", "lng", "exports"))
+    # Keep both candidates even when the primary inventory measure is available.
+    # A mapped entry/exit group is not an independently verified national total.
+    def mapped_candidate(category,direction,source,label):
+        bindings=group(category,direction)
+        m=_network_measure(bindings,observations,snapshots,day,now,policy,source,label)
+        if m.value is not None and any(b.point_direction in failed_points for b in bindings):
+            m=replace(m,freshness="stale")
+        return m
+    if lng_network.value is not None and any(b.point_direction in failed_points for b in group("lng","entry")):
+        lng_network=replace(lng_network,freshness="stale")
+    from .cross_source import review as cross_source_review
+    cross_source_reconciliation=cross_source_review(day,now,{
+        "lng":(lng_gie,lng_network),
+        "withdrawal":(withdrawal,mapped_candidate("storage","exit","ENTSOG:storage-exit","ENTSOG · stoccaggi uscita")),
+        "injection":(injection,mapped_candidate("storage","entry","ENTSOG:storage-entry","ENTSOG · stoccaggi ingresso"))})
     components = tuple(BalanceComponent(key, label, side, measures[key]) for key, label, side in BALANCE)
     coverage = Coverage(sum(c.measure.value is not None for c in components), len(BALANCE))
     from .physical_balance import diagnostics
@@ -656,4 +673,4 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         "partial" if balance_diagnostics["qualified"] < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
         tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
-        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual,revision_reconciliation=revision_reconciliation,storage_intelligence=storage_intelligence)
+        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual,revision_reconciliation=revision_reconciliation,storage_intelligence=storage_intelligence,cross_source_reconciliation=cross_source_reconciliation)
