@@ -326,7 +326,8 @@ def _event_records(network, state, interruptions, day, now, policy):
     saved = state.get("italian_network_data_v1", {})
     from .event_recovery import scoped_attempt,failed_after
     journal=state.get("operational_acquisition",{})
-    expected = {b.point_direction for b in verified_bindings(network)}
+    bindings = {b.point_direction:b for b in verified_bindings(network)}
+    expected = set(bindings)
     attempts={point:attempt for point in sorted(expected) if (attempt:=scoped_attempt(journal,"interruptions:"+point,day,now))}
     copies = {}
     for item in (*interruptions,*saved.get("interruptions",{}).values()):
@@ -336,11 +337,11 @@ def _event_records(network, state, interruptions, day, now, policy):
             continue
         prior=copies.get(point)
         if prior is None or at>prior["acquired"]:
-            copies[point]=item
+            copies[point]={**item,"acquired":at}
         elif at==prior["acquired"]:
             # Equal acquisition timestamps cannot resolve contradictory copies.
-            if item["records"]!=prior["records"]:
-                copies[point]={**prior,"partial":True,"failed":bool(prior.get("failed") or item.get("failed"))}
+            if item["records"]!=prior["records"] or prior.get("copy_conflict"):
+                copies[point]={**prior,"records":(),"copy_conflict":True,"partial":True,"failed":bool(prior.get("failed") or item.get("failed"))}
             else:
                 copies[point]={**prior,"partial":bool(prior.get("partial") or item.get("partial")),"failed":bool(prior.get("failed") or item.get("failed"))}
     from .event_recovery import point_diagnostics
@@ -348,6 +349,8 @@ def _event_records(network, state, interruptions, day, now, policy):
     complete={r["point_direction"] for r in point_rows if r["state"]=="complete"}
     stale={r["point_direction"] for r in point_rows if r["state"]=="stale"}
     missing_values=sum(r["unknown_quantities"] for r in point_rows)
+    invalid_records=sum(r["invalid_records"] for r in point_rows)
+    conflicts=sum("copy_conflict" in r["reasons"] for r in point_rows)
     start,stop=gas_day_bounds(day)
     iip_saved=state.get("gie_iip",{})
     iip_result=iip_saved.get("result")
@@ -376,19 +379,23 @@ def _event_records(network, state, interruptions, day, now, policy):
             iip_records=len(iip_result["messages"])
         unique={json.dumps(m,sort_keys=True,default=str):m for m in iip_result["messages"]}
         iip_result={**iip_result,"messages":list(unique.values())}
-    iip,unresolved=iip_events(network,iip_result,day,day)
+    iip,unresolved=iip_events(network,iip_result,day,day,now=now)
     historical=state.get("historical_iip_evidence")
     archived=()
     if historical and historical.get("historical_active_copy") and iip_state!="complete":
-        archived,unknown=iip_events(network,historical,day,day)
+        archived,unknown=iip_events(network,historical,day,day,now=now)
         unresolved+=unknown
         # Current notices take precedence for the same source identity.
         # Older active-only editions cannot establish current active status.
         from .iip_view import project_messages
         current_ids={r["message_id"] for r in project_messages(iip_result["messages"])} if iip_result else set()
         archived=tuple(e for e in archived if e["source_id"] not in current_ids)
-    events,withheld=verified_events(network,(*iip,*archived,*(r for item in copies.values() for r in item["records"])),day,day,now)
-    unresolved+=withheld+missing_values
+    from .italian_network_events import interruption_record_issue
+    candidates=(r for point,item in copies.items() for r in item["records"]
+                if not item.get("copy_conflict")
+                and interruption_record_issue(r,bindings[point],item["acquired"],now) is None)
+    events,withheld=verified_events(network,(*iip,*archived,*candidates),day,day,now)
+    unresolved+=withheld+missing_values+invalid_records+conflicts
     # Positive notices are retained as documented evidence, not proof of
     # continuing live status. No national zero is inferred from this sample.
     events=tuple({**e,"monitoring_status":
@@ -404,6 +411,8 @@ def _event_records(network, state, interruptions, day, now, policy):
                 "active_event_count":None,
                 "entsog_queried":len(copies),"entsog_complete":len(complete),"entsog_expected":len(expected),
                 "entsog_stale":len(stale),"entsog_attempted":len(attempts),"entsog_attempts":attempts,
+                 "entsog_conflicting_copies":conflicts,"entsog_invalid_records":invalid_records,
+                 "entsog_no_positive_records_returned":sum(r["response_evidence"]=="no_positive_records_returned" for r in point_rows),
                 "entsog_target_day":day.isoformat(),
                 "entsog_unattempted_in_journal":len(expected)-len(attempts),
                 "entsog_points":point_rows,

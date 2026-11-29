@@ -1,5 +1,5 @@
 """Exact asset matching only. A published zero interruption is not an outage."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
@@ -76,7 +76,7 @@ def load_interruptions(store, binding, first, last, *, refresh=False, recovery=F
         refresh=refresh, diagnostics=True, max_bytes=2_000_000)
 
 
-def iip_events(network, result, first, last):
+def iip_events(network, result, first, last, *, now=None):
     """Do not match by name, company EIC, text, or a virtual storage group."""
     if not result:
         return (), 0
@@ -95,7 +95,7 @@ def iip_events(network, result, first, last):
     seen={}
     for edition in editions:
         acquired=_timestamp(edition.get("acquired"))
-        if acquired is None:
+        if acquired is None or now is not None and acquired.astimezone(timezone.utc)>now.astimezone(timezone.utc):
             unresolved+=1
             continue
         for row in project_messages(edition["messages"]):
@@ -149,6 +149,33 @@ def iip_events(network, result, first, last):
     return tuple(events), unresolved
 
 
+def interruption_record_issue(record, binding, acquired, now):
+    """Check normalized ENTSOG record identity, time and amount before use."""
+    start,end=(_timestamp(record.get(k)) for k in ("period_from","period_to"))
+    if (not all(isinstance(record.get(k),datetime) for k in ("period_from","period_to"))
+        or start is None or end is None or start.astimezone(timezone.utc)>=end.astimezone(timezone.utc)):
+        return "record_invalid"
+    value=record.get("value")
+    if value is None:
+        return "quantity_missing"
+    retrieved=_timestamp(record.get("retrieved_at"))
+    published=_timestamp(record.get("observed_at"))
+    if (record.get("source")!="ENTSOG TP Interruptions"
+        or record.get("point_direction")!=binding.point_direction
+        or record.get("infrastructure_id")!=binding.infrastructure_id
+        or record.get("mapping_confidence")!="confirmed"
+        or not record.get("source_id") or record.get("unit")!="GWh/d"
+        or not isinstance(value,Decimal) or not value.is_finite() or value<0):
+        return "record_invalid"
+    if (not isinstance(record.get("retrieved_at"),datetime) or retrieved is None
+        or retrieved.astimezone(timezone.utc)!=acquired.astimezone(timezone.utc)
+        or retrieved.astimezone(timezone.utc)>now.astimezone(timezone.utc)
+        or record.get("observed_at") is not None and
+        (published is None or published.astimezone(timezone.utc)>retrieved.astimezone(timezone.utc))):
+        return "record_chronology"
+    return None
+
+
 def relevant_events(records, first, last):
     return tuple(r for r in records if r["period_from"] < _start(last+timedelta(days=1))
                  and r["period_to"] > _start(first)
@@ -168,7 +195,8 @@ def verified_events(network, records, first, last, now):
         if (event.get("mapping_confidence") != "confirmed" or event.get("infrastructure_id") not in ids
                 or point is not None and bindings.get(point) != event["infrastructure_id"]
                 or point is None and (event.get("source") != "GIE IIP" or event["infrastructure_id"] not in iip_ids)
-                or not retrieved or retrieved > now or at and at > now):
+                or not retrieved or retrieved > now
+                or event.get("observed_at") is not None and (not at or at>retrieved)):
             unresolved += 1
             continue
         key = (event["source"],event["source_id"],event["infrastructure_id"],point)
