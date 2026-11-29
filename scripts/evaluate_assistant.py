@@ -11,6 +11,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import os
 import re
 from time import perf_counter
 from unittest.mock import patch
@@ -18,7 +19,9 @@ from unittest.mock import patch
 from gasops_app import assistant_sources as src
 from gasops_app import session
 from gasops_app.assistant_lookup import lookup_report
-from gasops_app.llm import CompatibleReasoner, LLMConfig, configuration
+from gasops_app.llm import (CompatibleReasoner, LLMConfig, configuration, free_only_configuration,
+                            GEMINI_URL,GEMINI_MODEL,OPENROUTER_URL,OPENROUTER_MODEL)
+from gasops_app.ai_attribution import KEY as TRACE_KEY, provider
 
 NOW = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
 PRICE = {"source": src.PRICE, "scope": "Italia", "status": "available",
@@ -92,6 +95,102 @@ def synthesis_case(name, question, public, replies, expected_mode, calls, *,
     if live_config is None:
         usage.pop("provider_elapsed_ms", None)
     return checks, usage
+
+
+# Identical synthetic tasks for each transport. A scripted acceptance is a
+# validator/transport test, not a measurement of a language model's ability.
+MATRIX_PRIMARY=LLMConfig("openai/gpt-oss-120b","https://api.groq.com/openai/v1","fixture-groq")
+MATRIX_PROVIDERS=(("groq",MATRIX_PRIMARY),
+                  ("gemini",LLMConfig(GEMINI_MODEL,GEMINI_URL,"fixture-gemini")),
+                  ("openrouter",LLMConfig(OPENROUTER_MODEL,OPENROUTER_URL,"fixture-router")))
+
+
+def matrix_tasks(*,live=False):
+    yield "monthly_reference","Valore CMEM,m ottobre 2026 in Italia?",{src.PRICE:PRICE},[
+        answer("CMEM,m: 34,12 €/MWh a ottobre 2026.", "S1")],True,(r"34[,.]12",r"ottobre")
+    yield "storage_and_price","CMEM,m e giacenza degli stoccaggi italiani?",{
+        src.PRICE:PRICE,"AGSI+":STORAGE},[
+        answer("CMEM,m: 34,12 €/MWh. Giacenza: 70 TWh.", "S1","S2")],True,(r"34[,.]12",r"70\s*TWh")
+    if live:return
+    yield "semantic_repair","Valore CMEM,m",{src.PRICE:PRICE},[
+        answer("Prezzo spot PSV: 34,12 €/MWh.","S1"),
+        answer("CMEM,m: 34,12 €/MWh.","S1")],True,(r"CMEM,m",r"34[,.]12")
+    yield "unverifiable_references","Valore CMEM,m",{src.PRICE:PRICE},[
+        answer("CMEM,m: 34,12 €/MWh.","S99")]*2,False,()
+    yield "unverified_event_absence","CMEM,m e avvisi IIP",{
+        src.PRICE:PRICE,"IIP":{"source":"GIE IIP","status":"unavailable"}},[
+        answer("CMEM,m: 34,12 €/MWh. Non ci sono interruzioni.","S1","S2")]*2,False,()
+
+
+def provider_matrix_case(primary,candidate,task,*,live=False):
+    """Use the production provider path and an isolated maximum two-call budget."""
+    _,question,public,replies,should_accept,patterns=task
+    alternate=candidate!=primary
+    reservations=[]
+    def reserve():
+        if len(reservations)>=2:return False
+        reservations.append(True)
+        return True
+    model=CompatibleReasoner(primary,reserve=reserve,
+        fallback=(candidate,) if alternate else (),free_only=True)
+    # Explicitly exercise only the selected authorized adapter. The ordinary
+    # fallback chain cannot return to primary; no new endpoint policy.
+    if alternate:model.fallback_index=1
+    bodies=[];scripted=iter(replies)
+    def fake_post(url,**kwargs):
+        if url!=candidate.endpoint:raise AssertionError("Unexpected provider")
+        bodies.append(kwargs["json"])
+        return Response(next(scripted))
+    with ExitStack() as stack:
+        if not live:
+            stack.enter_context(patch("gasops_app.llm.requests.post",fake_post))
+        report=lookup_report(question,deepcopy(public),NOW,reasoner=model)
+    trace=report.assumptions.get(TRACE_KEY,{})
+    accepted=trace.get("accepted")
+    attempts=trace.get("attempts",[])
+    text=report.interpretation or ""
+    refs={ref for section in report.ai_sections for ref in section["references"]}
+    checks={
+        "expected_mode":report.mode==("LLM-assisted" if should_accept else "Deterministic fallback"),
+        "expected_values":all(re.search(pattern,text,re.I) for pattern in patterns),
+        "required_citations":not should_accept or {"src:"+k for k in public}<=refs,
+        "provider_attribution":bool(accepted and accepted["provider"]==provider(candidate) and accepted["outcome"]=="response") if should_accept else accepted is None,
+        "provider_isolation":bool(attempts) and all(a["provider"]==provider(candidate) for a in attempts),
+        "call_budget":model.calls==len(reservations)<=2,
+        "fallback_no_ai":should_accept or (not text and not report.ai_sections),
+    }
+    if not live:
+        checks["exact_calls"]=len(bodies)==model.calls==len(replies)
+        checks["rejections"] = sum(a["outcome"]=="rejected" for a in attempts)==len(replies)-int(should_accept)
+        if candidate.base_url==OPENROUTER_URL:
+            checks["zero_price_ceiling"]=all(b.get("provider",{}).get("max_price")=={
+                "prompt":0,"completion":0,"request":0,"image":0} for b in bodies)
+    usage=model.usage_summary()
+    if not live:usage.pop("provider_elapsed_ms",None)
+    return checks,usage
+
+
+def matrix_cases(primary,providers,*,live=False):
+    for name,candidate in providers:
+        for task in matrix_tasks(live=live):
+            yield "matrix:"+name+":"+task[0],"provider_matrix",lambda candidate=candidate,task=task:provider_matrix_case(primary,candidate,task,live=live)
+
+
+def live_matrix_configuration():
+    """No implicit paid opt-in. Actual account billing remains operator-owned."""
+    if os.getenv("GASOPS_LLM_FREE_ONLY","").strip().lower()!="true":
+        raise ValueError("Live matrix requires GASOPS_LLM_FREE_ONLY=true.")
+    if os.getenv("GASOPS_ALLOW_PAID_LLM","").strip().lower()=="true":
+        raise ValueError("Disable paid LLM before live matrix.")
+    primary=configuration()
+    if primary is None or not primary.groq:
+        raise ValueError("Live matrix requires configured Groq primary.")
+    alternatives=free_only_configuration(primary)
+    providers=[("groq",primary)]
+    for candidate in alternatives or ():
+        name={GEMINI_URL:"gemini",OPENROUTER_URL:"openrouter"}[candidate.base_url]
+        providers.append((name,candidate))
+    return primary,tuple(providers)
 
 
 def launch_case(question, expected_keys, expected_mode, *, compare=False):
@@ -221,13 +320,18 @@ def cases(live_config=None):
         "Deterministic fallback", 2)
 
 
-def evaluate(live_config=None):
+    yield from matrix_cases(MATRIX_PRIMARY,MATRIX_PROVIDERS)
+
+
+def evaluate(live_config=None,*,live_matrix=None):
     rows = []
+    is_live=live_config is not None or live_matrix is not None
+    work=matrix_cases(*live_matrix,live=True) if live_matrix is not None else cases(live_config)
     with ExitStack() as stack:
-        if live_config is None:
+        if not is_live:
             # Even unintended HTTP outside the fixture transport fails closed.
             stack.enter_context(patch("requests.sessions.Session.request", blocked))
-        for name, category, run in cases(live_config):
+        for name, category, run in work:
             start = perf_counter()
             try:
                 checks, usage = run()
@@ -248,8 +352,26 @@ def evaluate(live_config=None):
     reported = [u for u in usages if "total_tokens" in u]
     attempted = sum(u.get("calls", 0) for u in usages)
     reported_calls = sum(u.get("reported_calls", 0) for u in usages)
+    matrix={}
+    for row in rows:
+        if row["category"]!="provider_matrix":continue
+        name=row["id"].split(":")[1]
+        group=matrix.setdefault(name,{"passed":0,"total":0,"calls":0,"reported_calls":0,
+                                      "reported_total_tokens":None,"provider_elapsed_ms":None,
+                                      "synthesis_evidence_saved_bytes":0})
+        group["passed"]+=int(row["passed"]);group["total"]+=1
+        u=row["usage"]
+        group["calls"]+=u.get("calls",0);group["reported_calls"]+=u.get("reported_calls",0)
+        group["synthesis_evidence_saved_bytes"]+=u.get("synthesis_evidence_saved_bytes",0)
+        for key,source in (("reported_total_tokens","total_tokens"),("provider_elapsed_ms","provider_elapsed_ms")):
+            if source in u:group[key]=(group[key] or 0)+u[source]
+    for group in matrix.values():
+        group["tokens_complete"]=group["calls"]>0 and group["reported_calls"]==group["calls"]
     return {
-        "schema_version": 1, "mode": "live_inference_fixture_data" if live_config else "offline_fixture",
+        "schema_version": 1, "mode": "live_inference_fixture_data" if is_live else "offline_fixture",
+        "provider_matrix":matrix,
+        "provider_matrix_scope":"live_inference_on_synthetic_tasks" if is_live else "scripted_transport_and_validation_only",
+        "provider_quality_ranking":False,
         "model": live_config.model if live_config else None,
         "passed": passed, "failed": len(rows) - passed, "total": len(rows),
         "pass_rate": round(passed / len(rows), 4),
@@ -257,7 +379,7 @@ def evaluate(live_config=None):
         "total_tokens": sum(u["total_tokens"] for u in reported) if reported else None,
         "tokens_complete": attempted > 0 and reported_calls == attempted,
         "request_bytes": sum(u.get("request_bytes", 0) for u in usages),
-        "provider_elapsed_ms": sum(u.get("provider_elapsed_ms", 0) for u in usages) if live_config else None,
+        "provider_elapsed_ms": sum(u.get("provider_elapsed_ms", 0) for u in usages) if is_live else None,
         "cases": rows,
     }
 
@@ -266,11 +388,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("assistant-evaluation.json"))
     parser.add_argument("--live", action="store_true", help="Opt in to up to four real model requests using fixture data; provider charges may apply.")
+    parser.add_argument("--live-matrix",action="store_true",help="Explicit free-only inference on two synthetic tasks per eligible provider; max 4 requests/provider.")
+    parser.add_argument("--confirm-no-billing",action="store_true",help="Confirm all selected accounts have no paid billing/credits and use is authorized.")
     args = parser.parse_args()
+    if args.live and args.live_matrix:parser.error("Choose one live mode.")
+    matrix=None
+    if args.live_matrix:
+        if not args.confirm_no_billing:parser.error("Live matrix requires explicit no-billing confirmation.")
+        try:matrix=live_matrix_configuration()
+        except ValueError as error:parser.error(str(error))
     config = configuration() if args.live else None
     if args.live and config is None:
         parser.error("Configure a model in the environment first.")
-    report = evaluate(config)
+    report = evaluate(config,live_matrix=matrix)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(f"Assistant evaluation ({report['mode']}): {report['passed']}/{report['total']} passed")

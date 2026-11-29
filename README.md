@@ -348,3 +348,7 @@ Bilanciamento → Controllo giornaliero: archivio economico separato per session
 Per misurare anche il modello effettivo, eseguire esplicitamente `python -m scripts.evaluate_assistant --live --output assistant-live-evaluation.json` con un modello configurato tramite variabili d'ambiente (vedi configurazione LLM). Questa modalità usa soltanto due quesiti con dati artificiali, fino a quattro richieste complessive; possono applicarsi costi del provider. Non viene eseguita in CI, non usa documenti o registri privati e non interroga le API di mercato.
 
 Il report distingue token dichiarati dal provider, chiamate, byte del payload e latenza. Token mancanti restano null; quando la telemetria è parziale, `tokens_complete` è false. La latenza offline misura l'overhead del test, non il provider reale. Il pass rate riguarda i soli casi verificati, non una stima della correttezza universale dell'assistente.
+
+
+### Confronto provider AI (P5.R.10)
+Il benchmark offline include una matrice di 15 casi simulati su tre adapter, senza misurare la capacità reale dei modelli. Per il confronto reale facoltativo su dati artificiali, con account autorizzati senza fatturazione e configurazione Free Only, usa `python -m scripts.evaluate_assistant --live-matrix --confirm-no-billing --output assistant-live-matrix.json`. Massimo quattro richieste per provider idoneo; nessuna chiamata in CI. Vedi [AI provider benchmark](docs/AI_PROVIDER_BENCHMARK.md). Non abilitare billing per eseguire il test.
