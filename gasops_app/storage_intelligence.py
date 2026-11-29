@@ -2,6 +2,7 @@
 from datetime import timedelta
 from decimal import Decimal as D,localcontext
 from .gas_calendar import gas_day_bounds
+from .temporal_provenance import closed_measure_chronology
 from .early_warning import _evidence
 
 SOURCE="GIE:AGSI+:IT"
@@ -18,11 +19,7 @@ def _qualification(m,day,now,unit):
     if not isinstance(m.value,D) or not m.value.is_finite() or m.value<0:return "valore_non_valido"
     if m.status not in ("observed","historical") or m.freshness!="fresh":return "misura_non_qualificata"
     if m.coverage.expected<=0 or m.coverage.valid!=m.coverage.expected:return "copertura_incompleta"
-    if m.retrieved_at is None or m.retrieved_at.utcoffset() is None or m.retrieved_at>now:return "acquisizione_non_verificata"
-    if m.observed_at is not None and (m.observed_at.utcoffset() is None or m.observed_at>m.retrieved_at):
-        return "pubblicazione_non_verificata"
-    if gas_day_bounds(day)[1]>now:return "giorno_non_concluso"
-    return None
+    return closed_measure_chronology(day,now,m.retrieved_at,m.observed_at)
 
 
 def analyze(day,now,history):

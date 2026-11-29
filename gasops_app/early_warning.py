@@ -5,6 +5,7 @@ No forecast-as-program, national reconciliation, dispatch or stress diagnosis.
 from datetime import timedelta
 from decimal import Decimal
 from .gas_calendar import gas_day_bounds
+from .temporal_provenance import closed_measure_chronology
 
 VERSION=1
 D1_IDS=("demand","conventional","power","imports","lng","exports")
@@ -27,12 +28,7 @@ def _why(m,day,now):
     if m.status not in ("observed","historical"):return "non_osservato"
     if m.freshness!="fresh":return "qualita_o_freschezza_non_verificata"
     if m.coverage.expected<=0 or m.coverage.valid!=m.coverage.expected:return "copertura_incompleta"
-    if m.retrieved_at is None or m.retrieved_at.utcoffset() is None or m.retrieved_at>now:
-        return "acquisizione_non_verificata"
-    if m.observed_at is not None and (m.observed_at.utcoffset() is None or m.observed_at>now):
-        return "pubblicazione_non_verificata"
-    if gas_day_bounds(day)[1]>now:return "giorno_non_concluso"
-    return None
+    return closed_measure_chronology(day,now,m.retrieved_at,m.observed_at)
 
 
 def _identity(m):

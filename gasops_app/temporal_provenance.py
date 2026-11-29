@@ -1,5 +1,5 @@
 """Original acquisition boundaries, not local restoration time."""
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 
 
@@ -55,3 +55,32 @@ def srg_acquired(flags,fallback,now):
     if len(tokens)!=1:return None
     at=stamp(tokens[0])
     return at if at is not None and at<=now else None
+
+
+def closed_measure_chronology(day, captured_at, retrieved_at, published_at=None):
+    """Common time gate for normalized observed daily measures.
+
+    A missing provider publication timestamp is not invented: upstream source
+    qualification must establish publication status independently. Compare
+    absolute instants, including repeated local hours at the DST transition.
+    """
+    from .gas_calendar import gas_day_bounds
+
+    def instant(value):
+        return (value.astimezone(timezone.utc)
+                if isinstance(value, datetime) and value.utcoffset() is not None
+                else None)
+
+    capture = instant(captured_at)
+    if capture is None:
+        raise ValueError("Timestamp con fuso richiesto")
+    acquired = instant(retrieved_at)
+    if acquired is None or acquired > capture:
+        return "acquisizione_non_verificata"
+    if published_at is not None:
+        published = instant(published_at)
+        if published is None or published > acquired:
+            return "pubblicazione_non_verificata"
+    if instant(gas_day_bounds(day)[1]) > capture:
+        return "giorno_non_concluso"
+    return None
