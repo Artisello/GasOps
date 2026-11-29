@@ -30,10 +30,27 @@ class BacktestPoint(BaseModel):
     estimate: float
 
 
+class HorizonBacktestPoint(BacktestPoint):
+    horizon: int
+    lower_80: float | None = None
+    upper_80: float | None = None
+
+
+def horizon_point(train_end,period,horizon,actual,estimate,low=None,high=None):
+    if not all(np.isfinite(v) and v>=0 for v in (actual,estimate)):
+        return None
+    if low is None or high is None or not all(np.isfinite(v) for v in (low,high)) or not 0<=low<=estimate<=high:
+        low=high=None
+    return HorizonBacktestPoint(train_end=train_end.date().isoformat(),
+        period=period.date().isoformat(),horizon=horizon,actual=float(actual),estimate=float(estimate),
+        lower_80=float(low) if low is not None else None,upper_80=float(high) if high is not None else None)
+
+
 class Forecast(BaseModel):
     model: ModelName
     points: list[ForecastPoint] = Field(default_factory=list)
     backtest: list[BacktestPoint] = Field(default_factory=list)
+    horizon_backtest: list[HorizonBacktestPoint] = Field(default_factory=list)
     mae: float | None = None
     rmse: float | None = None
     interval_kind: Literal["posterior", "empirical", "model_based"] = "empirical"
@@ -121,10 +138,10 @@ def _predict(
     return _baseline(train, dates, daily, model), None, None
 
 
-def forecast(series: pd.Series, grain: str, model: ModelName) -> Forecast:
+def forecast(series: pd.Series, grain: str, model: ModelName, *, include_horizons=False) -> Forecast:
     if model in ("ARIMA", "SARIMAX"):
         from .econometrics import econometric_forecast
-        return econometric_forecast(series, grain, model)
+        return econometric_forecast(series, grain, model, include_horizons=True) if include_horizons else econometric_forecast(series, grain, model)
     result = Forecast(model=model, interval_kind="posterior" if model == BAYESIAN else "empirical")
     if series.dropna().empty:
         return result
@@ -142,6 +159,10 @@ def forecast(series: pd.Series, grain: str, model: ModelName) -> Forecast:
         for step, (actual, estimate) in enumerate(zip(actuals.to_numpy(), estimates, strict=True)):
             if not (np.isfinite(actual) and np.isfinite(estimate)):
                 continue
+            if include_horizons and step+1 in ((1,3,7,14) if daily else (1,2,3,6)):
+                point=horizon_point(train.index[-1],actuals.index[step],step+1,actual,estimate,
+                                    low[step] if low is not None else None,high[step] if high is not None else None)
+                if point is not None:result.horizon_backtest.append(point)
             if step == 0:
                 result.backtest.append(BacktestPoint(
                     period=actuals.index[step].date().isoformat(),
