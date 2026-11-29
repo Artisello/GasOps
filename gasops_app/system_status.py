@@ -142,6 +142,7 @@ class OverviewStatus:
     operational_priorities: dict = field(default_factory=dict)
     cross_source_reconciliation: dict = field(default_factory=dict)
     indicator_qualifications: dict = field(default_factory=dict)
+    qualification_schema: int | None = None
 
 
 def _stamp(value):
