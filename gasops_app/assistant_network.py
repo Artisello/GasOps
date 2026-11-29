@@ -40,7 +40,9 @@ def collect_network(store, state, now, question, *, day=None):
     from .gas_data import source_context
     from .italian_network import merge_observations, point_intelligence, validated_observations, verified_bindings
     from .operational_acquisition import failures, journal
-    from .system_status import build_status
+    from .system_status import build_status, StatusPolicy
+    from .measure_qualification import classify
+    from .gas_data import MAP_STATE
 
     network,items=_catalog()
     points=_points(question,items)
@@ -58,17 +60,29 @@ def collect_network(store, state, now, question, *, day=None):
     context=source_context(network,(),state,now,store=store,first=last-timedelta(days=6),last=last)
     snapshots=context["snapshots"]
     if not points:
-        result=build_status(network,snapshots,{},now,gas_day=day)
+        saved=state.get(MAP_STATE,{})
+        diagnostic=journal(store) if store is not None else state.get("operational_acquisition",{})
+        failed=failures(diagnostic,last)
+        local={MAP_STATE:{**saved,"failures":{**saved.get("failures",{}),**dict.fromkeys(failed,True)}}}
+        policy=StatusPolicy(capacity_pct=state.get("system_capacity_pct",90),
+                            deviation_pct=state.get("system_deviation_pct",30),
+                            baseline_min_days=state.get("system_baseline_min_days",14))
+        result=build_status(network,snapshots,local,now,gas_day=last,policy=policy)
         measure=result.entry_flow_observed
         if re.search(r"\b(?:uscit[ae]|esportaz\w*|exit)\b",question,re.I):
             measure=next(component.measure for component in result.components if component.id=="exports")
         if measure.value is None:
             return missing
+        qualification=classify(measure,last,now,"GWh/d")
+        if qualification["state"]=="stale":
+            return {**missing,"scope":measure.scope,"gas_day":measure.gas_day.isoformat(),
+                    "acquired":measure.retrieved_at.isoformat(),"status":"stale","qualification":qualification,
+                    "reason":"Ultima copia ENTSOG non recente o aggiornamento non riuscito."}
         return {**source,"scope":measure.scope,"gas_day":measure.gas_day.isoformat(),
                 "acquired":measure.retrieved_at.isoformat(),
-                "status":"stale" if measure.freshness=="stale" and day is None else
-                         "partial" if measure.freshness=="partial" or measure.coverage.valid<measure.coverage.expected else "available",
-                "quality_review":measure.freshness=="partial" or bool(measure.warnings),
+                "status":"available" if qualification["qualified"] else "partial",
+                "qualification":qualification,
+                "quality_review":not qualification["qualified"],
                 "publication_note":"; ".join(measure.warnings),
                 "coverage":f"{measure.coverage.valid}/{measure.coverage.expected} punti",
                 "values":{measure.source:{"flow_gwh_d":float(measure.value)}}}
