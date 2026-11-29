@@ -25,3 +25,23 @@ def test_advisory_preserved_with_fix_versions():
 ])
 def test_partial_or_inconsistent_scan_never_passes(audit,code):
     assert evaluate(RESOLVED,audit,code)["status"]=="incomplete"
+
+
+def test_duplicate_provider_advisory_is_counted_once_and_remains_blocking():
+    row={**CLEAN["dependencies"][1],"vulns":[
+        {"id":"PYSEC-fixture","fix_versions":["26.2"]},
+        {"id":"PYSEC-fixture","fix_versions":["26.2.0"]},
+        {"id":"PYSEC-other","fix_versions":["26.1"]}]}
+    audit={"dependencies":[CLEAN["dependencies"][0],row]}
+    result=evaluate(RESOLVED,audit,1)
+    assert result["status"]=="vulnerabilities"
+    assert result["coverage_complete"] and result["audited_packages"]==2
+    assert result["raw_advisory_count"]==3 and result["advisories"]==2
+    assert result["vulnerable_packages"]==1
+    assert next(f for f in result["findings"] if f["id"]=="PYSEC-fixture")["fix_versions"]==["26.2","26.2.0"]
+    assert evaluate(RESOLVED,audit,0)["status"]=="incomplete"
+
+
+def test_skipped_duplicate_package_does_not_hide_incomplete_scan():
+    audit={"dependencies":[*CLEAN["dependencies"],{"name":"pip","skip_reason":"unavailable"}]}
+    assert evaluate(RESOLVED,audit,0)["status"]=="incomplete"
