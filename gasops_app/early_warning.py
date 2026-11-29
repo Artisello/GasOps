@@ -4,7 +4,7 @@ No forecast-as-program, national reconciliation, dispatch or stress diagnosis.
 """
 from datetime import timedelta
 from decimal import Decimal
-from .gas_calendar import gas_day_bounds
+from .unit_period import comparable_daily_periods
 from .temporal_provenance import closed_measure_chronology
 
 VERSION=1
@@ -13,11 +13,6 @@ LABELS={"demand":"Prelievi SRG","conventional":"Domanda convenzionale SRG",
         "power":"Domanda termoelettrica SRG","imports":"Importazioni mappate",
         "lng":"Send-out GNL","exports":"Esportazioni mappate","withdrawal":"Erogazione stoccaggi Italia"}
 LIMITATION="Soglie di screening I.G.O.R., non limiti di rete. Scostamenti descrittivi, non cause, deficit o diagnosi di stress fisico."
-
-
-def _hours(day):
-    start,end=gas_day_bounds(day)
-    return (end-start).total_seconds()
 
 
 def _why(m,day,now):
@@ -65,7 +60,7 @@ def _row(key,rule,current,history,day,now,yellow,red,unit):
         issue=_why(m,d,now)
         if issue is None and _identity(m)!=_identity(current):issue="perimetro_diverso"
         # Do not silently compare unequal 23/24/25-hour gas days.
-        if issue is None and _hours(d)!=_hours(day):issue="durata_giorno_diversa"
+        if issue is None and not comparable_daily_periods(current.unit,day,d):issue="durata_giorno_diversa"
         if issue:reasons.append({"period":str(d),"reason":issue})
         else:values.append(m.value)
     row["baseline_n"]=len(values)
