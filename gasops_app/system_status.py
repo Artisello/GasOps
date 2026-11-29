@@ -134,6 +134,7 @@ class OverviewStatus:
     early_warning: dict = field(default_factory=dict)
     programmed_actual: dict = field(default_factory=dict)
     revision_reconciliation: dict = field(default_factory=dict)
+    storage_intelligence: dict = field(default_factory=dict)
 
 
 def _stamp(value):
@@ -613,6 +614,16 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
                               ttl_hours=policy.network_ttl_hours,deviation_pct=policy.deviation_pct)
     from .revision_reconciliation import reconcile
     revision_reconciliation=reconcile(network,snapshots,day,now,failures=failed_points)
+    from .storage_intelligence import analyze as storage_analyze
+    storage_history={}
+    for d in (day-timedelta(days=n) for n in range(8)):
+        storage_history[d]={
+            "stock":_inventory(state,"AGSI+","stock_twh",d,now,policy,unit="TWh"),
+            "capacity":_inventory(state,"AGSI+","capacity_twh",d,now,policy,unit="TWh"),
+            "fill":_inventory(state,"AGSI+","fill_pct",d,now,policy,unit="%"),
+            "withdrawal":withdrawal if d==day else withdrawal_history[d],
+            "injection":injection if d==day else _inventory(state,"AGSI+","injection_gwh_d",d,now,policy)}
+    storage_intelligence=storage_analyze(day,now,storage_history)
     used = [m for m in (*measures.values(), storage, forecast) if m.value is not None]
     retrieved = [m.retrieved_at for m in used if m.retrieved_at]
     observed = [m.observed_at for m in used]
@@ -623,4 +634,4 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         "partial" if balance_diagnostics["qualified"] < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
         tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
-        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual,revision_reconciliation=revision_reconciliation)
+        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual,revision_reconciliation=revision_reconciliation,storage_intelligence=storage_intelligence)

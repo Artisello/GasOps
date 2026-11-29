@@ -617,6 +617,7 @@ def overview_panel():
     system.early_warning(status)
     system.programmed_actual(status)
     system.revision_reconciliation(status)
+    system.storage_intelligence(status)
     system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
 

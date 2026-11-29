@@ -24,7 +24,7 @@ def freeze(status,now,scope,policy):
     if now.utcoffset() is None or scope not in ("live_cache","bundled_archive"):
         raise ValueError("Invalid snapshot capture")
     if scope=="bundled_archive":
-        status=replace(status,early_warning={},programmed_actual={},revision_reconciliation={})
+        status=replace(status,early_warning={},programmed_actual={},revision_reconciliation={},storage_intelligence={})
     payload=asdict(status)
     payload.update(snapshot_id=None,captured_at=now,snapshot_scope=scope)
     canonical=json.dumps({"status":payload,"policy":asdict(policy)},sort_keys=True,

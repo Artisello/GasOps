@@ -86,7 +86,7 @@ def project(status,previous,now):
                        "reconcilable":status.reconcilable,"message":status.balance_message,
                        "quality":getattr(status,"balance_diagnostics",{}),
                        "components":components},
-            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"programmed_actual":getattr(status,"programmed_actual",{}),"revision_reconciliation":getattr(status,"revision_reconciliation",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
+            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"programmed_actual":getattr(status,"programmed_actual",{}),"revision_reconciliation":getattr(status,"revision_reconciliation",{}),"storage_intelligence":getattr(status,"storage_intelligence",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
             "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
             "events":{"status":monitoring.get("status","unavailable"),
                       "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
@@ -219,6 +219,10 @@ def lines(run):
     if revisions:
         c=revisions["counts"]
         out.append(f'Revisioni ENTSOG · {c["value_changed"]} valori modificati · {c["status_changed"]} stati modificati · {c["conflict"]} conflitti · {c["missing"]} non restituiti · {c["unknown"]} non confrontabili. Solo edizioni conservate.')
+    storage=data.get("storage_intelligence",{})
+    if storage and storage["stock_delta_d7_twh"] is not None:
+        from decimal import Decimal
+        out.append("Stoccaggi AGSI+ Italia · Δ giacenza D−7: "+numero(Decimal(storage["stock_delta_d7_twh"]),2,signed=True)+" TWh · confronto di giacenze pubblicate, non erogabilità.")
     if data["attention_counts"]["quality"]:
         out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
     for item in data["attention"][:2]:
