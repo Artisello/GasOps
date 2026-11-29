@@ -74,9 +74,12 @@ def header(status, *, include_metrics=True):
 def metrics(status):
     demand = status.demand_forecast if status.demand_actual.value is None and status.demand_forecast.value is not None else status.demand_actual
     cards = []
-    for label, m in (("Ingressi stimati dalla fonte" if status.entry_flow_observed.status == "estimated" else "Ingressi osservati", status.entry_flow_observed), ("GNL immesso in rete", status.lng_sendout),
-                     ("Gas in stoccaggio", status.storage_level),
-                     ("Prelievi rete Snam" if demand is status.demand_actual else "Prelievi rete Snam · previsione", demand)):
+    from .measure_qualification import classify, LABELS
+    from .unit_period import REPORT_UNITS
+    now=status.captured_at or utc_now()
+    for key, label, m in (("entry","Ingressi stimati dalla fonte" if status.entry_flow_observed.status == "estimated" else "Ingressi osservati", status.entry_flow_observed), ("lng","GNL immesso in rete", status.lng_sendout),
+                     ("storage","Gas in stoccaggio", status.storage_level),
+                     ("demand","Prelievi rete Snam" if demand is status.demand_actual else "Prelievi rete Snam · previsione", demand)):
         detail = f"{m.source} · {data_it(m.gas_day)} · {m.coverage.valid}/{m.coverage.expected}"
         if m.value is not None and m.gas_day != status.gas_day:
             detail += " · Ultimo dato pubblicato"
@@ -84,6 +87,8 @@ def metrics(status):
             detail += " · Stimato"
         if m.freshness == "stale":
             detail += " · ultima copia valida"
+        qualification=classify(m,status.gas_day,now,REPORT_UNITS[key])
+        if qualification["state"]=="review":detail+=" · "+LABELS["review"]
         cards.append((label, m.value, m.unit, detail, 1, ""))
     with st.container(key="system_status_kpis"):
         kpi_grid(cards)
