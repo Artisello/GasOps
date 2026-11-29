@@ -133,6 +133,7 @@ class OverviewStatus:
     snapshot_scope: str | None = None
     early_warning: dict = field(default_factory=dict)
     programmed_actual: dict = field(default_factory=dict)
+    revision_reconciliation: dict = field(default_factory=dict)
 
 
 def _stamp(value):
@@ -610,6 +611,8 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     from .programmed_actual import compare
     programmed_actual=compare(network,observations,snapshots,day,now,failures=failed_points,
                               ttl_hours=policy.network_ttl_hours,deviation_pct=policy.deviation_pct)
+    from .revision_reconciliation import reconcile
+    revision_reconciliation=reconcile(network,snapshots,day,now,failures=failed_points)
     used = [m for m in (*measures.values(), storage, forecast) if m.value is not None]
     retrieved = [m.retrieved_at for m in used if m.retrieved_at]
     observed = [m.observed_at for m in used]
@@ -620,4 +623,4 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
         "partial" if balance_diagnostics["qualified"] < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
         tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
-        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual)
+        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual,revision_reconciliation=revision_reconciliation)
