@@ -95,29 +95,37 @@ def econometric_forecast(series, grain, model, *, include_horizons=False):
     freq, horizon, holdout = ("D", 14, 56) if daily else ("MS", 6, 30)
     series = series.asfreq(freq)
     cutoff = max(1, len(series)-holdout)
-    final = fit_state(series, daily, model)
-    if final is None:
-        result.details = "Storico insufficiente, serie costante o stima non convergente."
-        return result
-    future = pd.date_range(series.index[-1], freq=freq, periods=horizon+1)[1:]
+    # Final fit uses the whole series. Its success is not a historical
+    # eligibility criterion for the opt-in retrospective trace.
     try:
-        estimates, lower, upper = final.predict(future)
-        if not np.isfinite(np.concatenate((estimates, lower, upper))).all():
-            raise ValueError("Nonfinite forecast")
-        result.points = [ForecastPoint(period=day.date().isoformat(), estimate=float(m),
-                                       lower_80=float(lo), upper_80=float(hi))
-                         for day,m,lo,hi in zip(future, estimates, lower, upper, strict=True)]
+        final = fit_state(series, daily, model)
+        if final is None:
+            result.details = "Storico insufficiente, serie costante o stima non convergente."
+        else:
+            future = pd.date_range(series.index[-1], freq=freq, periods=horizon+1)[1:]
+            estimates, lower, upper = final.predict(future)
+            if not np.isfinite(np.concatenate((estimates, lower, upper))).all():
+                raise ValueError("Nonfinite forecast")
+            result.points = [ForecastPoint(period=day.date().isoformat(), estimate=float(m),
+                                           lower_80=float(lo), upper_80=float(hi))
+                             for day,m,lo,hi in zip(future, estimates, lower, upper, strict=True)]
+            result.details = f"Ordine finale {final.order}, stagionale {final.seasonal}; massima verosimiglianza; fascia predittiva condizionata ai parametri stimati."
     except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
         result.details = "Previsione non disponibile: errore numerico."
+    if not result.points and not include_horizons:
         return result
-    result.details = f"Ordine finale {final.order}, stagionale {final.seasonal}; massima verosimiglianza; fascia predittiva condizionata ai parametri stimati."
+    if include_horizons:
+        result.horizon_diagnostics={"final_forecast_available":bool(result.points),
+                                    "historical_status":"not_started","failed_origin":None}
     # Fixed coefficients fitted once before holdout; update Kalman state one step at a time.
     state = fit_state(series.iloc[:cutoff], daily, model)
     if state is None:
         result.details += " Backtest non disponibile: stima iniziale non convergente o storico breve."
+        if include_horizons:result.horizon_diagnostics["historical_status"]="initial_fit_unavailable"
         return result
     result.details += f" Backtest: parametri fissi {state.order}/{state.seasonal}, stato aggiornato dopo ogni osservazione."
     covered = []
+    if include_horizons:result.horizon_diagnostics["historical_status"]="completed"
     try:
         for i in range(cutoff, len(series)):
             obs = series.iloc[i:i+1]
@@ -136,9 +144,18 @@ def econometric_forecast(series, grain, model, *, include_horizons=False):
                 covered.append(bool(low[0] <= actual <= high[0]))
             state.advance(obs)
     except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
-        result.backtest.clear()
-        result.horizon_backtest.clear()
         result.details += " Backtest interrotto: errore numerico."
+        if include_horizons:
+            # Keep completed historical origins; future numerical failure cannot
+            # retroactively delete a previously recorded forecast.
+            result.horizon_diagnostics.update(historical_status="interrupted",
+                failed_origin=series.index[i-1].date().isoformat())
+            # Prediction may have failed mid-origin; only earlier complete
+            # origin records are retained, even if advance failed after predict.
+            failed=result.horizon_diagnostics["failed_origin"]
+            result.horizon_backtest=[p for p in result.horizon_backtest if p.train_end<failed]
+            # One-step score/legacy selection retains all-or-nothing behavior.
+        result.backtest.clear()
         covered.clear()
     if result.backtest:
         errors = np.array([p.actual-p.estimate for p in result.backtest])
