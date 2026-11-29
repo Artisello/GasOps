@@ -28,7 +28,7 @@ def inventory(rows):
 
 def evaluate(resolved,audit,exit_code):
     result={"status":"incomplete","resolved_packages":0,"audited_packages":0,
-            "vulnerable_packages":0,"advisories":0,"findings":[],"coverage_complete":False}
+            "vulnerable_packages":0,"advisories":0,"raw_advisory_count":0,"findings":[],"coverage_complete":False}
     try:
         expected=inventory(resolved)
         result["resolved_packages"]=len(expected)
@@ -36,26 +36,34 @@ def evaluate(resolved,audit,exit_code):
         if not isinstance(dependencies,list):raise ValueError("Invalid dependencies")
         checked={}
         findings=[]
+        raw_count=0
+        skipped=False
+        seen=set()
         for row in dependencies:
-            if "skip_reason" in row:
-                continue
             name=canonical(row["name"])
+            if name in seen:raise ValueError("Duplicate audit package")
+            seen.add(name)
+            if "skip_reason" in row:
+                skipped=True
+                continue
             version=row["version"]
-            if name in checked or not isinstance(version,str) or not version:raise ValueError("Invalid audit inventory")
+            if not isinstance(version,str) or not version:raise ValueError("Invalid audit inventory")
             vulns=row["vulns"]
             if not isinstance(vulns,list):raise ValueError("Invalid advisory list")
             checked[name]=version
-            ids=set()
+            ids={}
             for v in vulns:
                 identifier=v["id"]
                 fixes=v["fix_versions"]
-                if not isinstance(identifier,str) or not identifier or identifier in ids or not isinstance(fixes,list) or not all(isinstance(x,str) for x in fixes):
+                if not isinstance(identifier,str) or not identifier or not isinstance(fixes,list) or not all(isinstance(x,str) for x in fixes):
                     raise ValueError("Invalid advisory")
-                ids.add(identifier)
-                findings.append({"package":name,"version":version,"id":identifier,"fix_versions":fixes})
+                raw_count+=1
+                ids.setdefault(identifier,set()).update(fixes)
+            findings.extend({"package":name,"version":version,"id":identifier,"fix_versions":sorted(fixes)}
+                            for identifier,fixes in sorted(ids.items()))
         result.update(audited_packages=len(checked),vulnerable_packages=len({v["package"] for v in findings}),
-                      advisories=len(findings),findings=findings)
-        if checked!=expected:return result
+                      advisories=len(findings),raw_advisory_count=raw_count,findings=findings)
+        if skipped or checked!=expected:return result
         result["coverage_complete"]=True
         if exit_code==0 and not findings:result["status"]="passed"
         elif exit_code==1 and findings:result["status"]="vulnerabilities"
