@@ -43,6 +43,8 @@ class Month:
     metadata_warning: bool = False
     revisions: dict = field(default_factory=dict)
     publications: dict = field(default_factory=dict)
+    refresh_reason_code: str | None = None
+    refresh_http_status: int | None = None
 
 
 def _start(day):
