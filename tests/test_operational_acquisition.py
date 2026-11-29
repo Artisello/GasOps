@@ -323,3 +323,25 @@ def test_stock_only_response_does_not_finish_storage_flow_acquisition(provider,m
     assert saved["connections"]["agsi"]["outcome"]=="partial"
     assert not ops.plan(network,saved,NOW+timedelta(minutes=14),api_key="fixture",first=DAY,last=DAY,sources=("agsi",))
     assert ops.plan(network,saved,NOW+timedelta(minutes=16),api_key="fixture",first=DAY,last=DAY,sources=("agsi",))
+
+
+def test_srg_cached_fallback_preserves_rate_limit_and_defers_network(provider,monkeypatch):
+    network,store,run=provider
+    acquire(network,store,run,first=DAY,last=DAY,sources=("srg",))
+    run["now"]=NOW+timedelta(minutes=2)
+    calls=[]
+    class Limited(Response):
+        status_code=429
+        def raise_for_status(self):
+            raise requests.HTTPError(response=self)
+    def get(url,params,**kwargs):
+        calls.append(url)
+        return Limited({})
+    monkeypatch.setattr(public_data.requests,"get",get)
+    acquire(network,store,run,first=DAY,last=DAY,force=True,sources=("srg","network"))
+    saved=ops.journal(store)
+    assert len(calls)==1
+    assert saved["connections"]["srg"]["reason_code"]=="rate_limit"
+    assert saved["connections"]["srg"]["http_status"]==429
+    assert "network" not in saved["connections"]
+    assert store.cached(f"entsog-srg-window-v1:{DAY}:{DAY}")[0]==NOW.isoformat()
