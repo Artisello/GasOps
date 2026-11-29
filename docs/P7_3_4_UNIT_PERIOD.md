@@ -1,0 +1,7 @@
+# P7.3.4 — Unit and period contract
+
+Normalize SI prefix changes only within the same dimensional family: energy (kWh, MWh, GWh, TWh) or published daily rate (same prefixes with /d). Reuse in the existing ENTSOG desk, network and interruption adapters after source-unit validation. No rate-to-total, volume-to-energy, power-to-energy, monthly-to-daily or price conversion is inferred. Preserve the actual gas-day interval, including 23/25-hour days; compare absolute instants. Reuse shared period checks in Early Warning, programmed actual and storage intelligence.
+
+Physical-balance qualification now rejects wrong units, invalid/nonfinite values, and (in production) unclosed gas days. Physical linepack delta expects signed GWh, not GWh/d; no physical linepack is invented. D-1 report requires the indicator's declared normalized unit, even if both source rows use the same incorrect unit. Incompatible values remain documentary, with explicit qualification issue and no delta; the morning briefing does not qualify them. Compute valid deltas as decimals before float serialization.
+
+26 parameterized synthetic cases. No new provider calls, packages or changes to authorized GME handling. No national energy balance, cross-source independent reconciliation, calorific-value assumptions or full audit of every application unit in this PR. Normalized measures still rely on upstream period metadata; no certification of provider conventions or live data. CI required before merge.
