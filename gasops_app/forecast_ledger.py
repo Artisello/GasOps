@@ -167,6 +167,10 @@ def report(store,now=None):
         db.execute("BEGIN")
         forecasts=[json.loads(r[0]) for r in db.execute("SELECT payload FROM forecast_ledger ORDER BY series,target,horizon")]
         vintages=[json.loads(r[0]) for r in db.execute("SELECT payload FROM forecast_actuals ORDER BY series,target,acquired_at")]
+    # An explicitly requested earlier report must not include records
+    # captured after its cutoff, even if they refer to earlier targets.
+    forecasts=[r for r in forecasts if datetime.fromisoformat(r["issued_at"])<=now]
+    vintages=[v for v in vintages if datetime.fromisoformat(v["recorded_at"])<=now]
     by_target={}
     for v in vintages:by_target.setdefault((v["series"],v["target"]),[]).append(v)
     scores=[]

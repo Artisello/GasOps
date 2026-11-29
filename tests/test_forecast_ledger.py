@@ -75,3 +75,14 @@ def test_missing_actual_not_zero_and_budget_independent(tmp_path):
     r=next(r for r in rows if r["series"]=="SRG" and r["horizon"]==1)
     assert r["missing"]==1 and r["n"]==0 and r["mae"] is None
     assert store.llm_usage(now=later)==0
+
+
+def test_earlier_report_does_not_include_later_captures(tmp_path):
+    store=Store(tmp_path/"state.sqlite3")
+    b=bundle("2026-11-27",NOW)
+    capture(store,context(b,NOW,["2026-11-30"]),clock=lambda:NOW)
+    later=NOW+timedelta(days=3)
+    observe(store,bundle("2026-11-30",later),clock=lambda:later)
+    assert not report(store,NOW-timedelta(seconds=1))["forecasts"]
+    assert not report(store,NOW)["actual_vintages"]
+    assert len(report(store,later)["actual_vintages"])==1
