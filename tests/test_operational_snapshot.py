@@ -22,7 +22,7 @@ def test_same_snapshot_exports_and_report_share_counts_and_identity():
     network=load_network_assets()
     policy=StatusPolicy()
     status=freeze(build_status(network,(),{},NOW,gas_day=DAY),NOW,"live_cache",policy)
-    previous=build_status(network,(),{},NOW,gas_day=DAY-timedelta(days=1))
+    previous=freeze(build_status(network,(),{},NOW,gas_day=DAY-timedelta(days=1)),NOW,"live_cache",StatusPolicy())
     a=json.loads(state_export(status))
     b=json.loads(quality_export(status))
     c=project(status,previous,NOW)
