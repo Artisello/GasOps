@@ -13,6 +13,10 @@ from .session import assumptions, fixture, save_assumptions, public_series
 from .visuals import BLUE, ROSE, TEAL, info, kpi_grid, plot, header
 
 
+# Single versioned session key for the risk UI and its integration tests.
+RISK_WORKSPACE_KEY = "risk_workspace_v3"
+
+
 def _graph(title,unit):
     fig=go.Figure()
     fig.update_layout(template="plotly_dark",height=295,margin=dict(l=8,r=8,t=12,b=12),
@@ -234,7 +238,7 @@ def risk_page(*, auto_demo=False):
     fingerprint={"source_fingerprint":data.fingerprint,"forecast_period":forecast_period,
                  "forecast_model":forecast_model,"scenario":preset,
                  "uncertainty_mode":mode if use_forecast else None}
-    if submitted or (auto_demo and "risk_workspace_v3" not in st.session_state):
+    if submitted or (auto_demo and RISK_WORKSPACE_KEY not in st.session_state):
         try:
             if preset=="Personalizzato":
                 stress=Stress(demand_pct=dp,supply_pct=sp,price_delta=pp)
@@ -248,12 +252,12 @@ def risk_page(*, auto_demo=False):
                                    "grain":origin.grain,"source_period":facts.get("period"),
                                    "analysis_period":forecast_period or facts.get("period") or "Periodo ipotetico",
                                    "stress":stress.model_dump(mode="json"),"executed_at":utc_now().isoformat()})
-            st.session_state["risk_workspace_v3"]={"result":result,"base":base_summary}
+            st.session_state[RISK_WORKSPACE_KEY]={"result":result,"base":base_summary}
             save_assumptions(state.model_copy(update={"risk":chosen}))
         except (ValueError,ArithmeticError) as error:
-            st.session_state.pop("risk_workspace_v3",None)
+            st.session_state.pop(RISK_WORKSPACE_KEY,None)
             st.error("Simulazione non eseguita: "+str(error))
-    saved=st.session_state.get("risk_workspace_v3")
+    saved=st.session_state.get(RISK_WORKSPACE_KEY)
     if not saved:
         st.caption("Il risultato apparirà qui dopo il calcolo.")
         return
