@@ -255,6 +255,9 @@ def lines(run):
     if revisions:
         c=revisions["counts"]
         out.append(f'Revisioni ENTSOG · {c["value_changed"]} valori modificati · {c["status_changed"]} stati modificati · {c["conflict"]} conflitti · {c["missing"]} non restituiti · {c["unknown"]} non confrontabili. Solo edizioni conservate.')
+        lineage=revisions.get("lineage_summary",{})
+        if lineage.get("older_conflict_rows"):
+            out.append(f'Revisioni ENTSOG · {lineage["older_conflict_rows"]} celle con conflitti in transizioni precedenti conservate; non risolti dal solo ultimo confronto.')
     storage=data.get("storage_intelligence",{})
     if storage and storage["stock_delta_d7_twh"] is not None:
         from decimal import Decimal
