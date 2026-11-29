@@ -113,6 +113,8 @@ def _results(result,base,r,unit):
             diagnostic=tails[level]["mc_diagnostics"]
             if diagnostic["status"]=="insufficient_tail_support":
                 st.caption("Coda poco campionata: aumenta le simulazioni per valutare la stabilità del VaR/CVaR.")
+            elif diagnostic["status"]=="rare_positive_loss_support":
+                st.caption("Meno di 20 perdite positive osservate: stabilità della coda non verificabile.")
             elif diagnostic["status"]=="heavy_tail_variance_unverified":
                 st.caption("Code pesanti: varianza del costo non garantita finita. Errore standard non riportato.")
             else:
