@@ -357,6 +357,12 @@ def _inventory(state,now,platform,field,name):
         result["metric_coverage"]=metrics
         from .agsi_flow_audit import audit_window
         result["flow_consistency_audit"]=audit_window(r,expected,now)
+        recovery=state.get("operational_acquisition",{}).get("agsi_recovery",{})
+        if recovery.get("active") is True:
+            result["recovery"]={"active":True,"window_days":1 if recovery.get("window_days")==1 else 7,
+                                "max_requests_per_cycle":2,
+                                "unresolved_failed_days":sum(not v[1] for d,v in state.get("operational_acquisition",{}).get("attempts",{}).get("agsi",{}).items() if d in {x.isoformat() for x in expected})}
+            result["note"]+=" · Recupero AGSI+ a finestre ridotte"
         result["note"]+=" · Erogazione "+str(metrics["withdrawal"]["available"])+"/"+str(len(expected))+" · iniezione "+str(metrics["injection"]["available"])+"/"+str(len(expected))
     result["refresh_outcome"]=diagnostic.get("outcome")
     from .public_data import DIAGNOSTIC_CODES, safe_http_status

@@ -1,0 +1,82 @@
+from datetime import datetime,timedelta,timezone
+from decimal import Decimal
+import pytest
+from gasops_app import operational_acquisition as ops
+from gasops_app.italian_network import load_network_assets
+from gasops_app.store import Store
+from gasops_app.gas_calendar import closed_gas_day
+from gasops_app.source_health import session_health
+import pandas as pd
+
+NOW=datetime(2026,11,29,12,tzinfo=timezone.utc)
+DAY=closed_gas_day(NOW)
+
+
+def result(first,last):
+    days=list(ops._days(first,last))
+    return {"failed":False,"frame":pd.DataFrame({"gas_day":days,"stock_twh":[30]*len(days),
+            "withdrawal_gwh_d":[10]*len(days),"injection_gwh_d":[8]*len(days)})}
+
+
+def test_large_timeout_recovers_recent_days_in_bounded_windows(monkeypatch,tmp_path):
+    store=Store(tmp_path/"state.sqlite3")
+    network=load_network_assets()
+    calls=[]
+    def load(store,key,scope,*,first,last,**kwargs):
+        calls.append((first,last))
+        if (last-first).days>=7:raise ops.SourceUnavailable("tempo di risposta superato",code="timeout")
+        return result(first,last)
+    monkeypatch.setattr(ops,"load_agsi",load)
+    opts={"api_key":"fixture","sources":("agsi",)}
+    work=ops.plan(network,{},NOW,**opts)
+    assert len(work)==1 and (work[0][4]-work[0][3]).days==89
+    ops.synchronize(store,network,work,NOW,api_key="fixture",clock=lambda:NOW,pause=0)
+    saved=ops.journal(store)
+    assert saved["agsi_recovery"]["active"] and saved["agsi_recovery"]["window_days"]==7
+    assert not ops.plan(network,saved,NOW+timedelta(minutes=14),**opts)
+    later=NOW+timedelta(minutes=16)
+    work=ops.plan(network,saved,later,**opts)
+    assert len(work)==2 and work[0][4]==DAY
+    assert all((b-a).days<7 for _,_,_,a,b,_ in work)
+    ops.synchronize(store,network,work,later,api_key="fixture",clock=lambda:later,pause=0)
+    saved=ops.journal(store)
+    assert saved["agsi_recovery"]["unresolved_failed_days"]==76
+    assert saved["attempts"]["agsi"][str(DAY)][1:]==[True,True]
+    assert saved["attempts"]["agsi"][str(DAY-timedelta(days=20))][1:]==[False,False]
+    assert "agsi" not in ops.failures(saved,DAY)
+    assert len(calls)==3
+    row=next(r for r in session_health({"operational_acquisition":saved},later) if r["source"]=="GIE · AGSI+")
+    assert row["recovery"]["window_days"]==7
+
+
+def test_repeated_timeout_reduces_to_single_day_and_defers_unattempted_work(monkeypatch,tmp_path):
+    store=Store(tmp_path/"state.sqlite3")
+    network=load_network_assets()
+    calls=[]
+    def fail(*args,**kwargs):
+        calls.append(kwargs["last"])
+        raise ops.SourceUnavailable("timeout",code="timeout")
+    monkeypatch.setattr(ops,"load_agsi",fail)
+    opts={"api_key":"fixture","sources":("agsi",)}
+    for now in (NOW,NOW+timedelta(minutes=16)):
+        work=ops.plan(network,ops.journal(store),now,**opts)
+        ops.synchronize(store,network,work,now,api_key="fixture",clock=lambda:now,pause=0)
+    saved=ops.journal(store)
+    assert len(calls)==2 and saved["agsi_recovery"]["window_days"]==1
+    assert saved["attempts"]["agsi"][str(DAY-timedelta(days=10))][0]==NOW.isoformat()
+    work=ops.plan(network,saved,NOW+timedelta(minutes=32),**opts)
+    assert len(work)==2 and all(a==b for _,_,_,a,b,_ in work)
+
+
+@pytest.mark.parametrize("reason,status",[("rate_limit",429),("access_denied",403),("pagination_incomplete",None),("no_observation",None)])
+def test_non_transport_error_does_not_initiate_recovery(monkeypatch,tmp_path,reason,status):
+    store=Store(tmp_path/"state.sqlite3")
+    network=load_network_assets()
+    def fail(*args,**kwargs):
+        if reason=="no_observation":raise ops.SourceNoObservation("empty")
+        raise ops.SourceUnavailable("controlled",code=reason,http_status=status)
+    monkeypatch.setattr(ops,"load_agsi",fail)
+    opts={"api_key":"fixture","sources":("agsi",)}
+    work=ops.plan(network,{},NOW,**opts)
+    ops.synchronize(store,network,work,NOW,api_key="fixture",clock=lambda:NOW,pause=0)
+    assert not ops.journal(store).get("agsi_recovery")

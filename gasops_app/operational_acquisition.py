@@ -26,6 +26,9 @@ FAILURES = (ValueError, SourceUnavailable, OSError, sqlite3.Error)
 JOURNAL = "operational-acquisition-v1"
 RETRY = timedelta(minutes=15)
 MANUAL_LIMIT = timedelta(minutes=1)
+AGSI_RECOVERY_DAYS = 7
+AGSI_RECOVERY_REQUESTS = 2
+AGSI_TRANSIENT = frozenset(("timeout","connection"))
 
 
 def journal(store):
@@ -55,6 +58,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     cutoff = closed-timedelta(days=REVISION_DAYS-1)
     attempts = saved.get("attempts", {})
     work = []
+    recovery=saved.get("agsi_recovery",{})
     from .event_recovery import provider_paused
     for source in sources:
         if provider_paused(saved,"entsog" if source in ("srg","network") else "gie",now):continue
@@ -63,6 +67,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
         targets = {b.point_direction:b for b in verified_bindings(network)} if source=="network" else {source:None}
         for key, binding in targets.items():
             history = attempts.get(key,{})
+            recovering=source=="agsi" and recovery.get("active") is True
             needed = []
             for day in _days(first,last):
                 status = history.get(day.isoformat())
@@ -77,7 +82,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     if now < gie_publication_check(day):
                         continue
                 delay = (MANUAL_LIMIT if force else
-                         RETRY if (not ok or not observed) and (not automatic or day>=cutoff) else
+                         RETRY if (not ok or not observed) and (not automatic or day>=cutoff or recovering and not ok) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)
                 if now-at>=delay:
                     needed.append(day)
@@ -88,9 +93,13 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
             else:
                 groups = (needed,)
             size = HISTORY_DAYS if source in ("agsi","alsi") else 28
-            for group in groups:
-                for a,b in _windows(group,size):
-                    work.append((source,key,binding,a,b,force or any(d.isoformat() in history for d in _days(a,b))))
+            if recovering:
+                size=1 if recovery.get("window_days")==1 else AGSI_RECOVERY_DAYS
+            windows=[(a,b) for group in groups for a,b in _windows(group,size)]
+            if recovering:
+                windows=sorted(windows,key=lambda w:w[1],reverse=True)[:AGSI_RECOVERY_REQUESTS]
+            for a,b in windows:
+                work.append((source,key,binding,a,b,force or any(d.isoformat() in history for d in _days(a,b))))
     return tuple(sorted(work,key=lambda item:(-item[4].toordinal(),list(TTL).index(item[0]),item[3])))
 
 
@@ -144,10 +153,11 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     catalog = None
     next_request = 0.
     throttled = set(event_throttled)
+    agsi_deferred=False
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
         family = "entsog" if source in ("network","srg") else "gie"
         # A provider throttled by the event cycle is deferred, not falsely recorded as queried.
-        if family in throttled:continue
+        if family in throttled or source=="agsi" and agsi_deferred:continue
         if source=="network" and catalog is None and family not in throttled:
             try:
                 catalog = load_catalog(store)
@@ -232,6 +242,23 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             prior.update((day.isoformat(),(at,ok,day in observed)) for day in _days(first,last))
             if len(prior)>180:
                 attempts[key] = dict(sorted(prior.items(),key=lambda item:(item[1][0],item[0]))[-180:])
+            if source=="agsi":
+                recovery=saved.get("agsi_recovery",{})
+                if not ok and reason_code in AGSI_TRANSIENT:
+                    # Do not retry the same large request or exhaust the worker.
+                    # Smaller windows are eligible on the next normal retry cycle.
+                    size=1 if recovery.get("active") and (last-first).days<AGSI_RECOVERY_DAYS else AGSI_RECOVERY_DAYS
+                    saved["agsi_recovery"]={"active":True,"window_days":size,"at":at,
+                                            "reason_code":reason_code,"first":str(first),"last":str(last)}
+                    agsi_deferred=True
+                elif recovery.get("active") and not ok:
+                    # Credential, quota and schema errors are not repaired by splitting.
+                    agsi_deferred=True
+                elif recovery.get("active") and ok:
+                    horizon=closed_gas_day(now)-timedelta(days=HISTORY_DAYS-1)
+                    unresolved=sum(d>=str(horizon) and not v[1] for d,v in prior.items())
+                    saved["agsi_recovery"]={**recovery,"active":bool(unresolved),
+                                            "unresolved_failed_days":unresolved,"last_success":at}
         if not count:continue
         if last.isoformat()>=health.get(source,{}).get("last",""):
             health[source] = {"first":str(first),"last":str(last),"at":at,"valid":good,"expected":count,"failed":good<count,"partial":partial}
