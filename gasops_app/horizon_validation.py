@@ -175,9 +175,12 @@ def audit(series,grain,projections):
                 "origin_from":min(schedule)[0] if schedule else None,
                 "origin_to":max(schedule)[0] if schedule else None,
                 "paired_origins":[{"train_end":k[0],"target":k[1]} for k in common]})
+    from .horizon_calibration import calibration
     return {"version":1,"scope":"retrospective_revised_calendar","grain":grain,
             "horizons":list(HORIZONS[grain]),"minimum_pairs":MIN_PAIRS,"rows":rows,
             "chronological_selection":chronological_selection(schedules,by_model,grain=grain),
+            "interval_calibration":calibration(schedules,by_model,grain=grain),
+            "interval_delay_sensitivity":[calibration(schedules,by_model,grain=grain,label_delay_periods=d) for d in (1,2)],
             "label_delay_sensitivity":[chronological_selection(schedules,by_model,grain=grain,label_delay_periods=d) for d in (1,2)],
             "trace_diagnostics":{m:{"final_forecast_available":bool(projections[m].points),
                                     **projections[m].horizon_diagnostics} for m in MODELS if m in projections},
