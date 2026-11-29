@@ -6,6 +6,7 @@ shipper imbalance or a historically known program from a revised publication.
 from datetime import datetime,timedelta
 from decimal import Decimal
 from .gas_calendar import gas_day_bounds
+from .unit_period import exact_gas_day
 from .italian_network import verified_bindings
 from .entsog_publication import classify
 from .indicator_qualification import scope_blockers
@@ -49,7 +50,7 @@ def _cell(records,indicator,day,now,ttl,*,preliminary=False):
     if not candidates:return None,evidence,"misura_mancante"
     # A conflicting or unaligned overlapping record must not disappear merely
     # because a different valid cell also exists.
-    if any(o.gas_day!=day or (o.period_from,o.period_to)!=(start,stop)
+    if any(o.gas_day!=day or not exact_gas_day(day,o.period_from,o.period_to)
            or o.unit!="GWh/d" for o in candidates):
         return None,evidence,"periodo_o_unita_incompatibile"
     if any(o.quality_status!="valid" or not isinstance(o.value,Decimal)
