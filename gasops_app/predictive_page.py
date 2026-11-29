@@ -17,6 +17,8 @@ STATE="predictive_study_v1"
 
 def panel():
     st.subheader("Laboratorio previsionale")
+    from .forecast_ledger_page import panel as ledger_panel
+    ledger_panel()
     st.caption("Studio retrospettivo · giorno gas 06:00–06:00 · nessuna sostituzione del forecast principale")
     now=utc_now()
     active=st.session_state.get("live_public_bundles_v1",{}).get("daily") or st.session_state.get("active_bundle")

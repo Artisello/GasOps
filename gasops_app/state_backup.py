@@ -40,7 +40,8 @@ def _check(db):
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not REQUIRED<=tables:
         raise ValueError("Schema del database di stato non riconosciuto.")
-    return {name:db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in sorted(REQUIRED)}
+    optional={"forecast_ledger","forecast_actuals"} & tables
+    return {name:db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in sorted(REQUIRED|optional)}
 
 
 def digest(path):
