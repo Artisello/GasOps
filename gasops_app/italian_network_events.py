@@ -88,41 +88,63 @@ def iip_events(network, result, first, last):
         for b in verified_bindings(network):
             if b.external_id == point["pointKey"] and point.get("pointEicCode"):
                 mapping.setdefault(point["pointEicCode"], set()).add(b.infrastructure_id)
-    projected = project_messages(result["messages"])
-    # Multiple versions require an unambiguous publication order. Withhold ties.
     grouped, events, unresolved = {}, [], 0
-    for row in projected:
+    editions=result.get("historical_editions") or [result]
+    # Deduplicate exact records across editions, keeping their own acquisition
+    # times. Distinct records with tied publication timestamps remain ambiguous.
+    seen={}
+    for edition in editions:
+        acquired=_timestamp(edition.get("acquired"))
+        if acquired is None:
+            unresolved+=1
+            continue
+        for row in project_messages(edition["messages"]):
+            raw=edition["messages"][row["record_index"]]
+            identity=json.dumps(raw,sort_keys=True,separators=(",",":"),default=str)
+            old=seen.get(identity)
+            if old is None or acquired>old[1]:
+                seen[identity]=(row,acquired,edition.get("source_url",result.get("source_url")))
+    for row,acquired,url in seen.values():
         if not row["message_id"]:
-            unresolved += 1
+            unresolved+=1
             continue
-        grouped.setdefault(row["message_id"], []).append(row)
-    for rows in grouped.values():
-        stamps = [_timestamp(r["published"]) for r in rows]
-        if len(rows) > 1 and (any(t is None for t in stamps) or stamps.count(max(stamps)) > 1):
-            unresolved += 1
+        grouped.setdefault(row["message_id"],[]).append((row,acquired,url))
+    for versions in grouped.values():
+        stamps=[_timestamp(row["published"]) for row,_,_ in versions]
+        # An edition cannot establish a publication later than acquisition.
+        # Withhold the identity rather than resurrect an older active revision.
+        if any(t is None or t>v[1] for t,v in zip(stamps,versions,strict=True)):
+            unresolved+=1
             continue
-        row = rows[stamps.index(max(stamps))] if len(rows) > 1 else rows[0]
-        # Unknown statuses do not establish an active event.
-        status = str(row["status"] or "").casefold()
-        if status in ("cancelled", "canceled", "inactive", "revoked"):
+        latest=max(stamps)
+        if stamps.count(latest)>1:
+            unresolved+=1
             continue
-        if status not in ("active", "attivo", "confirmed", "confirmed event"):
-            unresolved += 1
+        row,acquired,url=versions[stamps.index(latest)]
+        status=str(row["status"] or "").casefold()
+        if status in ("cancelled","canceled","inactive","revoked"):
             continue
-        matches = mapping.get(str(row["asset_code"] or "").upper(), set())
-        start, end = _timestamp(row["start"]), _timestamp(row["stop"])
-        if len(matches) != 1 or not start or not end or start >= end or row["country"] not in (None, "IT", "Italy", "Italia"):
-            unresolved += 1
+        start,end=_timestamp(row["start"]),_timestamp(row["stop"])
+        # A clearly foreign or non-overlapping notice is outside the requested
+        # mapped scope, not a missing Italian mapping. Unknown is not foreign.
+        if row["country"] not in (None,"IT","Italy","Italia"):
             continue
-        if end <= _start(first) or start >= _start(last+timedelta(days=1)):
+        if start and end and start<end and (end<=_start(first) or start>=_start(last+timedelta(days=1))):
             continue
-        events.append({"infrastructure_id":next(iter(matches)), "point_direction":None,
-            "source":"GIE IIP", "source_url":result["source_url"], "source_id":row["message_id"],
-            "period_from":start, "period_to":end, "observed_at":_timestamp(row["published"]),
-            "source_period_from":row["start"], "source_period_to":row["stop"], "source_unit":row["unit"],
-            "retrieved_at":result["acquired"], "value":None, "unit":None,
-            "impact_label":row["impact"], "kind":row["event_type"] or row["kind"] or "Avviso",
-            "status":row["status"], "quality_status":"published_message", "mapping_confidence":"confirmed",
+        if status not in ("active","attivo","confirmed","confirmed event"):
+            unresolved+=1
+            continue
+        matches=mapping.get(str(row["asset_code"] or "").upper(),set())
+        if len(matches)!=1 or not start or not end or start>=end:
+            unresolved+=1
+            continue
+        events.append({"infrastructure_id":next(iter(matches)),"point_direction":None,
+            "source":"GIE IIP","source_url":url,"source_id":row["message_id"],
+            "period_from":start,"period_to":end,"observed_at":latest,
+            "source_period_from":row["start"],"source_period_to":row["stop"],"source_unit":row["unit"],
+            "retrieved_at":acquired,"value":None,"unit":None,
+            "impact_label":row["impact"],"kind":row["event_type"] or row["kind"] or "Avviso",
+            "status":row["status"],"quality_status":"published_message","mapping_confidence":"confirmed",
             "license":"GIE attribution required"})
     return tuple(events), unresolved
 

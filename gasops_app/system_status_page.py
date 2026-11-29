@@ -151,6 +151,9 @@ def balance(status, *, compact=False):
             m=status.event_monitoring
             st.caption(f"Tentativi ENTSOG registrati: {m.get('entsog_attempted',0)}/{status.event_coverage.expected}")
             st.caption("IIP · giorno selezionato: "+m.get("iip_status","unavailable")+" · richiesta attiva: "+m.get("iip_query_status","unavailable")+" · non totale nazionale.")
+            if m.get("iip_window_covers_gas_day") is False:
+                st.caption("IIP · finestra richiesta non verificata per "+str(m.get("iip_required_from"))+" → "+str(m.get("iip_required_to"))+
+                           " · edizioni precedenti consultate: "+str(m.get("iip_historical_editions",0))+".")
             st.download_button("Esporta stato e provenienza",state_export(status),
                 "igor-system-status.json", "application/json", key="system_status_export",on_click="ignore")
     if compact:st.caption(status.balance_message)
