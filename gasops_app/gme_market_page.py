@@ -10,6 +10,7 @@ import streamlit as st
 
 from . import gme_market as g
 from .gas_calendar import closed_gas_day
+from .gme_briefing import price_change as _price_change
 from .italiano import data_it, numero
 from .models import utc_now
 from .public_data import network_allowed
@@ -332,22 +333,6 @@ def _series(rows, spec, field, item, key):
         plot(figure.update_layout(height=280), key+"_series")
 
 
-def _price_change(item, row, field, day, kind):
-    """Compare exact D−1 and all dataset identity dimensions."""
-    dimensions=g.DATASETS[kind].dimensions
-    matches=[r for r in item["rows"] if r["FlowDate"]==(day-timedelta(days=1)).isoformat()
-             and all(r.get(k)==row.get(k) for k in dimensions)]
-    if len(matches)!=1 or matches[0].get(field) is None:
-        return ("D−1 non disponibile","neutral")
-    previous=matches[0][field]
-    delta=row[field]-previous
-    direction="up" if delta>0 else "down" if delta<0 else "neutral"
-    arrow="↑" if delta>0 else "↓" if delta<0 else "→"
-    absolute=numero(delta,3,signed=delta!=0)
-    pct=numero(delta/previous*100,2,signed=delta!=0)+"%" if previous>0 else None
-    return (f"{arrow} {absolute} €/MWh"+(f" ({pct})" if pct else "")+" · D−1",direction)
-
-
 def _prices(day, *, include_extremes=False, kinds=("igi","prices")):
     fields = [("igi","Price","IGI · GME"),("prices","WeightedAveragePrice","Prezzo medio di remunerazione · GME")]
     if include_extremes:
@@ -406,6 +391,48 @@ def daily_context(period):
             st.caption("Fonte: " + g.SOURCE)
         else:
             st.caption("Nessun prezzo GME disponibile per "+data_it(day)+".")
+
+
+def briefing_prices(report_id, snapshot_data, *, fresh=False):
+    """Render a separate local market sidecar, never pass it to the report model."""
+    from .gme_briefing import remember
+    from .freshness import timestamp
+    authorized=g.api_configured()
+    if not authorized:
+        from .gme_briefing import STATE as BRIEFING_STATE
+        st.session_state.pop(BRIEFING_STATE,None)
+        st.caption("Prezzi GME · API non configurata.")
+        return
+    try:
+        day=date.fromisoformat(snapshot_data["gas_day"])
+        as_of=timestamp(snapshot_data["captured_at"])
+        if as_of is None:raise ValueError("Timestamp mancante")
+        data=remember(st.session_state,report_id,_session_cache(),
+                      st.session_state.get(REFRESH_STATE,{}).get("attempts",{}),
+                      day,as_of,fresh=fresh,authorized=authorized)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        st.caption("Prezzi GME · fotografia non confrontabile.")
+        return
+    st.markdown("**Prezzi GME del giorno gas · solo consultazione locale**")
+    if data is None:
+        st.caption("Nessuna copia GME conservata per questa analisi.")
+        return
+    cards=[]
+    messages=[]
+    for row in data["rows"]:
+        if row["value"] is None:
+            detail={"missing":"non disponibile","ambiguous":"perimetro ambiguo",
+                    "outside_snapshot":"copia acquisita dopo la fotografia o data non verificabile"}[row["status"]]
+            messages.append(row["label"]+": "+detail+".")
+            continue
+        metadata=" · ".join(filter(None,(row["product"],data_it(day),"Acquisito "+local_time(row["acquired"]),
+                   "Copia da aggiornare" if row["status"]=="stale" else None)))
+        cards.append((row["label"],row["value"],g.EUR_MWH,metadata,3,"",row["change"]))
+    if cards:kpi_grid(cards)
+    for message in messages:st.caption(message)
+    st.caption("Fonte: "+g.SOURCE+" · esclusi dalla sintesi AI e dagli export dell’analisi.")
+    if messages or any(r["status"]=="stale" for r in data["rows"]):
+        st.caption("Per aggiornare, acquisisci i prezzi in Mercato e previsioni e genera una nuova analisi.")
 
 
 def assistant_prices(request, as_of, *, report_id, refresh=False):
