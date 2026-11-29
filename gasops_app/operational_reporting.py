@@ -86,7 +86,7 @@ def project(status,previous,now):
                        "reconcilable":status.reconcilable,"message":status.balance_message,
                        "quality":getattr(status,"balance_diagnostics",{}),
                        "components":components},
-            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"programmed_actual":getattr(status,"programmed_actual",{}),"revision_reconciliation":getattr(status,"revision_reconciliation",{}),"storage_intelligence":getattr(status,"storage_intelligence",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
+            "indicators":indicators,"early_warning":getattr(status,"early_warning",{}),"programmed_actual":getattr(status,"programmed_actual",{}),"revision_reconciliation":getattr(status,"revision_reconciliation",{}),"storage_intelligence":getattr(status,"storage_intelligence",{}),"operational_priorities":getattr(status,"operational_priorities",{}),"attention_counts":counts,"attention":[_alert(f) for f in ordered[:MAX_ALERTS]],
             "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
             "events":{"status":monitoring.get("status","unavailable"),
                       "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
@@ -233,6 +233,16 @@ def lines(run):
 def priorities(run):
     data=run.assumptions.get(KEY,{})
     result=[]
+    queue=data.get("operational_priorities",{})
+    if queue.get("rows"):
+        result=[g["title"]+": "+g["signals"][0]["detail"]+" · "+g["next_check"] for g in queue["rows"][:3]]
+        if any(f.severity=="high" for f in run.findings):
+            result.insert(0,"Verificare i rilievi ad alta priorità dell’analisi.")
+        forecast=run.results.get(Agent.FORECAST)
+        validation=forecast.values.get("forecast",{}).get("selection_validation",{}) if forecast and forecast.status=="completed" else {}
+        if validation.get("status")=="evaluated" and (not (validation.get("beats_baseline") or validation.get("matches_baseline")) or validation.get("deterioration")):
+            result.insert(0,"Verificare la previsione rispetto al riferimento stagionale e agli errori recenti.")
+        return result[:3]
     if any(f.severity=="high" for f in run.findings):
         result.append("Verificare i rilievi ad alta priorità dell’analisi.")
     if data.get("status")!="available" or not data.get("balance",{}).get("reconcilable"):

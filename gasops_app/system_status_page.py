@@ -305,6 +305,33 @@ def storage_intelligence(status):
                            "igor-storage-linepack.json","application/json",key="storage_intelligence_export",on_click="ignore")
 
 
+def operational_priorities(status):
+    data=status.operational_priorities
+    if not data:return
+    st.subheader("Priorità operative")
+    st.caption(f'{data["groups"]} verifiche raggruppate · {data["signals"]} segnali · {data["gas_day"]}')
+    labels={0:"Verifica immediata",1:"Priorità alta",2:"Qualità da verificare",3:"Approfondimento",4:"Lacuna strutturale"}
+    categories={"event":"Avviso","coverage":"Copertura","screening":"Screening","revision":"Revisione","deadline":"Scadenza"}
+    def show(g):
+        primary=g["signals"][0]
+        st.markdown("**"+g["title"]+"** · "+labels[g["rank"]])
+        st.caption(" · ".join(categories[c] for c in g["categories"])+" · "+str(g["signal_count"])+" segnali")
+        st.text(primary["detail"])
+        st.caption(g["next_check"])
+        if primary.get("source_url"):st.link_button("Fonte ufficiale",primary["source_url"])
+    for g in data["rows"][:5]:show(g)
+    if not data["rows"]:st.caption("Nessuna verifica generata dalle evidenze disponibili; copertura non certificata.")
+    with st.expander("Tutte le verifiche e le evidenze"):
+        st.dataframe([{"Oggetto":g["title"],"Priorità":labels[g["rank"]],"Segnali":g["signal_count"],
+                       "Evidenze":" · ".join(s["detail"] for s in g["signals"]),
+                       "Verifiche":" · ".join(dict.fromkeys(s["next_check"] for s in g["signals"]))} for g in data["rows"]],
+                     hide_index=True,width="stretch")
+        st.caption(data["limitation"])
+        payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
+        st.download_button("Scarica priorità JSON",json.dumps(payload,ensure_ascii=False,indent=2),
+                           "igor-operational-priorities.json","application/json",key="operational_priority_export",on_click="ignore")
+
+
 def attention(status, network, open_point, *, compact=False):
     with st.container(key="system_operational_attention"):
         st.subheader("Attenzione operativa")

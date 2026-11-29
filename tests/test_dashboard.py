@@ -864,7 +864,7 @@ def test_document_workspace_precedes_management_and_keeps_tools(monkeypatch,tmp_
     assert not app.exception
     app.button(key="document_local_open").click().run()
     assert app.radio(key="desk_mode").value=="Cerca"
-    assert len(app.radio(key="desk_mode").options)==8
+    assert app.radio(key="desk_mode").options==["Cerca","Chiedi AI","Leggi","Confronta","Verifica","Rilievi","Salvati","Compliance","Scadenze"]
     assert any("1 PDF · 2/2 pagine con testo" in c.value for c in app.caption)
     search=next(e for e in app.text_input if e.label=="Cosa vuoi cercare?")
     upload=next(e for e in app.expander if e.label=="Carica PDF")
@@ -941,3 +941,13 @@ def test_srg_chart_explicitly_names_gas_withdrawals():
     names=[trace.name for trace in fig.data]
     assert "Prelievi SRG osservati" in names and "Prelievi SRG previsti" in names
     assert "Consumi osservati" not in names
+
+
+def test_deadline_view_does_not_load_pdf_archive(monkeypatch):
+    from gasops_app import document_page as desk
+    monkeypatch.setattr(desk,"_archive",lambda *a,**k: __import__("pytest").fail("Unexpected PDF load"))
+    app=AppTest.from_string("from gasops_app.document_page import document_page\ndocument_page()")
+    app.session_state["desk_mode"]="Scadenze"
+    app.run()
+    assert not app.exception
+    assert any(e.value=="Scadenze operative" for e in app.subheader)

@@ -614,11 +614,13 @@ def overview_panel():
                 _empty_selection(reading)
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
-    system.early_warning(status)
-    system.programmed_actual(status)
-    system.revision_reconciliation(status)
-    system.storage_intelligence(status)
-    system.attention(status,network,_open_full,compact=True)
+    system.operational_priorities(status)
+    with st.expander("Approfondimenti operativi"):
+        system.early_warning(status)
+        system.programmed_actual(status)
+        system.revision_reconciliation(status)
+        system.storage_intelligence(status)
+        system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
 
 
