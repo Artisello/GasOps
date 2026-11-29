@@ -103,7 +103,9 @@ def benchmark(sha):
     identity(sha)
     bundle=jrc_archive()
     series=inspect(bundle,datetime.now(timezone.utc)).usable["demand_gwh"].iloc[-730:]
-    models={m:forecast(series,"daily",m) for m in MODELS}
+    from gasops_app.horizon_validation import audit as horizon_audit
+    models={m:forecast(series,"daily",m,include_horizons=True) for m in MODELS}
+    horizon_evidence=horizon_audit(series,"daily",models)
     scores=compare(models)
     selected=choose(models,scores,AUTOMATIC)
     validation=selected.selection_validation
@@ -121,6 +123,7 @@ def benchmark(sha):
             "scored_models":{m:asdict(s) for m,s in scores.items()},
             "unscored_models":[m for m in MODELS if m not in scores],
             "selected":selected.model,"policy":validation,"benchmark_passed":evaluated,
+            "horizon_evidence":horizon_evidence,
             "prospective_verified":False,"operational_certification":False,
             "jarvis":{"status":"blocked","reason":BLOCKER}}
 
