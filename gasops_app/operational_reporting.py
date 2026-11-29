@@ -149,6 +149,8 @@ def capture(run,store,state,now):
     shared=reusable(state,day,now,policy)
     if shared is not None:
         return shared
+    if store is None:
+        return {**absent,"reason":"Fotografia verificabile non disponibile: archivio locale non accessibile."}
     network=load_network_assets()
     with read_view(store) as view:
         window=source_context(network,(),state,now,store=view,first=day-timedelta(days=34),last=day)
