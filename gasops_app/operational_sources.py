@@ -1,6 +1,7 @@
 """Optional public operational context. No merging with the demand or settlement series."""
 import csv
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from hashlib import sha256
 from io import StringIO
 import json
@@ -87,8 +88,8 @@ def number(value, *, signed=False):
     return v
 
 
-def _gie_payload(text):
-    payload=json.loads(text)
+def _gie_payload(text, *, exact_decimals=False):
+    payload=json.loads(text,parse_float=Decimal) if exact_decimals else json.loads(text)
     if not isinstance(payload,dict):
         raise SourceSchemaError("Risposta GIE non riconosciuta",code="schema_invalid_shape")
     if payload.get("error"):
@@ -102,7 +103,7 @@ def _gie_payload(text):
 
 
 def _inventory_rows(text, platform):
-    payload=_gie_payload(text)
+    payload=_gie_payload(text,exact_decimals=platform=="AGSI")
     data=payload.get("data")
     if isinstance(data,dict):
         data=[data]
@@ -131,6 +132,7 @@ def _inventory_rows(text, platform):
 
 
 def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None, last=None):
+    from .agsi_flow_audit import audit,source_decimal
     data=_inventory_rows(text,"AGSI")
     today=acquired.astimezone(ROME).date()
     rows={}
@@ -154,6 +156,9 @@ def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None,
         for source,target in STORAGE_COLUMNS.items():
             row[target]=None if status=="N" else number(item.get(source))
         row["net_withdrawal_gwh_d"]=None if status=="N" else number(item.get("netWithdrawal"),signed=True)
+        for source,target in (("withdrawal","withdrawal_gwh_d"),("injection","injection_gwh_d"),
+                              ("netWithdrawal","net_withdrawal_gwh_d")):
+            row[target+"_published_decimal"]=source_decimal(item.get(source)) if row[target] is not None else None
         if day in rows and rows[day]!=row:
             raise SourceSchemaError("Pubblicazioni AGSI in conflitto.",code="conflicting_records")
         rows[day]=row
@@ -166,12 +171,12 @@ def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None,
     frame[list(STORAGE_COLUMNS.values())]=frame[list(STORAGE_COLUMNS.values())].astype(float)
     frame["net_withdrawal_gwh_d"]=frame["net_withdrawal_gwh_d"].astype(float)
     # Independent optional source check, without reconstructing missing gross flows.
-    from .agsi_flow_audit import audit
     audits=[audit(row) for row in frame.to_dict("records")]
     for key in ("calculated_net_gwh_d","residual_gwh_d","absolute_residual_gwh_d",
-                "tolerance_gwh_d","consistency","opposite_sign_matches"):
+                "tolerance_gwh_d","documented_resolution_gwh_d","legacy_tolerance_gwh_d",
+                "within_legacy_tolerance","precision_basis","rounding_assessment","consistency","opposite_sign_matches"):
         frame[key]=[item[key] for item in audits]
-    frame["flow_review"]=frame["consistency"].eq("discrepancy")
+    frame["flow_review"]=frame["consistency"].isin(("discrepancy","precision_conflict"))
     capacity=frame["capacity_twh"].where(frame["capacity_twh"]>0)
     frame["review"]=((frame["capacity_twh"]<=0) |
         ((frame["stock_twh"]/capacity*100-frame["fill_pct"]).abs()>0.5))

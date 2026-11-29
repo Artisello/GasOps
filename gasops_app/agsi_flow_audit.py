@@ -1,20 +1,27 @@
 """AGSI gross/net flow audit, separate from publication and freshness.
 
 GIE v007 section 2.3 defines netWithdrawal = withdrawal - injection.
-The existing 0.03 GWh/d review tolerance is retained, not calibrated.
+The documented 0.01 GWh/d resolution implies a 0.015 GWh/d bound
+conditional on independently rounding the three final quantities to nearest.
+GIE does not document that aggregation or rounding algorithm here.
 No missing value is reconstructed and no sign convention is inferred.
 """
 from decimal import Decimal, localcontext
 import math
 
-TOLERANCE=Decimal("0.03")
+RESOLUTION=Decimal("0.01")
+TOLERANCE=3*RESOLUTION/2
+LEGACY_TOLERANCE=Decimal("0.03")
 FIELDS=("withdrawal_gwh_d","injection_gwh_d","net_withdrawal_gwh_d")
 
 
 def _decimal(value):
     if value is None or isinstance(value,bool):return None
     try:
-        v=Decimal(str(value))
+        text=str(value).strip()
+        if "," in text and "." not in text and text.count(",")==1:
+            text=text.replace(",",".")
+        v=Decimal(text)
         if not v.is_finite() or not math.isfinite(float(v)):return None
         return v
     except (ValueError,TypeError,ArithmeticError):
@@ -27,9 +34,28 @@ def _json_number(value):
     return result if math.isfinite(result) else None
 
 
+def source_decimal(value):
+    """Canonical source decimal, preserving precision without binary float conversion."""
+    v=_decimal(value)
+    return str(v) if v is not None else None
+
+
 def audit(row):
-    """Normalized published numbers only. Decimal avoids float boundary errors."""
-    w,i,n=(_decimal(row.get(k)) for k in FIELDS)
+    """Prefer original source decimals; legacy normalized rows remain auditable."""
+    values=[];original=True;invalid=False
+    for k in FIELDS:
+        normalized=_decimal(row.get(k))
+        raw=row.get(k+"_published_decimal")
+        exact=_decimal(raw)
+        if exact is None:
+            original=False
+            values.append(normalized)
+        elif normalized is None or float(exact)!=float(normalized):
+            invalid=True
+            values.append(None)
+        else:
+            values.append(exact)
+    w,i,n=values
     if w is not None and w<0:w=None
     if i is not None and i<0:i=None
     if row.get("status")=="N":w=i=n=None
@@ -40,6 +66,7 @@ def audit(row):
         residual=computed-n if computed is not None and n is not None else None
         reverse=(computed+n) if residual is not None else None
         if row.get("status")=="N":state="no_data"
+        elif invalid:state="precision_conflict"
         elif computed is None:state="gross_missing"
         elif n is None:state="net_missing"
         elif abs(residual)<=TOLERANCE:state="consistent"
@@ -50,6 +77,13 @@ def audit(row):
                 "residual_gwh_d":_json_number(residual),
                 "absolute_residual_gwh_d":_json_number(abs(residual)) if residual is not None else None,
                 "tolerance_gwh_d":float(TOLERANCE),
+                "documented_resolution_gwh_d":float(RESOLUTION),
+                "legacy_tolerance_gwh_d":float(LEGACY_TOLERANCE),
+                "within_legacy_tolerance":bool(abs(residual)<=LEGACY_TOLERANCE) if residual is not None and not invalid else None,
+                "precision_basis":"source_decimal" if original and not invalid else "normalized_decimal" if not invalid else "conflict",
+                "rounding_assessment":("not_assessed" if residual is None or invalid else
+                    "exact" if residual==0 else "compatible_with_final_nearest_rounding" if abs(residual)<=TOLERANCE
+                    else "outside_final_nearest_rounding_bound"),
                 "consistency":state,
                 "opposite_sign_matches":bool(state=="discrepancy" and abs(reverse)<=TOLERANCE)}
 
@@ -87,6 +121,9 @@ def audit_window(result,expected,now):
         rows.append(entry)
     counts=Counter(row["consistency"] for row in rows)
     return {"scope":"IT","unit":"GWh/d","tolerance_gwh_d":float(TOLERANCE),
+            "documented_resolution_gwh_d":float(RESOLUTION),"legacy_tolerance_gwh_d":float(LEGACY_TOLERANCE),
+            "rounding_model":"conditional_independent_final_nearest_rounding",
+            "legacy_pass_now_review":sum(row.get("consistency")=="discrepancy" and row.get("within_legacy_tolerance") is True for row in rows),
             "expected":len(expected),"checked":counts["consistent"]+counts["discrepancy"],
             "counts":dict(sorted(counts.items())),
             "opposite_sign_candidates":sum(row.get("opposite_sign_matches",False) for row in rows),
