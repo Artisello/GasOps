@@ -188,3 +188,27 @@ def test_briefing_normative_register_does_not_depend_on_pdf_search(monkeypatch):
     assert result.status=="review"
     assert any(f.id=="notice-7" for f in result.findings)
     assert result.evidence and "rilievo storico" in result.summary
+
+
+def test_essential_daily_briefing_never_invokes_unrequested_agents(context,monkeypatch):
+    from gasops_app import agents
+    def forbidden(*args,**kwargs):
+        pytest.fail("Unrequested specialist calculation")
+    for name in ("_scenario","settlement_result","regulation_result"):
+        monkeypatch.setattr(agents,name,forbidden)
+    class Reasoner:
+        label="fixture"
+        def route(self,*args):pytest.fail("Unnecessary routing call")
+        def review(self,*args):pytest.fail("Unnecessary review call")
+        def summarize(self,run):
+            assert set(run.results)=={Agent.QUALITY,Agent.MARKET,Agent.FORECAST}
+            return "Consumi da verificare.",[Agent.MARKET]
+    report=run_workflow(context,Library(include_notes=False),Assumptions(),full=True,
+                        essential=True,reasoner=Reasoner())
+    assert report.mode=="LLM-assisted" and report.assumptions["essential_briefing"]
+    assert report.validated_at and set(report.results)=={Agent.QUALITY,Agent.MARKET,Agent.FORECAST}
+    assert all(report.steps[a].status=="skipped" for a in (Agent.SCENARIO,Agent.SETTLEMENT,Agent.REGULATORY))
+    assert not any(f.id=="notice-7" for f in report.findings)
+    md=markdown(report,{})
+    assert "Consumi da verificare" in md
+    assert "PDF p. 103" not in md
