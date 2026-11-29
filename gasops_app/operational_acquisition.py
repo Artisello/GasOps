@@ -127,11 +127,12 @@ def inventory_error_code(reason):
 def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=()):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
-    event_throttled=set()
+    from .event_recovery import provider_paused
+    event_throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
     if event_tasks:
         from .event_recovery import execute
         # Same verified catalogue as the regular network acquisition; no new lookup.
-        event_throttled=execute(store,event_tasks,saved,api_key=api_key,clock=clock,verify=lambda b:_verified(b,network.sources["opd"]),pause=pause)
+        event_throttled|=execute(store,event_tasks,saved,api_key=api_key,clock=clock,verify=lambda b:_verified(b,network.sources["opd"]),pause=pause)
     attempts = saved.setdefault("attempts", {})
     health = saved.setdefault("connections", {})
     catalog = None
@@ -140,14 +141,18 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
         family = "entsog" if source in ("network","srg") else "gie"
         # A provider throttled by the event cycle is deferred, not falsely recorded as queried.
-        if family in event_throttled:continue
+        if family in throttled:continue
         if source=="network" and catalog is None and family not in throttled:
             try:
                 catalog = load_catalog(store)
             except FAILURES as error:
                 catalog = network.sources["opd"]
-                if isinstance(error,SourceUnavailable) and "HTTP 429" in str(error):
+                if acquisition_error_code(error)=="rate_limit":
                     throttled.add(family)
+                    at=clock().isoformat()
+                    saved.setdefault("provider_throttle",{})[family]=at
+                    store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
+                    continue
         good = count = 0
         started = monotonic()
         partial = False
@@ -155,6 +160,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
         http_status = None
         no_observation = False
         for _,key,binding,_,_,refresh in batch:
+            if family in throttled:break
             count += 1
             delay = next_request-monotonic()
             if delay>0:
@@ -162,8 +168,6 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             next_request = monotonic()+pause
             observed = set()
             try:
-                if family in throttled:
-                    raise SourceUnavailable("Limite richieste · prossima finestra di aggiornamento")
                 if binding is not None:
                     if not _verified(binding,catalog):
                         raise ValueError("Associazione ENTSOG non verificata")
@@ -210,10 +214,12 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             good += ok
             partial |= ok and not all(day in observed for day in _days(first,last))
             at = clock().isoformat()
+            if family in throttled:saved.setdefault("provider_throttle",{})[family]=at
             prior = attempts.setdefault(key,{})
             prior.update((day.isoformat(),(at,ok,day in observed)) for day in _days(first,last))
             if len(prior)>180:
                 attempts[key] = dict(sorted(prior.items(),key=lambda item:(item[1][0],item[0]))[-180:])
+        if not count:continue
         if last.isoformat()>=health.get(source,{}).get("last",""):
             health[source] = {"first":str(first),"last":str(last),"at":at,"valid":good,"expected":count,"failed":good<count,"partial":partial}
             health[source].update(reason_code=reason_code,http_status=http_status,no_observation=no_observation,
@@ -243,9 +249,11 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         running = _RUNNING.get(key)
         if running is not None and not running.done():
             return running
-        work = plan(network,journal(store),now,api_key=api_key,first=first,last=last,force=force,sources=sources)
-        from .event_recovery import plan as event_plan
-        event_tasks=event_plan(network,journal(store),now,api_key=api_key,force=force) if events else ()
+        saved=journal(store)
+        from .event_recovery import plan as event_plan,provider_paused
+        eligible=tuple(s for s in sources if not provider_paused(saved,"entsog" if s in ("srg","network") else "gie",now))
+        work = plan(network,saved,now,api_key=api_key,first=first,last=last,force=force,sources=eligible)
+        event_tasks=event_plan(network,saved,now,api_key=api_key,force=force) if events else ()
         if not work and not event_tasks:
             _RUNNING.pop(key,None)
             return None
