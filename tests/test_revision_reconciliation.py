@@ -47,7 +47,10 @@ def test_status_only_and_republication(network):
     b=binding(network);a=obs(b,100)
     assert evaluate(network,b,[a],[obs(b,100,edition=2,status="Confirmed")])["state"]=="status_changed"
     assert evaluate(network,b,[a],[obs(b,100,edition=2)])["state"]=="republished"
-    assert evaluate(network,b,[a],[a])["state"]=="unchanged"
+    # The same publication was actually observed at a later acquisition.
+    z=replace(a,retrieved_at=STOP+timedelta(hours=3))
+    assert evaluate(network,b,[a],[z])["state"]=="unchanged"
+    assert evaluate(network,b,[a],[a])["state"]=="unknown"
 
 def test_missing_and_new_not_zero(network):
     b=binding(network);a=obs(b,100)
@@ -64,8 +67,9 @@ def test_failed_or_partial_not_disappearance(network,flag):
 
 def test_same_timestamp_conflict_and_regression(network):
     b=binding(network);a=obs(b,100)
-    assert evaluate(network,b,[a],[replace(a,value=D(90))])["state"]=="conflict"
-    r=evaluate(network,b,[replace(a,observed_at=(STOP+timedelta(hours=2)).isoformat())],[a])
+    z=replace(a,retrieved_at=STOP+timedelta(hours=3))
+    assert evaluate(network,b,[a],[replace(z,value=D(90))])["state"]=="conflict"
+    r=evaluate(network,b,[replace(a,observed_at=(STOP+timedelta(hours=2)).isoformat())],[z])
     assert r["state"]=="conflict" and r["delta_gwh_d"] is None
 
 def test_tied_conflicting_copies_not_ordered(network):
