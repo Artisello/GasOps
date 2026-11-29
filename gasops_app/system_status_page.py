@@ -218,7 +218,7 @@ def programmed_actual(status):
     title=f'Nomina / flusso · {counts["high"]+counts["watch"]} sopra soglia · {preliminary_counts.get("Nomination",0)} preliminari · {counts["unknown"]} non qualificati'
     with st.expander(title):
         st.caption("Giorno gas "+data_it(status.gas_day)+" · "+data["scope"])
-        basis=st.radio("Riferimento",("Nomination","Renomination"),format_func=lambda x:"Nomina (aggiornata entro inizio giorno)" if x=="Nomination" else "Rinomina (aggiornata entro fine giorno)",horizontal=True,key="programmed_actual_basis")
+        basis=st.radio("Riferimento",("Nomination","Renomination"),format_func=lambda x:"Nomina pubblicata" if x=="Nomination" else "Rinomina pubblicata",horizontal=True,key="programmed_actual_basis")
         labels={"high":"🔴 Alta","watch":"🟡 Attenzione","unknown":"⚪ N/D","normal":"🟢 Entro soglia"}
         reasons={"misura_mancante":"Misura mancante","periodo_o_unita_incompatibile":"Periodo o unità incompatibile",
                  "dato_non_qualificato":"Dato non qualificato","cronologia_non_verificata":"Cronologia non verificata",
@@ -247,6 +247,7 @@ def programmed_actual(status):
                               for r in descriptive],hide_index=True,width="stretch")
             else:st.caption("Nessuna coppia preliminare confrontabile nella copia disponibile.")
         else:
+            st.caption("Cutoff qualificato: nomina entro inizio giorno gas; rinomina entro fine giorno gas.")
             all_rows=st.checkbox("Mostra anche entro soglia",key="programmed_actual_all")
             visible=[r for r in rows if all_rows or r["state"]!="normal"]
             if visible:
