@@ -7,6 +7,7 @@ nonqualified components without double counting.
 from collections import Counter
 from .unit_period import BALANCE_UNITS, amount_issue
 from .gas_calendar import gas_day_bounds
+from .measure_qualification import chronology_reasons
 
 REASONS={
     "authorized_daily_source_missing":"Fonte giornaliera autorizzata mancante",
@@ -17,6 +18,9 @@ REASONS={
     "wrong_unit":"Unità incompatibile con la componente",
     "invalid_value":"Quantità non valida",
     "open_gas_day":"Giorno gas non concluso",
+    "acquisizione_non_verificata":"Acquisizione non verificata",
+    "pubblicazione_non_verificata":"Pubblicazione non verificata",
+    "constituent_chronology_unverified":"Cronologia delle osservazioni componenti non verificata",
     "estimated":"Valore stimato",
     "not_observed":"Dato non osservato",
     "coverage_undefined":"Perimetro di copertura non definito",
@@ -37,6 +41,9 @@ ACTIONS={
     "wrong_unit":"Verificare unità, dimensione e normalizzazione della fonte; non convertire implicitamente.",
     "invalid_value":"Verificare il valore numerico e il segno della misura.",
     "open_gas_day":"Attendere la conclusione del giorno gas prima di qualificare il consuntivo.",
+    "acquisizione_non_verificata":"Verificare il timestamp originale di acquisizione.",
+    "pubblicazione_non_verificata":"Verificare la pubblicazione rispetto all’acquisizione.",
+    "constituent_chronology_unverified":"Verificare pubblicazione e acquisizione di ogni osservazione componente.",
     "estimated":"Attendere o acquisire il consuntivo osservato.",
     "not_observed":"Verificare natura e provenienza della misura.",
     "coverage_undefined":"Verificare il perimetro dichiarato e i punti attesi.",
@@ -63,7 +70,9 @@ def _reasons(component,day,now=None):
     if m.gas_day!=day:reasons.append("wrong_gas_day")
     issue=amount_issue(m.value,m.unit,BALANCE_UNITS.get(component.id),signed=component.id=="linepack")
     if issue:reasons.append(issue)
-    if now is not None and gas_day_bounds(day)[1]>now:reasons.append("open_gas_day")
+    if now is not None:
+        if gas_day_bounds(day)[1]>now:reasons.append("open_gas_day")
+        reasons.extend(r for r in chronology_reasons(m,day,now) if r!="giorno_non_concluso")
     if m.status=="estimated":reasons.append("estimated")
     elif m.status not in ("observed","historical"):reasons.append("not_observed")
     if m.coverage.expected<=0:reasons.append("coverage_undefined")

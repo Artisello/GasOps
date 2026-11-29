@@ -20,6 +20,8 @@ from .models import Agent, Kind, Run
 from .source_health import session_health, stamp
 from .entsog_publication import classify
 from .indicator_qualification import covering_copies,scope_blockers
+from .measure_qualification import CONSTITUENT_CHRONOLOGY_WARNING
+from .temporal_provenance import closed_measure_chronology
 
 BALANCE = (
     ("imports", "Importazioni", "supply"), ("lng", "Send-out GNL", "supply"),
@@ -188,7 +190,10 @@ def _network_measure(bindings, observations, snapshots, day, now, policy, code, 
     estimated = any(r.publication_status.casefold() == "estimated" for r in records)
     missing_points = len(values) < len(bindings)
     partial_response = any(scope_blockers(copies,day,("Physical Flow",)) for copies in latest.values())
-    partial = missing_points or partial_response or not confirmed
+    published = [_stamp(r.observed_at) for r in records]
+    constituent_chronology_bad=any((r.observed_at and p is None) or
+        closed_measure_chronology(day,now,r.retrieved_at,p) for r,p in zip(records,published))
+    partial = missing_points or partial_response or not confirmed or constituent_chronology_bad
     failed = any(s.failed for copies in latest.values() for s in copies)
     dates = evidence_status(records, day, now, complete=not partial, current_day=closed_gas_day(now))
     stale = failed or now-dates["oldest"] > timedelta(hours=policy.network_ttl_hours)
