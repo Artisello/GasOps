@@ -13,12 +13,13 @@ import os
 import re
 import math
 import requests
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .data import ROME
 from .models import utc_now
 from .entsog import _start, query_params as gas_query, parse_month, URL as GAS_URL
-from .public_data import SourceSchemaError, SourceUnavailable, retrieve
+from .public_data import (SourceSchemaError, SourceUnavailable, retrieve, network_allowed,
+                          acquisition_diagnostic_fields, safe_http_status)
 
 ANNUAL_URL="https://www.terna.it/it/sistema-elettrico/statistiche/pubblicazioni-statistiche"
 CATALOG="https://developer.terna.it/docs/read/apis_catalog"
@@ -31,6 +32,8 @@ GEN="https://api.terna.it/generation/v2.0/actual-generation"
 LOAD="https://api.terna.it/load/v2.0/total-load"
 SOURCES=("Thermal","Wind","Photovoltaic","Hydro","Geothermal")
 _TOKEN_BATCH=ContextVar("terna_token_batch",default=None)
+_BATCH_RATE_LIMIT=object()
+POWER_DIAGNOSTICS="terna_power_diagnostics_v1"
 _SERVICES={
     TOKEN:"autenticazione OAuth",
     GEN:"Actual Generation",
@@ -47,7 +50,8 @@ class TernaHTTPError(SourceUnavailable):
     def __init__(self,status,service,business_id=None):
         self.status=status
         self.service=service
-        self.business_id=business_id
+        try:self.business_id=str(UUID(str(business_id))) if business_id else None
+        except (ValueError,TypeError,AttributeError):self.business_id=None
         auth=service==_SERVICES[TOKEN]
         hints={
             400:"Verifica credenziali e richiesta OAuth." if auth else "Verifica i parametri della richiesta.",
@@ -57,8 +61,36 @@ class TernaHTTPError(SourceUnavailable):
             404:"Endpoint non trovato; verifica il catalogo ufficiale.",
             429:"Limite richieste raggiunto; riprova dopo il ripristino della quota.",
         }
-        super().__init__(f"Terna · {service}: HTTP {status}. "+hints.get(status,"Servizio non disponibile."))
+        super().__init__(f"Terna · {service}: HTTP {status}. "+hints.get(status,"Servizio non disponibile."),
+                         code="rate_limit" if status==429 else "access_denied" if status in (401,403) else "http_error",
+                         http_status=safe_http_status(status))
 
+
+
+
+class TernaBatchError(SourceUnavailable):
+    """Preserve each service outcome; aggregate status only when unambiguous."""
+    def __init__(self,notes,diagnostics):
+        self.diagnostics=diagnostics
+        failures=[r for r in diagnostics.values() if r["outcome"]=="failed"]
+        codes={r["reason_code"] for r in failures}
+        statuses={r["http_status"] for r in failures}
+        super().__init__(" · ".join(notes) or "Terna: nessun dato utilizzabile.",
+                         code=next(iter(codes)) if len(codes)==1 else "validation_or_unavailable",
+                         http_status=next(iter(statuses)) if len(statuses)==1 else None)
+
+
+def service_diagnostic(service,now,*,error=None,outcome="acquired",stage="service"):
+    fields=acquisition_diagnostic_fields(error) if error is not None else {"reason_code":None,"http_status":None}
+    return {"at":now.isoformat(),"service":service,"stage":stage,"outcome":outcome,
+            "status":"Da aggiornare" if outcome=="failed" else "Acquisito" if outcome=="acquired" else "Da verificare",
+            "business_id":error.business_id if isinstance(error,TernaHTTPError) else None,**fields}
+
+
+def power_attempt(state,result=None,error=None):
+    """Same safe diagnostics for manual acquisition and central refresh."""
+    records=result.get("service_diagnostics") if result else getattr(error,"diagnostics",None)
+    if isinstance(records,dict):state[POWER_DIAGNOSTICS]=records
 
 
 @contextmanager
@@ -137,6 +169,11 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
     # No redirects, logs, URL/body details or token echo. Only fixed endpoints.
     if url not in _SERVICES or method!=("POST" if url==TOKEN else "GET"):
         raise SourceUnavailable("Endpoint Terna non autorizzato dal catalogo locale.")
+    if not network_allowed():
+        raise SourceUnavailable("Terna: accesso rete disattivato.",code="deferred")
+    batch=_TOKEN_BATCH.get()
+    if batch is not None and batch.get(_BATCH_RATE_LIMIT):
+        raise SourceUnavailable("Terna: altre richieste sospese in questo ciclo dopo un limite quota.",code="deferred")
     headers=dict(headers or {})
     business_id=None
     if method=="GET":
@@ -148,25 +185,31 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
         with requests.request(method,url,data=data,params=params,headers=headers,
                               timeout=(5,25),allow_redirects=False,stream=True) as response:
             if response.status_code!=200:
-                if response.status_code==401 and _TOKEN_BATCH.get() is not None:
-                    _TOKEN_BATCH.get().clear()
+                if response.status_code==401 and batch is not None:
+                    batch.clear()
+                if response.status_code==429 and batch is not None:
+                    batch[_BATCH_RATE_LIMIT]=True
                 raise TernaHTTPError(response.status_code,_SERVICES[url],business_id)
             body=bytearray()
             for c in response.iter_content(16384):
                 body.extend(c)
                 if len(body)>MAX_BYTES:
-                    raise SourceUnavailable("Terna: risposta superiore a 2 MB.")
+                    raise SourceUnavailable("Terna: risposta superiore a 2 MB.",code="response_too_large")
             payload=json.loads(body.decode("utf-8-sig"))
-    except (requests.RequestException,ValueError):
-        raise SourceUnavailable(f"Terna · {_SERVICES[url]}: connessione o risposta non valida.") from None
+    except requests.RequestException as error:
+        raise SourceUnavailable(f"Terna · {_SERVICES[url]}: connessione non riuscita.",**{"code":acquisition_diagnostic_fields(error)["reason_code"]}) from None
+    except (UnicodeError,ValueError) as error:
+        raise SourceUnavailable(f"Terna · {_SERVICES[url]}: risposta non valida.",code=acquisition_diagnostic_fields(error)["reason_code"]) from None
     if not isinstance(payload,dict):
         raise SourceUnavailable("Terna: risposta non riconosciuta.")
     return payload
 
 
 def get_token(client,secret):
+    if not network_allowed():
+        raise SourceUnavailable("Terna: accesso rete disattivato.",code="deferred")
     if not client or not secret:
-        raise SourceUnavailable("Credenziali Terna non configurate.")
+        raise SourceUnavailable("Credenziali Terna non configurate.",code="credentials_missing")
     cache=_TOKEN_BATCH.get()
     key=(client,secret)
     if cache is not None and key in cache:
@@ -261,25 +304,38 @@ def parse_power(payload,kind,first,last):
 def load_power(client,secret,first,last,*,now=None):
     now=now or utc_now()
     params=dates(first,last,now)
-    token=get_token(client,secret)
+    diagnostics={}
+    try:
+        token=get_token(client,secret)
+    except SourceUnavailable as error:
+        # These services were not queried: keep the actual failure at the OAuth stage.
+        outcome="deferred" if error.diagnostic_code=="deferred" else "failed"
+        diagnostics["OAuth"]=service_diagnostic("OAuth",now,error=error,outcome=outcome,stage="oauth")
+        raise TernaBatchError([str(error)],diagnostics) from None
     headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
-    # Independent services: neither denial can erase the other's validated data.
     rows=[];notes=[]
     for kind,url,filters in (("generation",GEN,{"type":list(SOURCES)}),
                              ("load",LOAD,{"biddingZone":"Italy"})):
+        service=_SERVICES[url]
         try:
             payload=_json_request("GET",url,params={**params,**filters},headers=headers)
-            rows.extend(parse_power(payload,kind,first,last))
-        except SourceUnavailable as error:
-            notes.append(str(error))
+            part=parse_power(payload,kind,first,last)
+            rows.extend(part)
+            complete=all(r["gwh"] is not None for r in part)
+            diagnostics[service]=service_diagnostic(service,now,outcome="acquired" if complete else "partial")
+        except (SourceUnavailable,ValueError,TypeError,KeyError) as error:
+            safe=isinstance(error,(SourceUnavailable,SourceSchemaError))
+            notes.append(str(error) if safe else f"Terna · {service}: copertura o schema non validabile.")
+            outcome="deferred" if getattr(error,"diagnostic_code",None)=="deferred" else "failed"
+            diagnostics[service]=service_diagnostic(service,now,error=error,outcome=outcome)
             if isinstance(error,TernaHTTPError) and error.status in (401,429):
+                if kind=="generation":
+                    diagnostics["Total Load"]=service_diagnostic("Total Load",now,outcome="deferred")
                 break
-        except (ValueError,TypeError,KeyError):
-            notes.append(f"Terna · {_SERVICES[url]}: copertura o schema non validabile.")
     if not rows:
-        raise SourceUnavailable(" · ".join(notes))
+        raise TernaBatchError(notes,diagnostics)
     return {"rows":rows,"acquired":now.isoformat(),"first":first,"last":last,
-            "warning":" · ".join(notes) or None}
+            "warning":" · ".join(notes) or None,"service_diagnostics":diagnostics}
 
 
 def load_gas(store,first,last,*,now=None):
