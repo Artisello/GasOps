@@ -11,7 +11,8 @@ from .italian_network import Observation
 from .entsog_publication import combine_status
 from .models import utc_now
 from .operational_sources import parse_agsi, parse_alsi, AGSI_URL, ALSI_SOURCE
-from .public_data import retrieve, SourceSchemaError, SourceUnavailable
+from .public_data import (retrieve, SourceSchemaError, SourceUnavailable,
+                          acquisition_diagnostic_fields, refresh_diagnostic_fields)
 
 CAPACITIES = {"Firm Technical", "Firm Booked", "Firm Available"}
 CATALOG_URL = "https://transparency.entsog.eu/api/v1/operatorpointdirections"
@@ -76,6 +77,8 @@ class Snapshot:
     failed: bool = False
     partial: bool = False
     warnings: tuple[str, ...] = ()
+    refresh_reason_code: str | None = None
+    refresh_http_status: int | None = None
 
 
 def parse_observations(items, binding, first, last, acquired):
@@ -175,7 +178,19 @@ def parse_point_page(text, binding, first, last, acquired, *, offset=0, cached=F
     if not items and offset==0:
         raise SourceSchemaError("Nessuna pubblicazione restituita")
     return {"records":parse_observations(items,binding,first,last,acquired),"count":len(items),
-            "total":total,"acquired":acquired,"cached":cached,"failed":failed}
+            "total":total,"acquired":acquired,"cached":cached,"failed":failed,
+            "count_verified":meta.get("count") is not None and (offset==0 or meta.get("offset") is not None)}
+
+
+def complete_point_pages(pages):
+    """Same conservative completeness predicate for live and persisted pages."""
+    if not pages or 0 not in pages:return False
+    offsets=sorted(pages)
+    if offsets!=list(range(0,offsets[-1]+1,200)):return False
+    if any(pages[o]["count"]!=200 for o in offsets[:-1]):return False
+    if any(not p.get("count_verified") or p.get("failed") for p in pages.values()):return False
+    counts=sum(p["count"] for p in pages.values())
+    return {p["total"] for p in pages.values()}=={counts}
 
 
 def load_point(store, binding, first, last, *, refresh=False, now=None):
@@ -185,6 +200,8 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
         raise SourceSchemaError("Seleziona solo giorni gas conclusi")
     records, warnings, times = [], [], []
     cached = failed = partial = False
+    pages={}
+    diagnostics={"reason_code":None,"http_status":None}
     for page in range(3):
         offset = page * 200
         def parse(text, when, *, cached=False, failed=False):
@@ -194,24 +211,30 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
                 name="ENTSOG · infrastruttura selezionata", url=URL, parse=parse,
                 params={**params, "offset": offset, "limit": 200}, ttl=timedelta(hours=12),
                 attempts=1, timeout=(5, 20), refresh=refresh, diagnostics=True, max_bytes=2_000_000)
-        except SourceUnavailable:
+        except SourceUnavailable as error:
             if not records:
                 raise
-            partial = True
+            diagnostics=acquisition_diagnostic_fields(error)
+            failed=partial=True
             warnings.append("Pagina successiva non disponibile")
             break
+        pages[offset]=result
         records.extend(result["records"])
         times.append(result["acquired"])
         cached |= result["cached"]
         failed |= result["failed"]
         if result.get("refresh_error"):
             warnings.append(result["refresh_error"])
-        if result["count"] < 200:
-            partial |= result["total"] is None or result["total"] != offset + result["count"]
+        if result["failed"]:
+            diagnostics=refresh_diagnostic_fields(result)
+            partial=True
+            break  # Do not request further pages after a failed provider refresh.
+        if result["count"] < 200 or complete_point_pages(pages):
             break
     else:
         partial = True
         warnings.append("Limite di tre pagine raggiunto")
+    partial |= not complete_point_pages(pages)
     records = coalesce_records(records)
     if not records:
         raise SourceUnavailable("Nessuna osservazione ENTSOG nel periodo richiesto.")
@@ -219,7 +242,8 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
         partial = True
     if any(o.indicator in CAPACITIES and o.gas_day is None for o in records):
         warnings.append("Le capacità mantengono gli intervalli originali della fonte")
-    return Snapshot(binding.point_direction, tuple(records), first, last, min(times), cached, failed, partial, tuple(warnings))
+    return Snapshot(binding.point_direction, tuple(records), first, last, min(times), cached, failed, partial, tuple(warnings),
+                    diagnostics["reason_code"],diagnostics["http_status"])
 
 
 def load_facility(store, api_key, binding, first, last, *, refresh=False):
