@@ -14,7 +14,7 @@ from .data import ROME
 from .entsog_network import INDICATORS, NAMES, parse_network, combine_results, as_snapshot
 from .gas_calendar import closed_gas_day, gas_day_bounds
 from .italian_network import merge_observations, validated_observations, verified_bindings, applicable_observations
-from .italian_network_sources import (Snapshot, parse_point_page, coalesce_records, complete_point_pages,
+from .italian_network_sources import (Snapshot, parse_point_page, coalesce_records, point_partial_reasons,
                                      parse_agsi, parse_alsi)
 from .italian_network_events import parse_interruptions
 from .source_health import finite, stamp
@@ -171,10 +171,10 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
         except (ValueError,TypeError,KeyError,IndexError):
             notices.append("Un’estrazione in cache non ha superato la validazione ed è stata esclusa.")
     for (point,a,z),group in pages.items():
-        complete=complete_point_pages(group)
         records=coalesce_records([r for p in group.values() for r in p["records"]])
-        partial=not complete or any(r.quality_status in ("unaligned","conflict") for r in records)
-        snapshots.append(Snapshot(point,tuple(records),a,z,min(p["acquired"] for p in group.values()),True,False,partial))
+        reasons=point_partial_reasons(group,records)
+        snapshots.append(Snapshot(point,tuple(records),a,z,min(p["acquired"] for p in group.values()),
+                                  True,False,bool(reasons),partial_reasons=reasons))
     for group in desks.values():
         result=group[0][1] if len(group)==1 else combine_results(group)
         snapshots.append(as_snapshot(result,network))

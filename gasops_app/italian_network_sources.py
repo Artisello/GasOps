@@ -79,6 +79,7 @@ class Snapshot:
     warnings: tuple[str, ...] = ()
     refresh_reason_code: str | None = None
     refresh_http_status: int | None = None
+    partial_reasons: tuple[str, ...] = ()
 
 
 def parse_observations(items, binding, first, last, acquired):
@@ -197,6 +198,16 @@ def complete_point_pages(pages):
     return {p["total"] for p in pages.values()}=={counts}
 
 
+def point_partial_reasons(pages,records):
+    """Explain response-level quality independently of flowStatus."""
+    reasons=[]
+    if not complete_point_pages(pages):reasons.append("pagination_unverified")
+    if any(p.get("failed") for p in pages.values()):reasons.append("page_refresh_failed")
+    if any(o.quality_status=="unaligned" for o in records):reasons.append("unaligned_record")
+    if any(o.quality_status=="conflict" for o in records):reasons.append("conflicting_record")
+    return tuple(reasons)
+
+
 def load_point(store, binding, first, last, *, refresh=False, now=None):
     now = now or utc_now()
     params = query_params(binding.point_direction, first, last)
@@ -246,8 +257,11 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
         partial = True
     if any(o.indicator in CAPACITIES and o.gas_day is None for o in records):
         warnings.append("Le capacità mantengono gli intervalli originali della fonte")
+    reasons=list(point_partial_reasons(pages,records))
+    if failed and "page_refresh_failed" not in reasons:reasons.append("page_refresh_failed")
+    if partial and not reasons:reasons.append("partial_reason_unverified")
     return Snapshot(binding.point_direction, tuple(records), first, last, min(times), cached, failed, partial, tuple(warnings),
-                    diagnostics["reason_code"],diagnostics["http_status"])
+                    diagnostics["reason_code"],diagnostics["http_status"],tuple(reasons))
 
 
 def load_facility(store, api_key, binding, first, last, *, refresh=False):
@@ -291,4 +305,5 @@ def decode_snapshot(payload):
             "gas_day":date.fromisoformat(item["gas_day"]) if item["gas_day"] else None,
             "retrieved_at":timestamp(item["retrieved_at"]), "revisions":tuple(item.get("revisions", []))}))
     return Snapshot(**{**p, "records":tuple(records), "first":date.fromisoformat(p["first"]),
-        "last":date.fromisoformat(p["last"]), "acquired":timestamp(p["acquired"]), "warnings":tuple(p.get("warnings", []))})
+        "last":date.fromisoformat(p["last"]), "acquired":timestamp(p["acquired"]), "warnings":tuple(p.get("warnings", [])),
+        "partial_reasons":tuple(p.get("partial_reasons", []))})

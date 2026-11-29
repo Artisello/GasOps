@@ -160,6 +160,8 @@ def observation_health(frame,first,last,now):
         "coverage_basis":"record" if interval else "giorni gas",
         "refresh_error":"Aggiornamento non riuscito; ultima copia valida" if failed else None,
         "publication_counts":publication_counts,
+        "response_partial":bool(frame.partial.any()),
+        "publication_unresolved_rows":int((~confirmed).sum()),
         "revision_rows":int((frame.revision_count>1).sum()),"source_url":frame.source_url.iloc[0]}
 
 
