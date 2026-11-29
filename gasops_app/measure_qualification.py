@@ -27,3 +27,14 @@ def classify(measure,day,now,unit,*,signed=False):
     state=("wrong_day" if m.gas_day!=day else "estimated" if m.status=="estimated" else
            "stale" if m.freshness=="stale" else "review" if issues else "qualified")
     return {"state":state,"reasons":issues,"qualified":not issues}
+
+
+def indicator_measures(status):
+    return {"entry":status.entry_flow_observed,"lng":status.lng_sendout,
+            "storage":status.storage_level,"demand":status.demand_actual}
+
+
+def indicator_qualifications(status,now):
+    from .unit_period import REPORT_UNITS
+    return {key:classify(m,status.gas_day,now,REPORT_UNITS[key])
+            for key,m in indicator_measures(status).items()}
