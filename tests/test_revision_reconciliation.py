@@ -124,3 +124,66 @@ def test_revision_uses_local_indicator_scope_without_certifying_missing(network)
     assert r["state"]=="value_changed" and D(r["delta_gwh_d"])==10
     r=select(reconcile(network,[copy(b,old,**opts),copy(b,[bad],2,**opts)],DAY,NOW),b)
     assert r["state"]=="unknown" and r["delta_gwh_d"] is None
+
+
+def test_older_conflict_remains_visible_after_unchanged_latest_pair(network):
+    b=binding(network)
+    a=obs(b,100)
+    z=replace(a,value=D(90),retrieved_at=STOP+timedelta(hours=3))
+    same=replace(z,retrieved_at=STOP+timedelta(hours=4))
+    copies=[copy(b,[a]),copy(b,[z],2),copy(b,[same],3)]
+    result=reconcile(network,copies,DAY,NOW)
+    row=select(result,b)
+    assert row["state"]=="unchanged"
+    assert row["lineage"]["older_conflicts"]==1
+    assert result["lineage_summary"]["older_conflict_rows"]==1
+    assert [t["state"] for t in row["lineage"]["transitions"]]==["conflict","unchanged"]
+    status=build_status(network,copies,{},NOW,gas_day=DAY)
+    frozen=freeze(status,NOW,"live_cache",StatusPolicy())
+    signals=[s for g in frozen.operational_priorities["rows"] for s in g["signals"]]
+    assert any(s["ref"]=="revision-lineage:"+b.point_direction+":Physical Flow" for s in signals)
+
+
+def test_return_to_original_value_does_not_hide_intermediate_change(network):
+    b=binding(network)
+    copies=[copy(b,[obs(b,v,edition=i)],i) for i,v in enumerate((100,130,100),1)]
+    row=select(reconcile(network,copies,DAY,NOW),b)
+    assert row["delta_gwh_d"]=="-30"
+    assert row["absolute_gwh_d"]=="30"
+    assert row["materiality"]=="not_assessed"
+    lineage=row["lineage"]
+    assert lineage["older_changes"]==1
+    assert [D(t["delta_gwh_d"]) for t in lineage["transitions"]]==[D(30),D(-30)]
+    ids=[e["evidence_id"] for e in lineage["acquisitions"]]
+    assert len(set(ids))==3 and all(len(x)==64 for x in ids)
+    assert lineage["transitions"][0]["after_id"]==lineage["transitions"][1]["before_id"]
+    assert select(reconcile(network,list(reversed(copies)),DAY,NOW),b)==row
+
+
+def test_unqualified_middle_edition_never_bridged(network):
+    b=binding(network)
+    copies=[copy(b,[obs(b,100)]),copy(b,[obs(b,120,edition=2)],2,failed=True),
+            copy(b,[obs(b,130,edition=3)],3)]
+    row=select(reconcile(network,copies,DAY,NOW),b)
+    assert row["state"]=="unknown"
+    assert [e["state"] for e in row["lineage"]["acquisitions"]]==["documented","unqualified","documented"]
+    assert all(t["state"]=="unknown" and t["delta_gwh_d"] is None for t in row["lineage"]["transitions"])
+
+
+def test_lineage_limit_does_not_claim_complete_history(network):
+    b=binding(network)
+    copies=[copy(b,[obs(b,i,edition=i)],i) for i in range(1,7)]
+    data=reconcile(network,copies,DAY,STOP+timedelta(hours=8))
+    row=select(data,b)
+    assert row["retained_acquisitions"]==6
+    lineage=row["lineage"]
+    assert len(lineage["acquisitions"])==4 and len(lineage["transitions"])==3
+    assert lineage["truncated"] and not lineage["complete_history"]
+    assert not data["complete_revision_history"]
+
+
+def test_zero_base_revision_has_no_percent_or_materiality(network):
+    b=binding(network)
+    row=evaluate(network,b,[obs(b,0)],[obs(b,10,edition=2)])
+    assert row["absolute_gwh_d"]=="10" and row["absolute_pct"] is None
+    assert row["materiality"]=="not_assessed"

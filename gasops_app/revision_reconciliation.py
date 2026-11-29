@@ -3,15 +3,19 @@
 Distinguish changes between acquired copies from explicitly timestamped source
 revisions. Absence from a response is not a provider withdrawal or zero.
 """
-from datetime import datetime
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from decimal import Decimal,InvalidOperation
 from .gas_calendar import gas_day_bounds
+from .unit_period import exact_gas_day
 from .italian_network import verified_bindings
 from .entsog_publication import classify
 from .indicator_qualification import scope_blockers
 from .temporal_provenance import edition_end,page_times
 
 INDICATORS=("Physical Flow","Nomination","Renomination")
+MAX_LINEAGE_ACQUISITIONS=4
 LIMITATION=("Confronto delle sole edizioni conservate e revisioni documentate; "
             "non storico completo, non rettifica commerciale, non allocazione né fattura. "
             "Un dato non restituito non equivale a zero o revoca.")
@@ -20,7 +24,7 @@ LIMITATION=("Confronto delle sole edizioni conservate e revisioni documentate; "
 def _stamp(value):
     try:
         dt=datetime.fromisoformat(value.replace("Z","+00:00"))
-        return dt if dt.utcoffset() is not None else None
+        return dt.astimezone(timezone.utc) if dt.utcoffset() is not None else None
     except (ValueError,TypeError,AttributeError):return None
 
 
@@ -53,7 +57,7 @@ def _cell(copies,b,indicator,day):
         for o in candidates:
             t=_stamp(o.observed_at);v=_value(o.value)
             if (o.point_direction!=b.point_direction or o.infrastructure_id!=b.infrastructure_id
-                or o.mapping_confidence!="confirmed" or o.gas_day!=day or (o.period_from,o.period_to)!=(start,stop)
+                or o.mapping_confidence!="confirmed" or o.gas_day!=day or not exact_gas_day(day,o.period_from,o.period_to)
                 or o.unit!="GWh/d" or o.quality_status!="valid" or v is None or t is None
                 or t>o.retrieved_at or o.retrieved_at not in page_times(copy)):
                 return None,"cella_non_qualificata"
@@ -75,7 +79,7 @@ def _source_previous(copies,b,indicator,day,current):
     histories=[]
     for copy in copies:
         records=[o for o in copy.records if o.indicator==indicator and o.gas_day==day
-                 and o.point_direction==b.point_direction and (o.period_from,o.period_to)==(start,stop)]
+                 and o.point_direction==b.point_direction and exact_gas_day(day,o.period_from,o.period_to)]
         if len(records)!=1:return None,"storico_revisioni_non_verificato"
         o=records[0];versions={}
         for rev in o.revisions:
@@ -119,6 +123,50 @@ def _compare(before,after):
     return "unchanged","nessuna_variazione_nelle_due_edizioni","0"
 
 
+def _fingerprint(b,indicator,day,cell):
+    if cell is None:return None
+    payload={"point_direction":b.point_direction,"indicator":indicator,"gas_day":str(day),"cell":cell}
+    return sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+
+
+def _magnitude(before,delta):
+    if delta is None:return {"absolute_gwh_d":None,"absolute_pct":None,"materiality":"not_assessed"}
+    value=Decimal(delta)
+    base=Decimal(before["value"])
+    return {"absolute_gwh_d":str(abs(value)),
+            "absolute_pct":str(abs(value)*100/base) if base>0 else None,
+            "materiality":"not_assessed"}
+
+
+def _lineage(editions,times,b,indicator,day):
+    """Bounded adjacent acquisition comparisons; never bridge an invalid edition."""
+    selected=list(reversed(times[:MAX_LINEAGE_ACQUISITIONS]))
+    cells=[_cell(editions[t],b,indicator,day) for t in selected]
+    entries=[]
+    for t,(cell,issue) in zip(selected,cells):
+        entries.append({"copy_at":t.isoformat(),"copy_count":len(editions[t]),
+                        "state":"unqualified" if issue else "not_returned" if cell is None else "documented",
+                        "reason":issue,"cell":cell,"evidence_id":_fingerprint(b,indicator,day,cell)})
+    transitions=[]
+    for i in range(1,len(selected)):
+        old,new=selected[i-1:i+1]
+        before,bi=cells[i-1];after,ai=cells[i]
+        overlap=any(edition_end(s)>=new for s in editions[old])
+        if overlap or bi or ai:
+            state,reason,delta="unknown","finestre_acquisizione_sovrapposte" if overlap else bi or ai,None
+        else:
+            state,reason,delta=_compare(before,after)
+        transitions.append({"from":old.isoformat(),"to":new.isoformat(),"state":state,
+                            "reason":reason,"delta_gwh_d":delta,**_magnitude(before,delta),
+                            "before_id":entries[i-1]["evidence_id"],"after_id":entries[i]["evidence_id"]})
+    # Explicit older findings survive a subsequently unchanged latest pair.
+    older=transitions[:-1]
+    return {"acquisitions":entries,"transitions":transitions,"truncated":len(times)>len(selected),
+            "older_conflicts":sum(t["state"]=="conflict" or t["reason"]=="edizione_ambigua" for t in older),
+            "older_changes":sum(t["state"] in ("value_changed","status_changed") for t in older),
+            "complete_history":False}
+
+
 def reconcile(network,snapshots,day,now,*,failures=()):
     if now.utcoffset() is None:raise ValueError("Timestamp con fuso richiesto")
     start,stop=gas_day_bounds(day)
@@ -137,10 +185,13 @@ def reconcile(network,snapshots,day,now,*,failures=()):
                  "unit":"GWh/d","state":"unknown","reason":"seconda_edizione_mancante",
                  "basis":None,"before":None,"after":None,"delta_gwh_d":None,
                  "delta_pct":None,"retained_acquisitions":len(times),
-                 "latest_refresh_failed":b.point_direction in failures}
+                 "latest_refresh_failed":b.point_direction in failures,
+                 "absolute_gwh_d":None,"absolute_pct":None,"materiality":"not_assessed",
+                 "lineage":None}
             rows.append(row)
             if stop>now:row["reason"]="giorno_non_concluso";continue
             if not times:row["reason"]="copia_mancante";continue
+            if len(times)>=2:row["lineage"]=_lineage(editions,times,b,indicator,day)
             after,issue=_cell(editions[times[0]],b,indicator,day)
             row["after"]=after
             if issue:row["reason"]=issue;continue
@@ -160,7 +211,7 @@ def reconcile(network,snapshots,day,now,*,failures=()):
                 row["basis"]="source_revisions"
             else:continue
             state,reason,delta=_compare(before,after)
-            row.update(state=state,reason=reason,delta_gwh_d=delta)
+            row.update(state=state,reason=reason,delta_gwh_d=delta,**_magnitude(before,delta))
             if delta is not None and Decimal(before["value"])>0:
                 row["delta_pct"]=str(100*Decimal(delta)/Decimal(before["value"]))
     order={"conflict":0,"missing":1,"value_changed":2,"status_changed":3,"new":4,
@@ -170,4 +221,7 @@ def reconcile(network,snapshots,day,now,*,failures=()):
     return {"version":1,"gas_day":str(day),"as_of":now.isoformat(),"counts":counts,"rows":rows,
             "point_directions":len(bindings),"limitation":LIMITATION,"scope":"ENTSOG · punti/direzioni mappati",
             "compared":sum(v for k,v in counts.items() if k not in ("unknown","conflict")),
+            "lineage_summary":{"older_conflict_rows":sum(bool((r["lineage"] or {}).get("older_conflicts")) for r in rows),
+                               "older_change_rows":sum(bool((r["lineage"] or {}).get("older_changes")) for r in rows),
+                               "max_acquisitions_per_cell":MAX_LINEAGE_ACQUISITIONS},
             "complete_revision_history":False}
