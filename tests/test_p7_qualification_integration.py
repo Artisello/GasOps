@@ -17,6 +17,7 @@ from gasops_app.system_status import build_status, StatusPolicy
 from gasops_app.operational_snapshot import freeze, state_export, quality_export, remember, reusable
 from gasops_app.operational_reporting import project
 from gasops_app.morning_briefing import build
+from gasops_app.measure_qualification import CONSTITUENT_CHRONOLOGY_WARNING
 
 DAY=date(2026,11,28)
 POLICY=StatusPolicy()
@@ -123,6 +124,7 @@ def test_raw_entsog_to_snapshot_report_morning_and_assistant(network,monkeypatch
     row,brief=entry(report,morning)
     ai=ask(monkeypatch,network,snaps,state,DAY,now)
     assert ai["gas_day"]==str(DAY)
+    assert (CONSTITUENT_CHRONOLOGY_WARNING in current.entry_flow_observed.warnings)==(scenario=="constituent_chronology")
     if scenario in ("complete","zero"):
         expected=0 if scenario=="zero" else 2*len(bindings)
         assert current.entry_flow_observed.value==Decimal(expected)
@@ -142,6 +144,7 @@ def test_raw_entsog_to_snapshot_report_morning_and_assistant(network,monkeypatch
             component=next(r for r in current.balance_diagnostics["components"] if r["id"]=="imports")
             assert component["state"]=="review" and "constituent_chronology_unverified" in component["reason_codes"]
             assert ai["status"]=="unavailable" and "values" not in ai
+            assert ai["qualification"]==row["qualification"]
         else:
             assert ai["status"]=="partial"
             assert current.entry_flow_observed.value==Decimal(2*(len(bindings)-1))
