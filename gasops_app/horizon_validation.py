@@ -20,6 +20,94 @@ def _scores(rows):
             "bias":mean(errors),"wape_pct":100*sum(map(abs,errors))/total if total else None}
 
 
+
+# Fixed protocol, not tuned using the verification block.
+SELECTION_NUMERATOR=3
+SELECTION_DENOMINATOR=5
+MIN_COVERAGE_NUMERATOR=4
+MIN_COVERAGE_DENOMINATOR=5
+MIN_GAIN=.05
+
+
+def _enough(n,expected):
+    return n>=MIN_PAIRS and n*MIN_COVERAGE_DENOMINATOR>=expected*MIN_COVERAGE_NUMERATOR
+
+
+def _block(keys):
+    return {"expected":len(keys),"origin_from":keys[0][0] if keys else None,
+            "origin_to":keys[-1][0] if keys else None,
+            "target_from":keys[0][1] if keys else None,
+            "target_to":keys[-1][1] if keys else None}
+
+
+def chronological_selection(schedules,by_model):
+    """Freeze model choice before verification, using only matured selection targets.
+
+    This is a retrospective, fixed-block diagnostic. Calendar maturity assumes
+    immediate availability of the last training-period label; historical
+    publication timestamps are not available.
+    """
+    rows=[]
+    for h,schedule in schedules.items():
+        ordered=sorted(schedule)
+        cut=len(ordered)*SELECTION_NUMERATOR//SELECTION_DENOMINATOR
+        verification=ordered[cut:]
+        first_test_origin=verification[0][0] if verification else None
+        # A long-horizon target in the selection block can extend into the
+        # verification origins. Its error cannot be used at the first test origin.
+        selection=[k for k in ordered[:cut] if first_test_origin is not None and k[1]<=first_test_origin]
+        purged=len(ordered[:cut])-len(selection)
+        baseline=by_model[BASELINE][h]
+        selection_keys=[k for k in selection if k in baseline]
+        selection_baseline=_scores([baseline[k] for k in selection_keys])
+        baseline_ready=_enough(len(selection_keys),len(selection))
+        candidates=[]
+        eligible=[]
+        for model in MODELS:
+            records=by_model[model][h]
+            pairs=[k for k in selection_keys if k in records]
+            score=_scores([records[k] for k in pairs])
+            same_sample=len(pairs)==len(selection_keys) and bool(pairs)
+            reason=("insufficient_baseline_selection" if not baseline_ready else
+                    "incomplete_common_selection_sample" if not same_sample else
+                    "baseline" if model==BASELINE else
+                    "no_baseline_advantage" if selection_baseline["mae"]<=0 or
+                    score["mae"]>selection_baseline["mae"]*(1-MIN_GAIN) else "eligible")
+            if reason in ("baseline","eligible"):eligible.append((score["mae"],model))
+            candidates.append({"model":model,"paired_n":len(pairs),"same_selection_sample":same_sample,
+                               "score":score,"reason":reason})
+        selected=min(eligible,key=lambda v:(v[0],v[1]!=BASELINE,v[1]))[1] if eligible else None
+        # Only the already frozen choice is evaluated. Never replace a losing
+        # or missing challenger with a model that looks better in verification.
+        test_baseline=[k for k in verification if k in baseline]
+        test_model=by_model[selected][h] if selected is not None else {}
+        test_keys=[k for k in test_baseline if k in test_model]
+        test_score=_scores([test_model[k] for k in test_keys])
+        test_base_score=_scores([baseline[k] for k in test_keys])
+        sufficient=selected is not None and _enough(len(test_keys),len(verification))
+        outcome=("selection_insufficient" if selected is None else
+                 "verification_insufficient" if not sufficient else
+                 "baseline_reference" if selected==BASELINE else
+                 "challenger_beats_baseline" if test_score["mae"]<test_base_score["mae"] else
+                 "challenger_not_better")
+        rows.append({"horizon":h,"selected_model":selected,"status":outcome,
+                     "selection":{**_block(selection),"baseline_n":len(selection_keys),
+                                  "baseline_score":selection_baseline,"candidates":candidates},
+                     "purged_origins":purged,
+                     "verification":{**_block(verification),"baseline_n":len(test_baseline),
+                                     "paired_n":len(test_keys),"candidate_available":sum(k in test_model for k in verification),
+                                     "missing_pairs":len(verification)-len(test_keys),"score":test_score,
+                                     "baseline_score":test_base_score,
+                                     "beats_baseline":test_score["mae"]<test_base_score["mae"] if sufficient else None,
+                                     "paired_origins":[{"train_end":k[0],"target":k[1]} for k in test_keys]},
+                     "decision_frozen_before_verification":selected is not None,
+                     "model_promotion":False})
+    return {"version":1,"protocol":"fixed_origin_split_purged_v1","selection_fraction":.6,
+            "minimum_pairs":MIN_PAIRS,"minimum_coverage":.8,"minimum_selection_mae_gain":MIN_GAIN,
+            "rows":rows,"prospective_verified":False,"model_promotion":False,
+            "limitation":"Fixed chronological split on revised calendar data. Selection targets must mature by first verification training origin. Identical selection sample required; verification does not reselect. No historical publication-vintage or statistical significance claim."}
+
+
 def audit(series,grain,projections):
     """Fixed origin calendar independent of model availability and missing labels.
 
@@ -84,5 +172,6 @@ def audit(series,grain,projections):
                 "paired_origins":[{"train_end":k[0],"target":k[1]} for k in common]})
     return {"version":1,"scope":"retrospective_revised_calendar","grain":grain,
             "horizons":list(HORIZONS[grain]),"minimum_pairs":MIN_PAIRS,"rows":rows,
+            "chronological_selection":chronological_selection(schedules,by_model),
             "prospective_verified":False,"model_promotion":False,
             "limitation":"Pairwise common origins and targets, revised historical labels; no archived publication vintages or independent prospective accuracy. Model-specific sample sets are not rankings."}
