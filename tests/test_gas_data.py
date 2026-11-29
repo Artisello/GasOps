@@ -317,3 +317,22 @@ def test_health_separates_numeric_coverage_and_publication(network,indicator,sta
     assert result["partial"]==partial
     result_partial=observation_health(dataset(network,[obs(network,indicator=indicator,publication_status=status)],partial=True),DAY,DAY,NOW)
     assert result_partial["partial"]
+
+
+@pytest.mark.parametrize("total,count_metadata,partial",[(200,True,False),(201,True,True),(200,False,True)])
+def test_cached_full_page_uses_same_completeness_as_live(network,tmp_path,monkeypatch,total,count_metadata,partial):
+    monkeypatch.setattr(requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    store=Store(tmp_path/"page.sqlite3")
+    b=next(b for b in network.bindings_for("INET_BP_65","ENTSOG") if b.direction=="entry")
+    start,stop=gas_day_bounds(DAY)
+    rows=[{"id":f"fixture-{i}","operatorKey":b.operator_id,"pointKey":b.external_id,
+           "directionKey":b.direction,"indicator":"Physical Flow","periodType":"day","unit":"kWh/d",
+           "value":"2000000","periodFrom":start.isoformat(),"periodTo":stop.isoformat(),
+           "flowStatus":"Confirmed"} for i in range(200)]
+    meta={"total":total,"offset":0}
+    if count_metadata:meta["count"]=200
+    store.cache(f"italian-map-ops-v1:{b.point_direction}:{DAY}:{DAY}:0",NOW.isoformat(),
+                json.dumps({"operationalData":rows,"meta":meta}))
+    snapshots,_,_,_=g.cached_sources(store,network,NOW,DAY,DAY)
+    assert len(snapshots)==1 and snapshots[0].partial is partial
+    assert snapshots[0].records[0].value==2
