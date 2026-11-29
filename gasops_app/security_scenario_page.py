@@ -36,6 +36,30 @@ def _read(value):
     return "Non calcolabile" if value is None else numero(value,1)+" GWh/d"
 
 
+def _winter_matrix(network,context,bundled,state,status,now,failures):
+    from .winter_security import qualified_case,matrix
+    # The manual exploratory tool can use the shipped historical snapshot.
+    # The independent winter matrix must not silently borrow that archive.
+    live=tuple(x for x in context["snapshots"] if x not in bundled)
+    if len(live)!=len(context["snapshots"]):
+        status=build_status(network,live,state,now,gas_day=status.gas_day,
+                            interruptions=context["interruptions"])
+    case,reasons=qualified_case(network,live,status,now,failures=failures)
+    data=matrix(case,reasons=reasons)
+    with st.expander("Scenari invernali · confronto rapido"):
+        st.caption("Ipotesi fisse, non previsioni · giorno gas "+data_it(status.gas_day))
+        def fmt(v):return numero(v,1) if v is not None else "N/D"
+        st.dataframe([{"Scenario":r["label"],"Incremento teorico (GWh/d)":fmt(r["increment"]),
+                       "Contributo noto (GWh/d)":fmt(r["known_increment"]),
+                       "Componenti dello shock":f'{r["affected_valid"]}/{r["affected_expected"]}',
+                       "Saldo scenario (GWh/d)":fmt(r["scenario_balance"])} for r in data["rows"]],
+                     hide_index=True,width="stretch")
+        st.caption("Freddo: sensibilità assunta 2%/°C. Combinato: freddo −5 °C, ingressi −15%, GNL −20%, erogazione stoccaggi −20%.")
+        st.caption(data["limitation"]+" I dati mancanti non sono sostituiti; contributo noto = somma parziale, non saldo.")
+        st.download_button("Scarica scenari invernali JSON",json.dumps(data,ensure_ascii=False,indent=2,default=str,allow_nan=False),
+                           "igor-winter-scenarios.json","application/json",key="winter_scenario_export",on_click="ignore")
+
+
 def panel():
     now=utc_now()
     network,boundary,bundled=assets()
@@ -63,12 +87,19 @@ def panel():
         point_layout,basis_layout=st.columns([2,1])
         basis=basis_layout.radio("Base della domanda",["OBSERVED","FORECAST"],horizontal=True,key="sos_demand_basis",
             help="FORECAST usa solo una previsione SRG compatibile già calcolata; non genera una nuova previsione.")
-        context=source_context(network,bundled,st.session_state,now,store=database(),first=day,last=day)
-        state=inventory_state(context,st.session_state,day)
-        status=build_status(network,context["snapshots"],state,now,gas_day=day)
+        from .operational_snapshot import read_view,state_for_day
+        from .operational_acquisition import journal
+        from .gas_data import MAP_STATE
+        with read_view(database()) as view:
+            context=source_context(network,bundled,st.session_state,now,store=view,first=day,last=day)
+            state=state_for_day(context,dict(st.session_state,operational_acquisition=journal(view)),now,day)
+            status=build_status(network,context["snapshots"],state,now,gas_day=day)
+        failures=set(state.get(MAP_STATE,{}).get("failures",{}))
         case=security_scenario_case(network,context["snapshots"],status,now,demand_basis=basis)
     else:
         case=security_scenario_case(network,(),None,now,day=day,demo=True)
+    if not demo:
+        _winter_matrix(network,context,bundled,state,status,now,failures)
     seen=st.session_state.get(SELECTED)
     if seen!=st.session_state.get("sos_seen_map"):
         selected=next((key for key,identifier in mapping.items() if identifier==seen),None)
