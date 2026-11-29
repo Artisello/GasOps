@@ -152,7 +152,7 @@ def iip_events(network, result, first, last, *, now=None):
 def interruption_record_issue(record, binding, acquired, now):
     """Check normalized ENTSOG record identity, time and amount before use."""
     start,end=(_timestamp(record.get(k)) for k in ("period_from","period_to"))
-    if (not all(isinstance(record.get(k),datetime) for k in ("period_from","period_to","retrieved_at"))
+    if (not all(isinstance(record.get(k),datetime) for k in ("period_from","period_to"))
         or start is None or end is None or start.astimezone(timezone.utc)>=end.astimezone(timezone.utc)):
         return "record_invalid"
     value=record.get("value")
@@ -167,7 +167,8 @@ def interruption_record_issue(record, binding, acquired, now):
         or not record.get("source_id") or record.get("unit")!="GWh/d"
         or not isinstance(value,Decimal) or not value.is_finite() or value<0):
         return "record_invalid"
-    if (retrieved is None or retrieved.astimezone(timezone.utc)!=acquired.astimezone(timezone.utc)
+    if (not isinstance(record.get("retrieved_at"),datetime) or retrieved is None
+        or retrieved.astimezone(timezone.utc)!=acquired.astimezone(timezone.utc)
         or retrieved.astimezone(timezone.utc)>now.astimezone(timezone.utc)
         or record.get("observed_at") is not None and
         (published is None or published.astimezone(timezone.utc)>retrieved.astimezone(timezone.utc))):
