@@ -264,8 +264,11 @@ def revision_reconciliation(status):
             st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),"Indicatore":names[r["indicator"]],
                            "Esito":labels[r["state"]],"Prima (GWh/d)":n((r["before"] or {}).get("value")),
                            "Dopo (GWh/d)":n((r["after"] or {}).get("value")),"Δ (GWh/d)":n(r["delta_gwh_d"],True),
+                           "Stato prima":(r["before"] or {}).get("status","N/D"),
+                           "Stato dopo":(r["after"] or {}).get("status","N/D"),
                            "Base":{"retained_copies":"Copie acquisite","source_revisions":"Revisioni fonte"}.get(r["basis"],"N/D"),
-                           "Diagnosi":r["reason"].replace("_"," ")} for r in visible],hide_index=True,width="stretch")
+                           "Diagnosi":r["reason"].replace("_"," ")+(" · ultimo refresh fallito" if r["latest_refresh_failed"] else "")} for r in visible],hide_index=True,width="stretch")
+        elif not data["compared"]:st.caption("Nessun confronto qualificato: mancano due edizioni confrontabili.")
         else:st.caption("Nessuna variazione documentata nelle edizioni confrontabili.")
         st.caption(data["limitation"]+" I dati storici possono essere stati rettificati dopo il giorno gas.")
         payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
