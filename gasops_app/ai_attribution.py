@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 KEY="ai_provider_trace_v1"
 PROVIDERS=("Groq","Gemini","OpenRouter","Ollama locale","Provider remoto")
-OUTCOMES=("response","http_error","cooldown","blocked","timeout","connection","invalid_response","cache")
+OUTCOMES=("response","http_error","cooldown","blocked","timeout","connection","invalid_response","cache","rejected")
 
 
 def provider(config):
@@ -53,7 +53,7 @@ def attempts_label(run):
     attempts=(run.assumptions.get(KEY) or {}).get("attempts",[])
     labels={"response":"risposta ricevuta","http_error":"errore HTTP","cooldown":"in pausa, nessuna chiamata",
             "blocked":"richiesta bloccata","timeout":"timeout","connection":"connessione non riuscita",
-            "invalid_response":"risposta non valida","cache":"cache"}
+            "invalid_response":"risposta non valida","cache":"cache","rejected":"sintesi respinta dai controlli"}
     if not attempts:return None
     return "Percorso AI: "+" → ".join(a["provider"]+" ("+labels.get(a["outcome"],"esito non indicato")+
         (" "+str(a["http_status"]) if a.get("http_status") and a["outcome"]=="http_error" else "")+")" for a in attempts)
