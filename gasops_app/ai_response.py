@@ -187,6 +187,39 @@ def model_context(context):
     return safe
 
 
+def deduplicate_synthesis_evidence(tools,public):
+    """Remove only exact redundant evidence from the already safe projection.
+
+    No fuzzy matching, numeric rounding, source merging or truncation. Source
+    IDs and the same reduced evidence are used by the prompt and validator.
+    Original Run evidence remains untouched.
+    """
+    from .assistant_sources import MONTHLY,PRICE
+    import json
+    selected=dict(public)
+    monthly=selected.get(MONTHLY)
+    price=selected.get(PRICE)
+    # Keep both independently dated editions when they differ in any field.
+    # Comparing canonical JSON also distinguishes booleans from numbers.
+    def key(value):
+        return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+    if (isinstance(monthly,dict) and isinstance(price,dict)
+        and isinstance(monthly.get("price"),dict) and key(monthly["price"])==key(price)):
+        # Preserve a missing/stale parent's semantics: a nested price under
+        # such a parent is already excluded by model_context.
+        selected[MONTHLY]={k:v for k,v in monthly.items() if k!="price"}
+    agents={}
+    for name,item in tools.items():
+        seen=set();sources=[]
+        for citation in item.get("sources",[]):
+            identity=key(citation)
+            if identity not in seen:
+                seen.add(identity)
+                sources.append(citation)
+        agents[name]={**item,"sources":sources} if "sources" in item else dict(item)
+    return agents,selected
+
+
 def _price_family(sentence):
     """Recognize explicit price families; ambiguous combinations fail closed."""
     cmem=bool(re.search(r"\bcmem(?:\s*,\s*m)?\b|\barera\b",sentence,re.I))
