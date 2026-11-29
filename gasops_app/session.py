@@ -15,7 +15,7 @@ from .agents import Assumptions, MarketContext
 from .data import Bundle, ROOT, ROME, jrc_archive, synthetic
 from .forecast import AUTOMATIC, MODEL_CHOICES, ModelChoice
 from .italiano import MODALITA, MODELLI
-from .llm import CompatibleReasoner, configuration
+from .llm import CompatibleReasoner, configuration, fallback_configuration
 from .provider_resilience import SynthesisCache, snapshot as provider_snapshot
 from .supervisor import ModelUnavailable
 from .mensile import load_monthly
@@ -131,6 +131,15 @@ def _configuration():
         return configuration()
 
 
+def _fallback_configuration(config):
+    try:
+        try:return fallback_configuration(config,st.secrets)
+        except (FileNotFoundError,KeyError):return fallback_configuration(config)
+    except ValueError:
+        LOG.warning("Optional AI fallback configuration invalid")
+        return None
+
+
 def _reserve_remote_request() -> bool:
     # Never permit a remote call if the persisted budget cannot be enforced.
     try:
@@ -178,15 +187,18 @@ def ai_controls(*, prefix="sidebar") -> None:
                            "Non è il saldo della quota del provider.")
             else:
                 st.caption("Contatore non disponibile: richieste AI bloccate. Se persiste, riavvia l’app.")
+        fallback=_fallback_configuration(config)
+        if fallback:
+            st.caption("Fallback sintesi · "+fallback.model+" · stessa quota interna · possibili costi API.")
         provider=provider_snapshot(config)
         cooldown=provider.get("cooldown_seconds",0)
         if provider:
             requests_left=provider.get("remaining_requests")
             tokens_left=provider.get("remaining_tokens")
             age=provider["header_age_seconds"]
-            st.caption(f"Ultima risposta Groq ({age} s fa) · richieste/giorno residue: {requests_left if requests_left is not None else 'N/D'} · token/min residui: {tokens_left if tokens_left is not None else 'N/D'}. Non sono quote in tempo reale.")
+            st.caption(f"Ultima risposta {'Groq' if config.groq else 'provider'} ({age} s fa) · richieste/giorno residue: {requests_left if requests_left is not None else 'N/D'} · token/min residui: {tokens_left if tokens_left is not None else 'N/D'}. Non sono quote in tempo reale.")
         if cooldown:
-            st.caption(f"Groq in pausa per {cooldown} s · report locali disponibili.")
+            st.caption(f"{'Groq' if config.groq else 'Provider'} in pausa per {cooldown} s · report locali disponibili.")
         if st.button("Test connessione AI",key=prefix+"_llm_probe",disabled=not budget_ready or bool(cooldown)):
             try:
                 CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request).probe()
@@ -253,7 +265,8 @@ def assistant_reasoner() -> CompatibleReasoner | None:
         if not isinstance(cache,SynthesisCache):
             cache=SynthesisCache()
             st.session_state["assistant_validated_synthesis_v1"]=cache
-    return CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache)
+    fallback=_fallback_configuration(config)
+    return CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache,fallback=fallback)
 
 
 def activate_ai(model_name: str) -> None:

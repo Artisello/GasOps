@@ -88,6 +88,32 @@ def configuration(secrets=None) -> LLMConfig | None:
     return candidate
 
 
+def fallback_configuration(primary, secrets=None):
+    """Explicit second HTTPS provider, never inherit the primary key or URL."""
+    def setting(name):
+        value=secrets.get(name) if secrets is not None else None
+        return str(value if value is not None else os.environ.get(name,"")).strip()
+    if setting("GASOPS_LLM_FALLBACK_ENABLED").lower()!="true":
+        return None
+    if primary is None or primary.local or setting("GASOPS_ALLOW_PAID_LLM").lower()!="true":
+        raise ValueError("Fallback remoto richiede un provider primario remoto e consenso ai costi.")
+    model=setting("GASOPS_LLM_FALLBACK_MODEL")
+    url=setting("GASOPS_LLM_FALLBACK_URL").rstrip("/")
+    key=setting("GASOPS_LLM_FALLBACK_API_KEY")
+    parsed=urlsplit(url)
+    candidate=LLMConfig(model,url,key)
+    if (not model or not key or not parsed.hostname or parsed.scheme!="https"
+        or candidate.local or parsed.username or parsed.password or parsed.query or parsed.fragment
+        or parsed.hostname==urlsplit(primary.base_url).hostname or key==primary.api_key
+        or key.startswith("gsk_") and not candidate.groq):
+        raise ValueError("Fallback AI non valido: servono modello, URL HTTPS e chiave distinti.")
+    return candidate
+
+
+class ProviderTransient(ModelUnavailable):
+    """Only transport/provider capacity failures may trigger a failover."""
+
+
 def _evidence(results: Mapping[Agent, Result], *, external=False) -> dict:
     # Summaries already contain the checked quantities. Keep excerpts and context bounded.
     return {
@@ -106,10 +132,20 @@ def _evidence(results: Mapping[Agent, Result], *, external=False) -> dict:
 
 
 class CompatibleReasoner:
-    def __init__(self, config: LLMConfig, reserve=None, synthesis_cache=None):
+    def __init__(self, config: LLMConfig, reserve=None, synthesis_cache=None, fallback=None):
         self.config = config
         self.reserve = reserve
-        self.synthesis_cache=synthesis_cache
+        if fallback is not None and (config.local or fallback.local or reserve is None
+            or urlsplit(config.base_url).hostname==urlsplit(fallback.base_url).hostname
+            or not fallback.api_key or fallback.api_key==config.api_key
+            or urlsplit(fallback.base_url).scheme!="https"):
+            raise ValueError("Fallback AI incompatibile con il perimetro di sicurezza.")
+        self.fallback=fallback
+        self.fallback_selected=False
+        self.fallback_failed=False
+        self.fallback_attempts=0
+        self.fallback_successes=0
+        self.synthesis_cache=synthesis_cache if fallback is None else None
         self.synthesis_cache_hits=0
         self.provider_blocked=0
         self.completion_budget=0
@@ -125,6 +161,37 @@ class CompatibleReasoner:
         self.pending: list[tuple[str, Agent]] = []
 
     def _chat(self, messages: list[dict], tools: Mapping[Agent, Tool] | None = None, *, structured=False) -> dict:
+        eligible=(self.fallback is not None and not tools and messages
+                  and messages[0].get("content")==SYNTHESIS_SYSTEM
+                  and "verified_tool_results" in messages[-1].get("content",""))
+        if not eligible:
+            return self._chat_one(messages,tools,structured=structured)
+        if self.fallback_failed:
+            raise ModelUnavailable("Provider alternativi non disponibili. Usa il report deterministico.")
+        if not self.fallback_selected:
+            try:
+                return self._chat_one(messages,tools,structured=structured)
+            except requests.exceptions.SSLError:
+                raise
+            except (ProviderTransient,requests.Timeout,requests.ConnectionError):
+                if self.calls>=3:raise
+                self.fallback_selected=True
+        primary=self.config
+        self.config=self.fallback
+        before=self.calls
+        try:
+            answer=self._chat_one(messages,tools,structured=structured)
+            self.fallback_successes+=1
+            self.label=self.fallback.model
+            return answer
+        except Exception:
+            self.fallback_failed=True
+            raise
+        finally:
+            self.fallback_attempts+=self.calls-before
+            self.config=primary
+
+    def _chat_one(self, messages, tools=None, *, structured=False):
         body = {"model": self.config.model, "messages": messages, "stream": False, "max_tokens": 1024}
         if self.config.groq:
             body.pop("max_tokens")
@@ -164,7 +231,7 @@ class CompatibleReasoner:
         cooldown=resilience.snapshot(self.config).get("cooldown_seconds",0)
         if cooldown:
             self.provider_blocked+=1
-            raise ModelUnavailable(f"Limite del provider raggiunto. Pausa Groq: riprova tra {cooldown} s; calcoli locali disponibili.")
+            raise ProviderTransient(f"Limite del provider raggiunto. Pausa {'Groq' if self.config.groq else 'provider'}: riprova tra {cooldown} s; calcoli locali disponibili.")
         if self.reserve is not None:
             try:
                 accepted=self.reserve()
@@ -183,12 +250,13 @@ class CompatibleReasoner:
                 resilience.observe(self.config,response.status_code,getattr(response,"headers",{}))
                 if response.status_code == 429 and self.config.groq:
                     cooldown=resilience.snapshot(self.config).get("cooldown_seconds",0)
-                    raise ModelUnavailable(f"Limite del provider raggiunto. Pausa Groq: riprova tra {cooldown} s; calcoli locali disponibili.")
+                    raise ProviderTransient(f"Limite del provider raggiunto. Pausa {'Groq' if self.config.groq else 'provider'}: riprova tra {cooldown} s; calcoli locali disponibili.")
                 if response.status_code != 200:
                     reasons={401:"Chiave API non valida.",403:"Accesso al modello non autorizzato.",
                              429:"Limite del provider raggiunto.",402:"Credito API insufficiente.",
                              404:"Endpoint o modello non trovato.",400:"Richiesta o modello non compatibile."}
-                    raise ModelUnavailable(reasons.get(response.status_code,"Provider AI non disponibile."))
+                    failure=ProviderTransient if response.status_code in (408,429,500,502,503,504) else ModelUnavailable
+                    raise failure(reasons.get(response.status_code,"Provider AI non disponibile."))
                 content = bytearray()
                 for part in response.iter_content(chunk_size=16_384):
                     content.extend(part)
@@ -217,6 +285,8 @@ class CompatibleReasoner:
         out={"calls":self.calls,"reported_calls":len(self.usage_reports),"request_bytes":self.request_bytes,
              "format_retries":self.format_retries,"provider_elapsed_ms":self.provider_elapsed_ms}
         if self.provider_blocked:out["provider_blocked"]=self.provider_blocked
+        if self.fallback_attempts:out["fallback_attempts"]=self.fallback_attempts
+        if self.fallback_successes:out["fallback_responses"]=self.fallback_successes
         if self.synthesis_cache_hits:out["synthesis_cache_hits"]=self.synthesis_cache_hits
         if self.completion_budget:out["completion_budget"]=self.completion_budget
         if self.usage_reports:
