@@ -164,3 +164,44 @@ def test_preliminary_zero_program_and_qualified_lane_not_duplicated(network):
     rows[1]=replace(rows[1],value=D(0))
     r=select(evaluate(network,b,rows),b)["preliminary"]
     assert r["available"] and r["delta_pct"] is None and D(r["delta_gwh_d"])==130
+
+
+@pytest.mark.parametrize("reason,status",[("unaligned_record","unaligned"),("conflicting_record","conflict")])
+def test_unrelated_capacity_defect_does_not_block_qualified_pair(network,reason,status):
+    b,rows=fixture(network)
+    rows.append(replace(obs(b,"Firm Technical",200),quality_status=status))
+    result=compare(network,rows,[snapshot(b,rows,partial=True,partial_reasons=(reason,))],DAY,NOW)
+    n=select(result,b)
+    assert n["state"]=="high" and n["unrelated_local_defects"] and not n["indicator_scope_blockers"]
+    assert n["preliminary"] is None
+
+
+def test_nomination_defect_only_blocks_nomination(network):
+    b,rows=fixture(network)
+    rows[1]=replace(rows[1],quality_status="conflict")
+    result=compare(network,rows,[snapshot(b,rows,partial=True,partial_reasons=("conflicting_record",))],DAY,NOW)
+    assert select(result,b)["state"]=="unknown"
+    assert select(result,b,"Renomination")["state"]=="normal"
+
+
+@pytest.mark.parametrize("reasons",[(),("pagination_unverified",),("unaligned_record","pagination_unverified"),("conflicting_record",)])
+def test_global_or_unexplained_partial_never_promoted(network,reasons):
+    b,rows=fixture(network)
+    rows.append(replace(obs(b,"Firm Technical",200),quality_status="unaligned"))
+    n=select(compare(network,rows,[snapshot(b,rows,partial=True,partial_reasons=reasons)],DAY,NOW),b)
+    assert n["state"]=="unknown" and n["indicator_scope_blockers"]
+
+
+def test_provisional_flow_stays_preliminary_with_unrelated_defect(network):
+    b,rows=fixture(network)
+    rows[0]=replace(rows[0],publication_status="Provisional")
+    rows.append(replace(obs(b,"Firm Technical",200),quality_status="unaligned"))
+    n=select(compare(network,rows,[snapshot(b,rows,partial=True,partial_reasons=("unaligned_record",))],DAY,NOW),b)
+    assert n["state"]=="unknown" and n["reason"]=="flusso_non_confermato"
+    assert n["preliminary"]["available"]
+
+
+def test_tied_copy_hole_blocks_strict_pair(network):
+    b,rows=fixture(network)
+    n=select(compare(network,rows,[snapshot(b,rows),snapshot(b,rows[1:])],DAY,NOW),b)
+    assert n["state"]=="unknown" and n["reason"]=="edizione_ambigua"

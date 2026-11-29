@@ -8,6 +8,7 @@ from decimal import Decimal
 from .gas_calendar import gas_day_bounds
 from .italian_network import verified_bindings
 from .entsog_publication import classify
+from .indicator_qualification import scope_blockers
 
 LIMITATION=("Confronto retrospettivo delle pubblicazioni ENTSOG nei soli punti/direzioni mappati. "
             "Nomina e rinomina non sono previsioni della domanda né allocazioni commerciali. "
@@ -139,19 +140,23 @@ def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,de
         common=("giorno_non_concluso" if stop>now else
                 "aggiornamento_fallito" if point in failures or any(s.failed for s in latest) else
                 "copia_mancante" if not latest else
-                "copia_parziale" if any(s.partial for s in latest) else
                 "copia_non_recente" if now-latest[0].acquired>ttl else None)
         actual,ae,ar=_cell(records,"Physical Flow",day,now,ttl)
         for indicator in ("Nomination","Renomination"):
+            blockers=scope_blockers(latest,day,("Physical Flow",indicator))
+            pair_common=common or ("edizione_ambigua" if "tied_copy_conflict" in blockers else
+                                   "copia_parziale" if blockers and any(s.partial for s in latest) else None)
             planned,pe,pr=_cell(records,indicator,day,now,ttl)
-            reason=common or ar or pr
+            reason=pair_common or ar or pr or ("copia_parziale" if blockers else None)
             row={"point_direction":point,"infrastructure_id":b.infrastructure_id,"label":b.expected_label,
                  "direction":b.direction,"category":categories[b.infrastructure_id],
                  "basis":indicator,"state":"unknown","reason":reason,
-                 "actual":str(actual) if actual is not None and not common else None,
-                 "programmed":str(planned) if planned is not None and not common else None,
+                 "actual":str(actual) if actual is not None and not pair_common and not blockers else None,
+                 "programmed":str(planned) if planned is not None and not pair_common and not blockers else None,
                  "delta_gwh_d":None,"delta_pct":None,"actual_evidence":ae,"program_evidence":pe,
-                 "actual_reason":ar,"program_reason":pr,"covering_copy_diagnostics":copy_diagnostics}
+                 "actual_reason":ar,"program_reason":pr,"covering_copy_diagnostics":copy_diagnostics,
+                 "indicator_scope_blockers":list(blockers),
+                 "unrelated_local_defects":bool(not blockers and any(s.partial for s in latest))}
             if reason is None:
                 delta=actual-planned
                 row["delta_gwh_d"]=str(delta)
