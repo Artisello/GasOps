@@ -1,6 +1,6 @@
 """Offline cross-module acceptance using synthetic provider-shaped payloads.
 
-Only the acquisition boundary is substituted. No provider or LLM calls.
+Populate the actual session cache with synthetic parsed evidence. No provider or LLM calls.
 """
 from datetime import date, timedelta, timezone
 from decimal import Decimal
@@ -17,6 +17,7 @@ from gasops_app.system_status import build_status, StatusPolicy
 from gasops_app.operational_snapshot import freeze, state_export, quality_export, remember, reusable
 from gasops_app.operational_reporting import project
 from gasops_app.morning_briefing import build
+from gasops_app.measure_qualification import CONSTITUENT_CHRONOLOGY_WARNING
 
 DAY=date(2026,11,28)
 POLICY=StatusPolicy()
@@ -95,12 +96,11 @@ def entry(report,morning):
 
 
 def ask(monkeypatch,network,snaps,state,day,now):
-    # Inject already parsed evidence, not the qualification or build_status.
-    def context(n,bundled,saved,at,**kwargs):
-        assert not bundled and kwargs["last"]==day
-        return {"snapshots":snaps}
-    monkeypatch.setattr(gas_data,"source_context",context)
-    return assistant_network.collect_network(None,state,now,"Flussi alle frontiere italiane",day=day)
+    # Populate the actual session cache; the source context is also used by
+    # source-health diagnostics and must not be globally replaced by a stub.
+    saved=state.get(gas_data.MAP_STATE,{})
+    local={**state,gas_data.MAP_STATE:{**saved,"snapshots":{str(i):s for i,s in enumerate(snaps)}}}
+    return assistant_network.collect_network(None,local,now,"Flussi alle frontiere italiane",day=day)
 
 
 @pytest.mark.parametrize("scenario",["complete","zero","missing","failed","constituent_chronology","tied_conflict"])
@@ -124,6 +124,7 @@ def test_raw_entsog_to_snapshot_report_morning_and_assistant(network,monkeypatch
     row,brief=entry(report,morning)
     ai=ask(monkeypatch,network,snaps,state,DAY,now)
     assert ai["gas_day"]==str(DAY)
+    assert (CONSTITUENT_CHRONOLOGY_WARNING in current.entry_flow_observed.warnings)==(scenario=="constituent_chronology")
     if scenario in ("complete","zero"):
         expected=0 if scenario=="zero" else 2*len(bindings)
         assert current.entry_flow_observed.value==Decimal(expected)
@@ -143,6 +144,7 @@ def test_raw_entsog_to_snapshot_report_morning_and_assistant(network,monkeypatch
             component=next(r for r in current.balance_diagnostics["components"] if r["id"]=="imports")
             assert component["state"]=="review" and "constituent_chronology_unverified" in component["reason_codes"]
             assert ai["status"]=="unavailable" and "values" not in ai
+            assert ai["qualification"]==row["qualification"]
         else:
             assert ai["status"]=="partial"
             assert current.entry_flow_observed.value==Decimal(2*(len(bindings)-1))

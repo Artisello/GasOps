@@ -21,6 +21,7 @@ def fixture():
 def test_empty_live_cache_pair_is_integral_not_certified():
     s,p=fixture();r=audit(s,p,NOW)
     assert r["pair_integrity_passed"] and not r["operational_certification"]
+    assert r["qualification_schema"]==1 and r["current_qualification_contract_checked"] is True
     assert r["all_selected_markers_present"] and r["balance"]["qualified"]==0
     assert r["programmed_actual"]["preliminary"]=={"Nomination":0,"Renomination":0}
 
@@ -50,3 +51,30 @@ def test_comparison_requires_same_day_later_capture():
     assert compare(a,b)["balance"]["delta"]==0
     b["gas_day"]="2026-11-25"
     with pytest.raises(ValueError):compare(a,b)
+
+
+@pytest.mark.parametrize("defect",["indicator","schema","policy","cross_delta","cross_count","triage","balance_reason"])
+def test_versioned_export_audit_rejects_inconsistent_evidence(defect):
+    s,p=fixture()
+    if defect=="indicator":s["indicator_qualifications"]["entry"]["qualified"]=True
+    elif defect=="schema":s["qualification_schema"]=2
+    elif defect=="policy":s["snapshot_policy_id"]=None
+    elif defect=="cross_delta":s["cross_source_reconciliation"]["rows"][0]["delta"]="0"
+    elif defect=="cross_count":s["cross_source_reconciliation"]["counts"]["agreement"]=1
+    elif defect=="triage":
+        s["operational_priorities"]["missing_evidence"]["unknown_comparisons"]+=1
+        p["missing_evidence"]=deepcopy(s["operational_priorities"]["missing_evidence"])
+    elif defect=="balance_reason":s["balance_diagnostics"]["components"][0]["reason_codes"]=[]
+    with pytest.raises(ValueError):audit(s,p,NOW)
+
+
+def test_legacy_pair_not_claimed_current_and_no_cross_contract_balance_delta():
+    s,p=fixture()
+    current=audit(s,p,NOW)
+    s.pop("qualification_schema")
+    legacy=audit(s,p,NOW)
+    assert legacy["pair_integrity_passed"] and not legacy["current_qualification_contract_checked"]
+    current["captured_at"]=(NOW+timedelta(minutes=1)).isoformat()
+    result=compare(legacy,current)
+    assert result["balance"]["delta"] is None
+    assert result["balance"]["reason"]=="qualification_schema_changed"

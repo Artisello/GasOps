@@ -50,7 +50,8 @@ def freeze(status,now,scope,policy):
         from .operational_priorities import build
         status=replace(status,operational_priorities=build(status,now))
     from .measure_qualification import indicator_qualifications
-    status=replace(status,indicator_qualifications=indicator_qualifications(status,now) if scope=="live_cache" else {})
+    status=replace(status,indicator_qualifications=indicator_qualifications(status,now) if scope=="live_cache" else {},
+                   qualification_schema=1 if scope=="live_cache" else None)
     identity=policy_id(policy)
     payload=asdict(status)
     payload.update(snapshot_id=None,captured_at=now,snapshot_scope=scope,snapshot_policy_id=identity)
@@ -68,6 +69,7 @@ def quality_export(status):
                        "snapshot_policy_id":status.snapshot_policy_id,
                        "source_coverage":asdict(status.source_coverage),
                        "indicator_qualifications":status.indicator_qualifications,
+                       "qualification_schema":status.qualification_schema,
                        "evidence":[asdict(f) for f in status.attention if f.category=="quality"]},
                        ensure_ascii=False,indent=2,default=plain,allow_nan=False)
 
