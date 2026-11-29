@@ -148,6 +148,14 @@ def balance(status, *, compact=False):
                 "Pubblicato":local_time(c.measure.observed_at), "Acquisito":local_time(c.measure.retrieved_at),
                 "Perimetro":c.measure.scope, "Note":" · ".join(c.measure.warnings)} for c in status.components],
                 hide_index=True, width="stretch")
+            cross=getattr(status,"cross_source_reconciliation",{})
+            if cross.get("rows"):
+                from .cross_source import reason_label
+                st.caption("Confrontabilità tra fonti · nessuna equivalenza presunta")
+                st.dataframe([{"Confronto":r["label"],
+                               "Stato":{"not_comparable":"Non confrontabile","agreement":"Concordanza","discrepancy":"Discrepanza"}[r["state"]],
+                               "Motivo":" · ".join(reason_label(x) for x in r["reasons"]),
+                               "Δ":r["delta"]} for r in cross["rows"]],hide_index=True,width="stretch")
             st.caption("Verifiche delle fonti")
             st.dataframe([{"Fonte":r["source"], "Stato":r["status"], "Ultimo periodo":r["latest"],
                 "Copertura":f"{r['valid']}/{r['expected']}"} for r in status.source_health], hide_index=True, width="stretch")
