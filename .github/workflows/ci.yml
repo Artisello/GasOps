@@ -27,7 +27,7 @@ jobs:
       - name: Offline assistant evaluation
         id: assistant
         run: python -m scripts.evaluate_assistant --output assistant-evaluation.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: assistant-evaluation
@@ -41,7 +41,7 @@ jobs:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
         run: python -m scripts.p4_acceptance --sha "$(git rev-parse HEAD)" --output p4-backtest.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: p4-backtest
@@ -69,7 +69,7 @@ jobs:
           python -m scripts.release_acceptance --sha "$(git rev-parse HEAD)" \
             --pip "$PIP_OUTCOME" --assistant "$ASSISTANT_OUTCOME" \
             --pytest "$PYTEST_OUTCOME" --readiness "$READINESS_OUTCOME"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: release-acceptance
@@ -78,7 +78,7 @@ jobs:
           if-no-files-found: warn
       - name: Record resolved environment (no secrets)
         run: python -m pip list --format=json > resolved-dependencies.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: resolved-dependencies
           path: resolved-dependencies.json
