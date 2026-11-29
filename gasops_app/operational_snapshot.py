@@ -72,6 +72,11 @@ def state_for_day(context,saved,now,day,*,all_srg=False):
     from .gas_calendar import closed_gas_day
     from .gas_data import MAP_STATE
     state=inventory_state(context,saved,None if all_srg else day,history=True)
+    historical=context.get("iip_historical")
+    if historical and day and historical["request_from"]<=str(day)<historical["request_to"]:
+        state["historical_iip_evidence"]=historical
+    else:
+        state.pop("historical_iip_evidence",None)
     details=state.get("operational_acquisition",{})
     signals=failures(details,day or closed_gas_day(now))
     old=state.get(MAP_STATE,{})

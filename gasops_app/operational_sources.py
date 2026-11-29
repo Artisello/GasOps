@@ -451,12 +451,16 @@ def parse_iip(text,acquired,*,cached=False,failed=False,expected_page=1):
             "platform":"IIP",**attribution("IIP")}
 
 
-def load_iip(store,api_key,*,now=None,refresh=False):
+def load_iip(store,api_key,*,now=None,refresh=False,query_day=None):
     from .public_data import network_allowed
     if network_allowed() and (not api_key or not api_key.strip()):
         raise ValueError("Chiave IIP non valida.")
     now=now or utc_now()
     today=now.astimezone(ROME).date()
+    if query_day is not None:
+        if network_allowed() or refresh or query_day>=today:
+            raise SourceSchemaError("IIP: edizioni storiche solo dalla cache.")
+        today=query_day
     # Follow verified page metadata only; cap requests and preserve a valid
     # partial result when the publisher changes or a subsequent page fails.
     params={"from":today.isoformat(),"to":(today+timedelta(days=7)).isoformat(),
@@ -526,6 +530,22 @@ def cached_iip(store,now):
         if result["acquired"]<=now:return result
     except (ValueError,TypeError,KeyError,SourceUnavailable,OSError):
         pass
+    return None
+
+
+def cached_iip_for_day(store,now,day):
+    """Recover at most two prior active-query editions, never historical absence."""
+    from .public_data import cached_only
+    today=now.astimezone(ROME).date()
+    if store is None or day>=today:return None
+    with cached_only():
+        for query_day in (day,day-timedelta(days=1)):
+            try:
+                result=load_iip(store,None,now=now,query_day=query_day)
+                if result["acquired"]<=now and result["messages"]:
+                    return {**result,"historical_active_copy":True}
+            except (ValueError,TypeError,KeyError,SourceUnavailable,OSError):
+                continue
     return None
 
 

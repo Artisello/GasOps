@@ -369,15 +369,24 @@ def _event_records(network, state, interruptions, day, now, policy):
         unique={json.dumps(m,sort_keys=True,default=str):m for m in iip_result["messages"]}
         iip_result={**iip_result,"messages":list(unique.values())}
     iip,unresolved=iip_events(network,iip_result,day,day)
-    events,withheld=verified_events(network,(*iip,*(r for item in copies.values() for r in item["records"])),day,day,now)
+    historical=state.get("historical_iip_evidence")
+    archived=()
+    if historical and historical.get("historical_active_copy") and iip_state!="complete":
+        archived,unknown=iip_events(network,historical,day,day)
+        unresolved+=unknown
+        # Current notices take precedence for the same source identity.
+        # Older active-only editions cannot establish current active status.
+        current_ids={e["source_id"] for e in iip}
+        archived=tuple(e for e in archived if e["source_id"] not in current_ids)
+    events,withheld=verified_events(network,(*iip,*archived,*(r for item in copies.values() for r in item["records"])),day,day,now)
     unresolved+=withheld+missing_values
     # Positive notices are retained as documented evidence, not proof of
     # continuing live status. No national zero is inferred from this sample.
     events=tuple({**e,"monitoring_status":
-        iip_state if e["source"]=="GIE IIP" else
+        ("historical_copy" if e in archived else iip_state) if e["source"]=="GIE IIP" else
         "stale" if e["point_direction"] in stale else
         "complete" if e["point_direction"] in complete else "partial"} for e in events)
-    if not copies and iip_state in ("unavailable","stale","window_unverified"):
+    if not copies and not archived and iip_state in ("unavailable","stale","window_unverified"):
         status="unavailable"
     elif complete==expected and expected and iip_state=="complete" and not unresolved:
         status="complete_mapped_scope"
@@ -387,6 +396,7 @@ def _event_records(network, state, interruptions, day, now, policy):
                 "entsog_queried":len(copies),"entsog_complete":len(complete),"entsog_expected":len(expected),
                 "entsog_stale":len(stale),"entsog_attempted":len(attempts),"entsog_attempts":attempts,
                 "iip_status":iip_state,"iip_received_records":iip_records,
+                "iip_historical_documented":len(archived),
                 "iip_query_status":query_status,"iip_query_received_records":query_received,"iip_attempt":iip_attempt,
                 "iip_request_from":iip_result.get("request_from") if iip_result else None,
                 "iip_request_to":iip_result.get("request_to") if iip_result else None,
