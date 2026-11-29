@@ -150,6 +150,31 @@ def free_only_configuration(primary,secrets=None):
     return tuple(result)
 
 
+REPAIR_HINTS={
+    "references":"Usa soltanto i codici esatti della lista reference_ids e cita ogni fonte obbligatoria.",
+    "units":"Mantieni il valore, l’unità e la frequenza originali; evita conversioni e confronti tra frequenze.",
+    "metric":"Associa ogni quantità esclusivamente al proprio indicatore e alla fonte che la contiene.",
+    "price":"Distingui prezzi del gas, GNL ed elettricità; non sostituire una fonte con un’altra.",
+    "events":"Indica soltanto eventi documentati e limiti di copertura; non dedurre assenza di eventi.",
+    "observation":"Distingui rigorosamente osservazione, previsione e simulazione.",
+    "length":"Risposta molto breve: solo conclusione, evidenza indispensabile e limite rilevante.",
+    "format":"Restituisci un unico oggetto JSON valido, senza markdown o testo esterno.",
+}
+
+
+def repair_code(error):
+    # Only a fixed code crosses the provider boundary.
+    message=str(error).casefold()
+    if "riferiment" in message:return "references"
+    if "giornaliera e mensile" in message or "unità" in message:return "units"
+    if "indicatore" in message:return "metric"
+    if "prezzo elettrico" in message or "prezzi elettrici" in message:return "price"
+    if "avvisi" in message or "assenza di eventi" in message:return "events"
+    if "osservazione consuntiva" in message:return "observation"
+    if "troncata" in message or "troppo lunga" in message or "lunghezza" in message:return "length"
+    return "format"
+
+
 class ProviderTransient(ModelUnavailable):
     """Only transport/provider capacity failures may trigger a failover."""
 
@@ -214,6 +239,9 @@ class CompatibleReasoner:
         self._attempt_model=None
         self.last_sections = []
         self.format_retries = 0
+        self.validation_rejections=0
+        self.validation_switches=0
+        self._repair_code=None
         self._briefing_schema=None
         self.summary_only_full = True
         self.label = config.model
@@ -242,6 +270,8 @@ class CompatibleReasoner:
                 return answer
             except requests.exceptions.SSLError:
                 self.fallback_failed=True
+                raise
+            except InvalidSynthesis:
                 raise
             except (ProviderTransient,requests.Timeout,requests.ConnectionError):
                 if self.calls>=3 or index+1>=len(chain):
@@ -382,7 +412,8 @@ class CompatibleReasoner:
                     self.usage_reports.append({k:usage[k] for k in keys})
             choice = payload["choices"][0]
             if choice.get("finish_reason") == "length":
-                raise ModelUnavailable("Risposta AI troncata: limite di generazione raggiunto.")
+                failure=InvalidSynthesis if not tools and messages[0].get("content")==SYNTHESIS_SYSTEM and "verified_tool_results" in messages[-1].get("content","") else ModelUnavailable
+                raise failure("Risposta AI troncata: limite di generazione raggiunto.")
             message = choice["message"]
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise ModelUnavailable("Risposta del provider non valida.") from None
@@ -396,6 +427,8 @@ class CompatibleReasoner:
         if self.provider_blocked:out["provider_blocked"]=self.provider_blocked
         if self.fallback_attempts:out["fallback_attempts"]=self.fallback_attempts
         if self.fallback_successes:out["fallback_responses"]=self.fallback_successes
+        if self.validation_rejections:out["validation_rejections"]=self.validation_rejections
+        if self.validation_switches:out["validation_switches"]=self.validation_switches
         if self.synthesis_cache_hits:out["synthesis_cache_hits"]=self.synthesis_cache_hits
         if self.completion_budget:out["completion_budget"]=self.completion_budget
         if self.usage_reports:
@@ -563,6 +596,8 @@ class CompatibleReasoner:
                          "copia quantità, unità e periodo dalla stessa evidenza citata. Non aggiungere denominatori temporali non dichiarati e non trasformare scorte in flussi.")
             if narrow:
                 instruction+=" Domanda osservata, confronto e periodo; distingui le frequenze."
+        if repair and self._repair_code:
+            instruction+="\nCorrezione richiesta: "+REPAIR_HINTS[self._repair_code]
         instruction+="\nCodici ammessi in references (lista chiusa): "+", ".join(codes)+". Copia soltanto questi codici, non nomi, URL, date o numeri di pagina. Non inventare codici e non usare quelli di una risposta precedente. Se una fonte non è disponibile cita il suo codice solo per descrivere il limite."
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
@@ -679,6 +714,18 @@ class CompatibleReasoner:
             raise ValueError("Unknown evidence ID")
         return answer.strip(),list(dict.fromkeys(refs))
 
+    def _reject_synthesis(self,error):
+        """Keep only a fixed diagnostic category, never rejected model text."""
+        code=repair_code(error)
+        self.validation_rejections+=1
+        if self._provider_attempts:
+            last=self._provider_attempts[-1]
+            if last["outcome"] in ("response","cache","invalid_response"):
+                last["outcome"]="rejected"
+                last["validation_code"]=code
+        self._last_provider_response=None
+        return code
+
     def summarize(self, run: Run) -> tuple[str | None, list[Agent]]:
         from .gas_calendar import ROME
         args={"as_of":run.started_at.astimezone(ROME).date(),"context":run.assumptions.get("public_operational_context"),
@@ -686,12 +733,23 @@ class CompatibleReasoner:
               "source_requirements":run.assumptions.get("assistant_source_requirements",[]),"source_grain":run.source.grain}
         try:
             answer=self.interpret(run.question,run.results,**args)
-        except InvalidSynthesis:
+        except InvalidSynthesis as error:
+            code=self._reject_synthesis(error)
             if self.calls>=3:
                 raise
-            # Retry only the synthesis, once, with simpler JSON. No raw
-            # rejected answer or additional source/tool calls are sent.
+            # One bounded repair, on the next already authorized provider when
+            # available. No rejected text, new data acquisition or tool calls.
+            if self.fallback_index<len(self.fallbacks) and not self.fallback_failed:
+                self.fallback_index+=1
+                self.validation_switches+=1
             self.format_retries+=1
-            answer=self.interpret(run.question,run.results,repair=True,**args)
+            self._repair_code=code
+            try:
+                answer=self.interpret(run.question,run.results,repair=True,**args)
+            except InvalidSynthesis as second:
+                self._reject_synthesis(second)
+                raise
+            finally:
+                self._repair_code=None
         run.ai_sections=self.last_sections
         return answer

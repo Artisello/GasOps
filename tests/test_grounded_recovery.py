@@ -1,0 +1,85 @@
+import json
+from datetime import datetime,timezone
+
+import pytest
+
+from gasops_app import llm,provider_resilience as resilience
+from gasops_app.ai_attribution import KEY,record_run,attempts_label
+from gasops_app.models import Agent,Result,Citation,Run,Origin,Kind
+from gasops_app.supervisor import ModelUnavailable
+from gasops_app.ai_response import InvalidSynthesis
+
+PRIMARY=llm.LLMConfig("openai/gpt-oss-120b","https://api.groq.com/openai/v1","primary-key")
+ROUTER=llm.LLMConfig(llm.OPENROUTER_MODEL,llm.OPENROUTER_URL,"router-key")
+NOW=datetime(2026,11,29,12,tzinfo=timezone.utc)
+GOOD=json.dumps({"interpretation":"Consumo 100 GWh.","references":["A1"]})
+BAD=json.dumps({"interpretation":"Consumo 100 GWh.","references":["S99"]})
+
+@pytest.fixture(autouse=True)
+def reset(monkeypatch):
+    monkeypatch.setattr(resilience,"_state",resilience.OrderedDict())
+
+def run():
+    report=Run(question="Sintesi",source=Origin(name="Fixture",kind=Kind.HISTORICAL,grain="daily",fields=("demand_gwh",),description="fixture",retrieved_at=NOW),
+               input_sha256="fixture",assumptions={})
+    report.results[Agent.MARKET]=Result(agent=Agent.MARKET,summary="Consumo 100 GWh",evidence=[Citation(document="Fixture",evidence="100 GWh")])
+    return report
+
+class Response:
+    status_code=200
+    headers={}
+    def __init__(self,content,finish=None):self.content=content;self.finish=finish
+    def __enter__(self):return self
+    def __exit__(self,*args):pass
+    def iter_content(self,**kwargs):
+        yield json.dumps({"choices":[{"finish_reason":self.finish,"message":{"content":self.content}}],"usage":{"cost":0}}).encode()
+
+@pytest.mark.parametrize("bad,finish,code",[(BAD,None,"references"),("not-json",None,"format"),("","length","length")])
+def test_rejected_primary_uses_authorized_alternate_once(monkeypatch,bad,finish,code):
+    seen=[];reserved=[]
+    def post(url,**kwargs):
+        seen.append((url,kwargs["json"]))
+        return Response(bad,finish) if url==PRIMARY.endpoint else Response(GOOD)
+    monkeypatch.setattr(llm.requests,"post",post)
+    reasoner=llm.CompatibleReasoner(PRIMARY,reserve=lambda:reserved.append(1) or True,fallback=ROUTER,free_only=True)
+    report=run()
+    report.interpretation,report.interpretation_sources=reasoner.summarize(report)
+    report.mode="LLM-assisted"
+    record_run(report,reasoner)
+    assert [url for url,_ in seen]==[PRIMARY.endpoint,ROUTER.endpoint]
+    assert len(reserved)==2 and reasoner.calls==2
+    assert llm.REPAIR_HINTS[code] in seen[-1][1]["messages"][-1]["content"]
+    assert seen[-1][1]["provider"]["max_price"]["completion"]==0
+    trace=report.assumptions[KEY]
+    assert trace["attempts"][0]["outcome"]=="rejected"
+    assert trace["attempts"][0]["validation_code"]==code
+    assert trace["accepted"]["provider"]=="OpenRouter"
+    assert "sintesi respinta" in attempts_label(report)
+    assert reasoner.usage_summary()["validation_switches"]==1
+
+def test_second_invalid_never_accepted(monkeypatch):
+    calls=[]
+    monkeypatch.setattr(llm.requests,"post",lambda url,**kw:calls.append(url) or Response(BAD))
+    reasoner=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True,fallback=ROUTER,free_only=True)
+    report=run()
+    with pytest.raises(InvalidSynthesis):reasoner.summarize(report)
+    report.mode="Deterministic fallback"
+    record_run(report,reasoner)
+    assert report.assumptions[KEY]["accepted"] is None
+    assert [r["outcome"] for r in report.assumptions[KEY]["attempts"]]==["rejected","rejected"]
+    assert len(calls)==2 and reasoner.last_sections==[]
+
+def test_no_alternate_repairs_same_provider(monkeypatch):
+    calls=[]
+    monkeypatch.setattr(llm.requests,"post",lambda url,**kw:calls.append(url) or Response(BAD if len(calls)==1 else GOOD))
+    reasoner=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    assert reasoner.summarize(run())[0]=="Consumo 100 GWh."
+    assert calls==[PRIMARY.endpoint,PRIMARY.endpoint]
+    assert reasoner.usage_summary()["validation_rejections"]==1
+
+def test_shared_quota_still_blocks_repair(monkeypatch):
+    calls=[];budget=iter((True,False))
+    monkeypatch.setattr(llm.requests,"post",lambda url,**kw:calls.append(url) or Response(BAD))
+    reasoner=llm.CompatibleReasoner(PRIMARY,reserve=lambda:next(budget),fallback=ROUTER,free_only=True)
+    with pytest.raises(ModelUnavailable,match="Quota interna"):reasoner.summarize(run())
+    assert calls==[PRIMARY.endpoint] and reasoner.calls==1
