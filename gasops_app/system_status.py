@@ -411,6 +411,8 @@ def _event_records(network, state, interruptions, day, now, policy):
                 "active_event_count":None,
                 "entsog_queried":len(copies),"entsog_complete":len(complete),"entsog_expected":len(expected),
                 "entsog_stale":len(stale),"entsog_attempted":len(attempts),"entsog_attempts":attempts,
+                 "entsog_conflicting_copies":conflicts,"entsog_invalid_records":invalid_records,
+                 "entsog_no_positive_records_returned":sum(r["response_evidence"]=="no_positive_records_returned" for r in point_rows),
                 "entsog_target_day":day.isoformat(),
                 "entsog_unattempted_in_journal":len(expected)-len(attempts),
                 "entsog_points":point_rows,
