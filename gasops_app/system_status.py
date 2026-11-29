@@ -19,6 +19,7 @@ from .italian_network_events import iip_events, verified_events
 from .models import Agent, Kind, Run
 from .source_health import session_health, stamp
 from .entsog_publication import classify
+from .indicator_qualification import covering_copies,scope_blockers
 
 BALANCE = (
     ("imports", "Importazioni", "supply"), ("lng", "Send-out GNL", "supply"),
@@ -179,16 +180,13 @@ def _network_measure(bindings, observations, snapshots, day, now, policy, code, 
     if not records:
         return _missing(day, code, label, "Nessun flusso valido nella copia disponibile", expected=len(bindings))
     points = {r.point_direction for r in records}
-    latest = {}
-    for s in snapshots:
-        if s.point_direction in points and s.first <= day <= s.last:
-            latest[s.point_direction] = s
+    latest = {point:covering_copies(snapshots,point,day,now) for point in points}
     confirmed = all(classify(r.indicator,r.publication_status)=="confirmed" for r in records)
     estimated = any(r.publication_status.casefold() == "estimated" for r in records)
     missing_points = len(values) < len(bindings)
-    partial_response = any(s.partial for s in latest.values())
+    partial_response = any(scope_blockers(copies,day,("Physical Flow",)) for copies in latest.values())
     partial = missing_points or partial_response or not confirmed
-    failed = any(s.failed for s in latest.values())
+    failed = any(s.failed for copies in latest.values() for s in copies)
     dates = evidence_status(records, day, now, complete=not partial, current_day=closed_gas_day(now))
     stale = failed or now-dates["oldest"] > timedelta(hours=policy.network_ttl_hours)
     warnings = tuple(t for t, active in (("Copertura parziale dei punti mappati", missing_points),

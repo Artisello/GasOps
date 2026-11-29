@@ -109,3 +109,14 @@ def test_frozen_export_and_archive(network):
     r=select(json.loads(state_export(live))["revision_reconciliation"],b)
     assert r["state"]=="value_changed" and D(r["delta_gwh_d"])==30
     assert freeze(status,NOW,"bundled_archive",p).revision_reconciliation=={}
+
+
+def test_revision_uses_local_indicator_scope_without_certifying_missing(network):
+    b=binding(network)
+    bad=replace(obs(b,20,indicator="Nomination"),quality_status="conflict")
+    old=[obs(b,100),bad];new=[obs(b,110,edition=2),bad]
+    opts={"partial":True,"partial_reasons":("conflicting_record",)}
+    r=select(reconcile(network,[copy(b,old,**opts),copy(b,new,2,**opts)],DAY,NOW),b)
+    assert r["state"]=="value_changed" and D(r["delta_gwh_d"])==10
+    r=select(reconcile(network,[copy(b,old,**opts),copy(b,[bad],2,**opts)],DAY,NOW),b)
+    assert r["state"]=="unknown" and r["delta_gwh_d"] is None

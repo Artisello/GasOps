@@ -8,6 +8,7 @@ from decimal import Decimal,InvalidOperation
 from .gas_calendar import gas_day_bounds
 from .italian_network import verified_bindings
 from .entsog_publication import classify
+from .indicator_qualification import scope_blockers
 
 INDICATORS=("Physical Flow","Nomination","Renomination")
 LIMITATION=("Confronto delle sole edizioni conservate e revisioni documentate; "
@@ -40,8 +41,10 @@ def _cell(copies,b,indicator,day):
     """Tied acquisitions must agree including absence and publication identity."""
     start,stop=gas_day_bounds(day)
     results=[]
+    blockers=scope_blockers(copies,day,(indicator,))
+    if blockers:
+        return None,("edizione_ambigua" if "tied_copy_conflict" in blockers else "copia_parziale_o_fallita")
     for copy in copies:
-        if copy.failed or copy.partial:return None,"copia_parziale_o_fallita"
         candidates=[o for o in copy.records if o.indicator==indicator and o.period_from<stop and o.period_to>start]
         if not candidates:
             results.append(None);continue
