@@ -27,6 +27,7 @@ def test_same_snapshot_exports_and_report_share_counts_and_identity():
     b=json.loads(quality_export(status))
     c=project(status,previous,NOW)
     assert a["snapshot_id"]==b["snapshot_id"]==c["snapshot_id"]
+    assert a["qualification_schema"]==b["qualification_schema"]==c["qualification_schema"]==1
     assert a["captured_at"]==b["captured_at"]==c["captured_at"]
     assert a["gas_day"]==b["gas_day"]==c["gas_day"]
     assert a["source_coverage"]==b["source_coverage"]=={"valid":c["balance"]["valid"],"expected":c["balance"]["expected"]}
