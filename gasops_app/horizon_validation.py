@@ -40,13 +40,16 @@ def _block(keys):
             "target_to":keys[-1][1] if keys else None}
 
 
-def chronological_selection(schedules,by_model):
+def chronological_selection(schedules,by_model,*,grain="daily",label_delay_periods=0):
     """Freeze model choice before verification, using only matured selection targets.
 
     This is a retrospective, fixed-block diagnostic. Calendar maturity assumes
     immediate availability of the last training-period label; historical
     publication timestamps are not available.
     """
+    if grain not in HORIZONS or type(label_delay_periods) is not int or not 0<=label_delay_periods<=2:
+        raise ValueError("Invalid label-delay sensitivity")
+    offset=pd.DateOffset(days=label_delay_periods) if grain=="daily" else pd.DateOffset(months=label_delay_periods)
     rows=[]
     for h,schedule in schedules.items():
         ordered=sorted(schedule)
@@ -55,7 +58,8 @@ def chronological_selection(schedules,by_model):
         first_test_origin=verification[0][0] if verification else None
         # A long-horizon target in the selection block can extend into the
         # verification origins. Its error cannot be used at the first test origin.
-        selection=[k for k in ordered[:cut] if first_test_origin is not None and k[1]<=first_test_origin]
+        selection=[k for k in ordered[:cut] if first_test_origin is not None and
+                   pd.Timestamp(k[1])+offset<=pd.Timestamp(first_test_origin)]
         purged=len(ordered[:cut])-len(selection)
         baseline=by_model[BASELINE][h]
         selection_keys=[k for k in selection if k in baseline]
@@ -104,8 +108,9 @@ def chronological_selection(schedules,by_model):
                      "model_promotion":False})
     return {"version":1,"protocol":"fixed_origin_split_purged_v1","selection_fraction":.6,
             "minimum_pairs":MIN_PAIRS,"minimum_coverage":.8,"minimum_selection_mae_gain":MIN_GAIN,
+            "assumed_label_delay_periods":label_delay_periods,
             "rows":rows,"prospective_verified":False,"model_promotion":False,
-            "limitation":"Fixed chronological split on revised calendar data. Selection targets must mature by first verification training origin. Identical selection sample required; verification does not reselect. No historical publication-vintage or statistical significance claim."}
+            "limitation":"Fixed chronological split on revised calendar data. Selection targets must mature by first verification training origin plus the stated delay rule (target + delay <= origin). Delay affects selection labels only, not model input training. Identical selection sample required; verification does not reselect. No historical publication-vintage or statistical significance claim."}
 
 
 def audit(series,grain,projections):
@@ -172,6 +177,9 @@ def audit(series,grain,projections):
                 "paired_origins":[{"train_end":k[0],"target":k[1]} for k in common]})
     return {"version":1,"scope":"retrospective_revised_calendar","grain":grain,
             "horizons":list(HORIZONS[grain]),"minimum_pairs":MIN_PAIRS,"rows":rows,
-            "chronological_selection":chronological_selection(schedules,by_model),
+            "chronological_selection":chronological_selection(schedules,by_model,grain=grain),
+            "label_delay_sensitivity":[chronological_selection(schedules,by_model,grain=grain,label_delay_periods=d) for d in (1,2)],
+            "trace_diagnostics":{m:{"final_forecast_available":bool(projections[m].points),
+                                    **projections[m].horizon_diagnostics} for m in MODELS if m in projections},
             "prospective_verified":False,"model_promotion":False,
             "limitation":"Pairwise common origins and targets, revised historical labels; no archived publication vintages or independent prospective accuracy. Model-specific sample sets are not rankings."}
