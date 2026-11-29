@@ -7,7 +7,7 @@ from .jarvis_archive import (SOURCE,CATALOG,API_CATALOG,Q_NOTICE,DAILY,MAX_BYTES
 
 STATE = "jarvis_aggregate_archive_v1"
 LABELS = {"balance":"Bilanci pubblici","wkr":"WKR","q":"Parametro q","gas_stock":"Gas Stock"}
-METRICS = {"injections":"Immissioni","withdrawals":"Prelievi","balance_reported":"Saldo pubblicato",
+METRICS = {"injections":"Immissioni","withdrawals":"Prelievi","balance_reported":"Saldo pubblicato","system_imbalance_reported":"Sbilanciamento aggregato consuntivo dichiarato",
            "wkr":"WKR","q":"Parametro q","gas_stock":"Gas Stock"}
 
 
@@ -19,6 +19,7 @@ def panel(prefix="supply"):
         st.markdown(f"[API Marketplace WKR]({API_CATALOG}) · [Pubblicazione parametro q]({Q_NOTICE})")
         st.download_button("Modello CSV vuoto",template(),"igor-jarvis-archive-template.csv","text/csv",key=prefix+"_ja_template")
         st.caption("Il modello I.G.O.R. non è un formato nativo Snam. Mapping manuale, stessa unità e perimetro tra revisioni; valori mancanti: omettere la riga, non inserire zero. Solo aggregati SRG, zone climatiche o cluster pubblici. Nessun cliente, operatore o PDR individuale.")
+        st.caption("system_imbalance_reported: solo se il report pubblico identifica esplicitamente lo sbilanciamento aggregato consuntivo SRG, con segno e unità energetica documentati. Non usare saldo generico, SAS atteso, residuo, DS individuale o volume degli interventi. Mapping dichiarato, non verificato da I.G.O.R..")
         with st.form(prefix+"_ja_import"):
             uploaded=st.file_uploader("Estratto CSV normalizzato",type=["csv"],key=prefix+"_ja_file")
             st.caption("Dati pubblici · solo sessione.")

@@ -89,6 +89,8 @@ def _public(day_layout=None):
               ("Direzioni confrontabili",sum(r["comparable"] for r in rows),"/ "+str(len(rows)),"Confronto tra programma e misure",0,""),
               ("Dati utilizzabili",len(valid),"",freshness_label(freshness),0,"")])
     st.caption(m.ESTIMATED+" · "+position["note"])
+    from .imbalance_valuation_page import panel as valuation_panel
+    valuation_panel(day,now,session)
     _workflow(m.workflow(rows))
     available_assets={r["infrastructure_id"] for r in rows if r["available"]}
     options=[r["point_direction"] for r in rows if r["infrastructure_id"] in available_assets]

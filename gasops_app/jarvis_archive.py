@@ -20,7 +20,7 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 10000
 # Narrow aggregate-only model. No user or shipper identifiers.
 RULES = {
-    "balance": ({"provisional","definitive"}, {"injections","withdrawals","balance_reported"}, {"MWh","GWh","Sm3"}),
+    "balance": ({"provisional","definitive"}, {"injections","withdrawals","balance_reported","system_imbalance_reported"}, {"MWh","GWh","Sm3"}),
     "wkr": ({"forecast","observed"}, {"wkr"}, {"ratio"}),
     "q": ({"published"}, {"q"}, {"fraction","percent"}),
     "gas_stock": ({"published"}, {"gas_stock"}, {"MWh","GWh","Sm3"}),
@@ -100,6 +100,10 @@ def parse_extract(raw, *, now=None):
             amount = Decimal(value)
             if (metric in {"injections","withdrawals","gas_stock","wkr"} and amount < 0):
                 raise ValueError("Valore negativo incompatibile con la metrica.")
+            if metric=="system_imbalance_reported":
+                from .gas_calendar import gas_day_bounds
+                if unit not in ("MWh","GWh") or issued<gas_day_bounds(gas_day)[1]:
+                    raise ValueError("Valore di sbilanciamento consuntivo: serve energia MWh/GWh pubblicata dopo la chiusura del giorno gas.")
             row = Record(family, gas_day, issued, stage, scope, metric, unit, amount, ref)
             if row.key in rows and rows[row.key] != row:
                 raise ValueError("Conflitto tra pubblicazioni con la stessa chiave.")
