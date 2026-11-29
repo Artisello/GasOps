@@ -81,6 +81,7 @@ def project(status,previous,now):
     components=[{"id":c.id,"label":c.label,**_measure(c.measure)} for c in status.components]
     return {"version":VERSION,"status":"available" if status.source_coverage.valid or any(i["value"] is not None for i in indicators) else "unavailable",
             "captured_at":now.isoformat(),"gas_day":day.isoformat(),"source_status":status.source_status,
+            "snapshot_id":getattr(status,"snapshot_id",None),"snapshot_scope":getattr(status,"snapshot_scope",None),
             "balance":{"valid":status.source_coverage.valid,"expected":status.source_coverage.expected,
                        "reconcilable":status.reconcilable,"message":status.balance_message,
                        "quality":getattr(status,"balance_diagnostics",{}),
@@ -100,31 +101,30 @@ def capture(run,store,state,now):
     absent={"version":VERSION,"status":"unavailable","captured_at":now.isoformat(),"gas_day":day.isoformat()}
     if run.source.kind not in (Kind.LIVE,Kind.HISTORICAL) or run.source.archive:
         return {**absent,"reason":"Base dimostrativa o archivio storico: nessuna fotografia corrente associata."}
+    from .operational_snapshot import read_view,reusable,freeze,state_for_day
     from .italian_network import load_network_assets
-    from .gas_data import source_context, MAP_STATE
-    from .balancing_cockpit import inventory_state
-    from .operational_acquisition import journal,failures
-    from .system_status import build_status
+    from .gas_data import source_context
+    from .operational_acquisition import journal
+    from .system_status import build_status,StatusPolicy
+    shared=reusable(state,day,now)
+    if shared is not None:
+        return shared
     network=load_network_assets()
-    window=source_context(network,(),state,now,store=store,first=day-timedelta(days=29),last=day)
-    saved=journal(store)
-    base=inventory_state(window,state,None,history=True)
-    base["operational_acquisition"]=saved
-    def for_day(d):
-        local=dict(base)
-        local.pop("last_briefing",None)
-        local.pop("last_run",None)
-        failed=failures(saved,d)
-        old=base.get(MAP_STATE,{})
-        local[MAP_STATE]={**old,"failures":{**old.get("failures",{}),**dict.fromkeys(failed,True)}}
-        local["operational_connections"]={"srg":{"failed":"srg" in failed}}
-        for name,key in (("agsi","AGSI+_IT"),("alsi","ALSI_IT")):
-            if name in failed and key in local:
-                local[key]={**local[key],"error":"Aggiornamento non riuscito"}
-        # Forecasts in the status are not used in this projection: the
-        # report's own model output is shown separately.
-        return build_status(network,window["snapshots"],local,now,gas_day=d,interruptions=window["interruptions"])
-    return project(for_day(day),for_day(day-timedelta(days=1)),now)
+    policy=StatusPolicy(capacity_pct=state.get("system_capacity_pct",90),
+                        deviation_pct=state.get("system_deviation_pct",30),
+                        baseline_min_days=state.get("system_baseline_min_days",14))
+    with read_view(store) as view:
+        window=source_context(network,(),state,now,store=view,first=day-timedelta(days=34),last=day)
+        base=dict(state,operational_acquisition=journal(view))
+        base.pop("last_briefing",None)
+        base.pop("last_run",None)
+        def for_day(d):
+            local=state_for_day(window,base,now,d,all_srg=True)
+            return build_status(network,window["snapshots"],local,now,gas_day=d,
+                                interruptions=window["interruptions"],policy=policy,
+                                health_store=view if d==day else None)
+        current=freeze(for_day(day),now,"live_cache",policy)
+        return project(current,for_day(day-timedelta(days=1)),now)
 
 
 
@@ -158,7 +158,8 @@ def lines(run):
     """One shared compact, human-readable snapshot for UI and export."""
     data=run.assumptions.get(KEY)
     if not data:return []
-    out=["Giorno gas "+data["gas_day"]+" · fotografia "+data["captured_at"]]
+    out=["Giorno gas "+data["gas_day"]+" · fotografia "+data["captured_at"]+
+         (" · ID "+data["snapshot_id"][:12] if data.get("snapshot_id") else "")]
     if "balance" not in data:
         out.append(data.get("reason","Fotografia operativa non disponibile."))
         if run.assumptions.get("essential_briefing"):

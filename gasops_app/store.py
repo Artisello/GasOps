@@ -1,6 +1,6 @@
 """SQLite cache and local analysis history."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import sqlite3
@@ -79,8 +79,21 @@ class Store:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
-    def cached(self, name: str) -> tuple[str, str] | None:
+    @contextmanager
+    def _read(self):
         with closing(self._connect()) as db:
+            yield db
+
+    @contextmanager
+    def read_snapshot(self):
+        """One SQLite read transaction; no writes or network calls through this view."""
+        with closing(self._connect()) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            yield _ReadView(db)
+
+    def cached(self, name: str) -> tuple[str, str] | None:
+        with self._read() as db:
             return db.execute("SELECT fetched_at, payload FROM source_cache WHERE name=?", (name,)).fetchone()
 
     def cached_entries(self, prefix: str, *, limit: int = 24, window=None):
@@ -98,7 +111,7 @@ class Store:
             first, last = window
             where += " AND substr(name,?,10)<=? AND substr(name,?,10)>=?"
             args += [len(prefix)+1, last.isoformat(), len(prefix)+12, first.isoformat()]
-        with closing(self._connect()) as db:
+        with self._read() as db:
             return db.execute(f"""SELECT name, fetched_at, length(CAST(payload AS BLOB))
                 FROM source_cache WHERE {where}
                 ORDER BY fetched_at DESC, name LIMIT ?""", (*args, limit)).fetchall()
@@ -106,7 +119,7 @@ class Store:
     def cached_bounded(self, name, *, max_bytes, fetched_at=None):
         """Read payload only if size and optional metadata edition still match."""
         if not 0<=max_bytes<=16_000_000:raise ValueError("Limite payload non valido")
-        with closing(self._connect()) as db:
+        with self._read() as db:
             return _bounded(db,name,max_bytes,fetched_at)
 
     def cached_exact_batch(self, names, *, max_bytes=4_000_000, per_entry=2_000_000):
@@ -118,8 +131,8 @@ class Store:
             raise ValueError("Limite batch non valido")
         if not names:return {}
         result={}
-        with closing(self._connect()) as db:
-            db.execute("BEGIN")
+        with self._read() as db:
+            if not db.in_transaction:db.execute("BEGIN")
             marks=",".join("?" for _ in names)
             metadata={name:(at,size) for name,at,size in db.execute(
                 f"SELECT name,fetched_at,length(CAST(payload AS BLOB)) FROM source_cache WHERE name IN ({marks})",names)}
@@ -178,3 +191,18 @@ class Store:
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO reviews VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                        (run_id, finding_id, utc_now().isoformat()))
+
+
+class _ReadView:
+    """Expose only cache reads on the same connection and database revision."""
+    def __init__(self,db):
+        self._db=db
+
+    @contextmanager
+    def _read(self):
+        yield self._db
+
+    cached=Store.cached
+    cached_entries=Store.cached_entries
+    cached_bounded=Store.cached_bounded
+    cached_exact_batch=Store.cached_exact_batch

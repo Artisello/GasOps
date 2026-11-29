@@ -473,24 +473,8 @@ def _open_stress(identifier,day):
 
 
 def _status_state(context, saved, now, day):
-    state = inventory_state(context,saved,day,history=True)
-    details = state.get("operational_acquisition",{})
-    signals = acquisition.failures(details,day or _last_completed(now))
-    old = state.get(STATE,{})
-    facilities = dict(old.get("facilities",{}))
-    for provider,identifier,eic,result,_ in context["inventory"]:
-        if identifier and ((provider,eic) not in facilities or
-                (result.get("acquired") and result["acquired"]>facilities[(provider,eic)]["acquired"])):
-            facilities[provider,eic] = result
-    state[STATE] = {**old,"facilities":facilities,"failures":{**old.get("failures",{}),**dict.fromkeys(signals,True)}}
-    state["operational_connections"] = {"srg":{"failed":"srg" in signals}}
-    for source,field in (("agsi","AGSI+_IT"),("alsi","ALSI_IT")):
-        diagnostic=details.get("connections",{}).get(source,{})
-        if field in state and state[field].get("result"):
-            state[field]={**state[field],"result":{**state[field]["result"],"refresh_diagnostic":diagnostic}}
-        if source in signals and field in state:
-            state[field] = {**state[field],"error":"Aggiornamento non riuscito"}
-    return state
+    from .operational_snapshot import state_for_day
+    return state_for_day(context,saved,now,day)
 
 
 def _publish_details(result):
@@ -560,17 +544,30 @@ def overview_panel():
     watch(store,job,connections)
     if archive:
         st.caption("Snapshot storico incluso · dati statici.")
-    context = _window_context(network,bundled,st.session_state,now,store,anchor-timedelta(days=34),anchor,archive)
-    data = {} if archive else dict(st.session_state,operational_acquisition=info)
-    snapshots = context["snapshots"]
+    from .operational_snapshot import read_view,freeze,remember,KEY
+    from .operational_reporting import project
     policy = system.policy()
-    state = _status_state(context,data,now,chosen)
-    status = build_status(network,snapshots,state,now,gas_day=chosen,
-                          interruptions=context["interruptions"],policy=policy,health_store=store if chosen is not None and not archive else None)
-    if chosen is None and not archive:
-        state = _status_state(context,data,now,status.gas_day)
-        status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
-                              interruptions=context["interruptions"],policy=policy,health_store=store)
+    # Read the journal, source payloads and health metadata in one bounded
+    # SQLite revision. Release the read transaction before rendering widgets.
+    with read_view(None if archive else store) as view:
+        context = _window_context(network,bundled,st.session_state,now,view,anchor-timedelta(days=34),anchor,archive)
+        data = {} if archive else dict(st.session_state,operational_acquisition=acquisition.journal(view))
+        snapshots = context["snapshots"]
+        state = _status_state(context,data,now,chosen)
+        status = build_status(network,snapshots,state,now,gas_day=chosen,
+                              interruptions=context["interruptions"],policy=policy,health_store=view if chosen is not None else None)
+        if chosen is None and not archive:
+            state = _status_state(context,data,now,status.gas_day)
+            status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
+                                  interruptions=context["interruptions"],policy=policy,health_store=view)
+        status=freeze(status,now,"bundled_archive" if archive else "live_cache",policy)
+        if not archive and status.gas_day==completed:
+            previous_day=completed-timedelta(days=1)
+            previous=build_status(network,snapshots,_status_state(context,data,now,previous_day),now,
+                                  gas_day=previous_day,interruptions=context["interruptions"],policy=policy)
+            remember(st.session_state,status,project(status,previous,now))
+        else:
+            st.session_state.pop(KEY,None)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations

@@ -100,14 +100,16 @@ def test_capture_uses_one_read_only_window_and_exact_days(monkeypatch):
     monkeypatch.setattr(gas_data,"source_context",window)
     monkeypatch.setattr(balancing_cockpit,"inventory_state",lambda context,state,day,**kw:dict(state))
     monkeypatch.setattr(operational_acquisition,"journal",lambda store:{})
-    def build(network,snapshots,state,now,*,gas_day,interruptions):
+    from gasops_app import operational_snapshot
+    monkeypatch.setattr(operational_snapshot,"freeze",lambda current,*args:current)
+    def build(network,snapshots,state,now,*,gas_day,interruptions,**kwargs):
         seen.append(("status",gas_day))
         assert "last_run" not in state
         return status(gas_day)
     monkeypatch.setattr(system_status,"build_status",build)
     state={"last_run":"previous"}
     result=report.capture(run({}),object(),state,NOW)
-    assert seen==[("window",DAY-timedelta(days=29),DAY),("status",DAY),("status",DAY-timedelta(days=1))]
+    assert seen==[("window",DAY-timedelta(days=34),DAY),("status",DAY),("status",DAY-timedelta(days=1))]
     assert state=={"last_run":"previous"}
     assert result["gas_day"]==DAY.isoformat()
 
