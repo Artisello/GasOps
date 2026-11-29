@@ -760,7 +760,7 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
     try:
         source_direct=bool(requested) and targets<={Agent.QUALITY,Agent.MARKET,Agent.FORECAST}
         direct=not full and (direct_market_question(question) or source_direct)
-        docs = Library(include_notes=False) if direct or automatic else library()
+        docs = Library(include_notes=False) if full or direct or automatic else library()
         origin=selection.bundle.origin
         current_context=not origin.archive and origin.kind in (Kind.HISTORICAL,Kind.LIVE)
         public_context={}
@@ -771,7 +771,7 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
         requirements=tuple(public_context) if not full else ()
         report = run_workflow(
             context, docs, Assumptions() if automatic else assumptions(), question, full=full, reasoner=model,public_context=public_context,planned_only=planned_only or direct or automatic,
-            source_requirements=requirements,
+            source_requirements=requirements,essential=full,
             notify=lambda run: stage.html(steps(run, grid=True)),
         )
     except ValueError as error:

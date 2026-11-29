@@ -11,6 +11,7 @@ from .regulatory import Library
 from .supervisor import Arguments, Call, Reasoner, execute
 
 DAILY_BRIEFING = "Bollettino sul mercato del gas"
+ESSENTIAL_AGENTS=frozenset((Agent.QUALITY,Agent.MARKET,Agent.FORECAST))
 
 INTENTS = {
     Agent.QUALITY: r"anomal|quality|qualità|missing|mancant|duplicat|outlier|stale|freshness|timestamp",
@@ -130,9 +131,14 @@ def run_workflow(
     planned_only: bool = False,
     market_only: bool = False,
     source_requirements=(),
+    essential: bool = False,
 ) -> Run:
     question = question.strip()[:600] or DAILY_BRIEFING
     defaults = plan(question, full)
+    essential=bool(essential and full and not market_only)
+    if essential:
+        defaults=[call for call in defaults if call.agent in ESSENTIAL_AGENTS]
+        planned_only=True
     if market_only:
         # Never dispatch Italian normative/settlement tools for a foreign market.
         defaults=[Call(Agent.MARKET,MarketArguments()),*[call for call in defaults if call.agent in (Agent.QUALITY,Agent.FORECAST)]]
@@ -142,12 +148,14 @@ def run_workflow(
     run = Run(
         question=question, source=context.bundle.origin, input_sha256=context.bundle.fingerprint,
         assumptions={**assumptions.model_dump(mode="json"), "pdf_sha256": editions,
-                     "public_operational_context":public_context or {}, "full_briefing":full,
+                     "public_operational_context":public_context or {}, "full_briefing":full,"essential_briefing":essential,
                      "source_period":context.facts.get("period"),"assistant_source_requirements":list(source_requirements)},
     )
-    required = {call.agent for call in defaults} if market_only else set(Agent) if full else {call.agent for call in defaults} if len(defaults) == len(Agent) else set()
+    required = {call.agent for call in defaults} if market_only or essential else set(Agent) if full else {call.agent for call in defaults} if len(defaults) == len(Agent) else set()
+    tools=catalog(context, library, assumptions)
+    if essential:tools={agent:tool for agent,tool in tools.items() if agent in ESSENTIAL_AGENTS}
     report = execute(
-        run, catalog(context, library, assumptions), defaults, required,
+        run, tools, defaults, required,
         lambda report: validate(report, context, assumptions), notify or (lambda _: None), reasoner, planned_only=planned_only,
     )
     if Agent.QUALITY in report.results:

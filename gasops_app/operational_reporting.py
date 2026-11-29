@@ -3,7 +3,7 @@
 The briefing is an evidence snapshot, not an instruction to dispatch gas.
 No provider refresh, LLM invocation or extra model fit.
 """
-from datetime import timedelta
+from datetime import date,timedelta
 from math import isfinite
 
 from .gas_calendar import closed_gas_day
@@ -127,19 +127,52 @@ def capture(run,store,state,now):
     return project(for_day(day),for_day(day-timedelta(days=1)),now)
 
 
+
+def price_line(run):
+    """Use only the separately dated ARERA reference, never a spot quote."""
+    from .assistant_sources import PRICE,MONTHLY
+    public=run.assumptions.get("public_operational_context") or {}
+    price=public.get(PRICE)
+    if price is None:
+        price=public.get(MONTHLY,{}).get("price")
+    if run.source.kind==Kind.SYNTHETIC or run.source.archive:
+        return None
+    if not isinstance(price,dict) or price.get("status") not in ("available","partial","stale"):
+        return "CMEM,m ARERA: non disponibile."
+    value=_number(price.get("value"))
+    try:
+        month=date.fromisoformat(price["period"])
+        if month.day!=1 or price.get("unit")!="€/MWh" or price.get("grain")!="mese":
+            raise ValueError("Periodo o unità non compatibili")
+    except (ValueError,TypeError,KeyError):
+        return "CMEM,m ARERA: non disponibile."
+    if value is None:return "CMEM,m ARERA: non disponibile."
+    text=f"CMEM,m ARERA: {numero(value,2)} €/MWh · {month:%Y-%m} · riferimento mensile, non spot"
+    delta=_number(price.get("change_pct"))
+    if delta is not None:text+=" · mese precedente "+numero(delta,1,signed=True)+"%"
+    if price["status"]!="available":text+=" · dato da verificare" if price["status"]=="partial" else " · non recente"
+    return text+"."
+
+
 def lines(run):
     """One shared compact, human-readable snapshot for UI and export."""
     data=run.assumptions.get(KEY)
     if not data:return []
     out=["Giorno gas "+data["gas_day"]+" · fotografia "+data["captured_at"]]
     if "balance" not in data:
-        return out+[data.get("reason","Fotografia operativa non disponibile.")]
+        out.append(data.get("reason","Fotografia operativa non disponibile."))
+        if run.assumptions.get("essential_briefing"):
+            price=price_line(run)
+            if price:out.append(price)
+        return out
     b=data["balance"];e=data["events"]
     quality=b.get("quality") or {}
     qualified=f' · {quality["qualified"]}/{b["expected"]} complete e recenti nel proprio perimetro' if quality else ""
     out.append(f'Bilancio: {b["valid"]}/{b["expected"]} componenti disponibili'+qualified+". "+b["message"]+".")
     for row in data["indicators"]:
-        if row["value"] is None:continue
+        if row["value"] is None:
+            if run.assumptions.get("essential_briefing"):out.append(row["label"]+": non disponibile.")
+            continue
         label=row["label"]+": "+numero(row["value"],1)+" "+row["unit"]+" · "+row["period"]+" · "+row["source"]
         if row["period"]!=data["gas_day"]:label+=" · periodo precedente"
         if row["status"]=="estimated":label+=" · stima"
@@ -148,8 +181,12 @@ def lines(run):
         if row["valid"]!=row["expected"]:label+=f' · {row["valid"]}/{row["expected"]} osservazioni'
         if row["delta_d1"] is not None:label+=" · D−1 "+numero(row["delta_d1"],1,signed=True)+" "+row["unit"]
         out.append(label)
+    if run.assumptions.get("essential_briefing"):
+        price=price_line(run)
+        if price:out.append(price)
     state={"unavailable":"non disponibile","partial":"parziale","complete_mapped_scope":"verificato nel perimetro mappato"}.get(e["status"],"non verificato")
-    out.append(f'Monitoraggio eventi {state} · ENTSOG {e["valid"]}/{e["expected"]} punti/direzioni · IIP {e["iip_status"]}. Totale eventi attivi non determinabile.')
+    iip={"window_unverified":"periodo non verificato","unavailable":"non disponibile","partial":"parziale","stale":"non recente","complete":"completo nel periodo"}.get(e["iip_status"],"non verificato") if run.assumptions.get("essential_briefing") else e["iip_status"]
+    out.append(f'Monitoraggio eventi {state} · ENTSOG {e["valid"]}/{e["expected"]} punti/direzioni · IIP {iip}. Totale eventi attivi non determinabile.')
     if data["attention_counts"]["quality"]:
         out.append(f'Qualità: {data["attention_counts"]["quality"]} segnalazioni da verificare.')
     for item in data["attention"][:2]:
@@ -200,10 +237,12 @@ def forecast_line(run):
 
 def render(run):
     import streamlit as st
-    st.markdown("**Lettura operativa · regole locali**")
+    st.markdown("**Bollettino essenziale · dati e calcoli locali**" if run.assumptions.get("essential_briefing") else "**Lettura operativa · regole locali**")
     for line in lines(run):st.text(line)
     st.text(forecast_line(run))
-    st.markdown("**Priorità di verifica**")
-    for i,priority in enumerate(priorities(run),1):st.text(f"{i}. {priority}")
+    items=priorities(run)
+    if items:
+        st.markdown("**Priorità di verifica**")
+        for i,priority in enumerate(items,1):st.text(f"{i}. {priority}")
     with st.expander("Evidenze della fotografia operativa"):
         st.json(run.assumptions[KEY],expanded=False)
