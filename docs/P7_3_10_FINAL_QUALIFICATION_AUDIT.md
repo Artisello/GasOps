@@ -34,3 +34,7 @@ The P7.2.10 export evaluator still reconstructed balance qualification using the
 - P7.10: present only demonstrated capabilities; no Snam endorsement, trading or operational certification.
 
 No new provider requests, LLM calls, dependencies or persistence. Scope: implementation audit, offline validation pending, live acceptance not verified. P7.4 may proceed once regression and audit CI are green; do not present P7.3 as certified operational readiness.
+
+## CI #619 regression follow-up
+
+CI #619 failed with one remaining regression (1866 passed, 1 skipped). The session-cache repair resolved the previous fixture failures; the constituent chronology check detected a defect in the production code: _network_measure computed constituent_chronology_bad and downgraded freshness, but did not append CONSTITUENT_CHRONOLOGY_WARNING to the normalized Measure. Consequently the specific reason was absent from downstream qualification and could not trigger the direct assistant's hard-invalid exclusion. The fix adds the missing warning and removes a redundant timestamp calculation. The original assertions remain unchanged; the integration test additionally checks presence only in the defective scenario and identical report/AI qualification for that scenario. No change to release acceptance gates. Fresh CI must pass before P7.4.
