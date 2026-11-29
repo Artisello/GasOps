@@ -96,7 +96,9 @@ def build(status,now):
         g["categories"]=sorted({s["category"] for s in g["signals"]})
         g["signal_count"]=len(g["signals"])
     rows.sort(key=lambda g:(g["rank"],g["id"]))
+    from .missing_evidence import build as missing_evidence
     return {"version":1,"gas_day":day,"as_of":now.isoformat(),"rows":rows,
+            "missing_evidence":missing_evidence(status),
             "counts":dict(sorted(Counter(str(g["rank"]) for g in rows).items())),
             "groups":len(rows),"signals":sum(g["signal_count"] for g in rows),
             "coverage_complete":False,"limitation":LIMITATION}
