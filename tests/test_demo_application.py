@@ -92,7 +92,7 @@ def test_every_feature_route_is_reachable_offline_and_preserves_imports(monkeypa
             assert app.radio(key="assistant_view").value=="Assistente operativo"
             assert app.chat_input(key="assistant_question").disabled
         if path=="risk":
-            assert "risk_workspace_v2" in app.session_state
+            assert "risk_workspace_v3" in app.session_state
         if path=="security-of-supply":
             assert app.radio(key="operational_platform").value=="MAP"
 
