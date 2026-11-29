@@ -124,13 +124,19 @@ def retrieve(
     timeout: tuple[float, float] = (3, 5),
     diagnostics: bool = False,
     max_bytes: int = 1_000_000,
+    publication: str | None = None,
 ) -> T:
     now = utc_now()
     existing = store.cached(key)
     if existing and not refresh:
         try:
             cached_at = datetime.fromisoformat(existing[0])
-            if timedelta(0) <= now - cached_at < ttl:
+            if publication and cached_at.utcoffset() is not None and cached_at <= now:
+                from .publication_refresh import reusable
+                parsed = parse(existing[1], cached_at, cached=True)
+                if reusable(publication, parsed, cached_at, now, ttl):
+                    return parsed
+            elif not publication and timedelta(0) <= now - cached_at < ttl:
                 return parse(existing[1], cached_at, cached=True)
         except VALIDATION_ERRORS:
             LOG.warning("Cache non valida per %s", name)

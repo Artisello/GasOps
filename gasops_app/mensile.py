@@ -107,7 +107,7 @@ def parse_arera(html: str, retrieved_at: datetime, *, cached: bool = False, fail
 def load_arera(store: Store, *, refresh: bool = False) -> Prices:
     return retrieve(
         store, key=ARERA_CACHE, name="ARERA", url=ARERA_URL, parse=parse_arera,
-        ttl=timedelta(hours=12), refresh=refresh,
+        ttl=timedelta(hours=12), refresh=refresh, publication="arera",
     )
 
 

@@ -109,7 +109,7 @@ def bundled_lng():
 
 def load_lng(store, *, refresh=False):
     return retrieve(store,key=CACHE_KEY,name="ACER TERMINAL",url=CSV_URL,
-                    parse=parse_lng,ttl=timedelta(hours=24),refresh=refresh,attempts=1,
+                    parse=parse_lng,ttl=timedelta(hours=24),refresh=refresh,attempts=1,publication="acer",
                     timeout=(5,25),max_bytes=MAX_BYTES,diagnostics=True)
 
 
