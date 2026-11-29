@@ -208,3 +208,60 @@ def test_publication_ties_are_not_promoted_and_later_revision_is_resolved(bindin
     pages=[src.parse_observations([r],binding,DAY,DAY,NOW)[0] for r in (old,tied)]
     assert src.coalesce_records(pages)[0].publication_status=="Confirmed | Provisional"
     assert src.parse_observations([old,newer],binding,DAY,DAY,NOW)[0].publication_status=="Confirmed"
+
+
+@pytest.mark.parametrize("cached_fallback",[False,True])
+def test_later_page_rate_limit_retains_first_page_and_stops(monkeypatch,binding,cached_fallback):
+    calls=[]
+    def fake(store,**kw):
+        offset=kw["params"]["offset"]
+        calls.append(offset)
+        rows=[row(binding,id=f"fixture-{offset+i}") for i in range(200)]
+        if offset==200:
+            if not cached_fallback:
+                raise SourceUnavailable("HTTP 429",code="rate_limit",http_status=429)
+            result=kw["parse"](json.dumps({"operationalData":rows,"meta":{
+                "offset":offset,"count":200,"total":600}}),NOW-timedelta(hours=1),cached=True,failed=True)
+            return {**result,"refresh_reason_code":"rate_limit","refresh_http_status":429}
+        return kw["parse"](json.dumps({"operationalData":rows,"meta":{
+            "offset":offset,"count":200,"total":600}}),NOW)
+    monkeypatch.setattr(src,"retrieve",fake)
+    result=src.load_point(None,binding,DAY,DAY,now=NOW)
+    assert calls==[0,200]
+    assert result.failed and result.partial and result.records[0].value==2
+    assert result.refresh_reason_code=="rate_limit" and result.refresh_http_status==429
+    assert src.decode_snapshot(src.encode_snapshot(result))==result
+
+
+@pytest.mark.parametrize("total,expected_calls,partial",[(200,1,False),(400,2,False),(600,3,False),(601,3,True)])
+def test_full_page_stops_only_on_verified_total(monkeypatch,binding,total,expected_calls,partial):
+    calls=[]
+    def fake(store,**kw):
+        offset=kw["params"]["offset"]
+        calls.append(offset)
+        rows=[row(binding,id=f"fixture-{offset+i}") for i in range(200)]
+        return kw["parse"](json.dumps({"operationalData":rows,"meta":{
+            "offset":offset,"count":200,"total":total}}),NOW)
+    monkeypatch.setattr(src,"retrieve",fake)
+    result=src.load_point(None,binding,DAY,DAY,now=NOW)
+    assert len(calls)==expected_calls and result.partial is partial and not result.failed
+
+
+@pytest.mark.parametrize("meta",[
+    {"total":1},
+    {"count":1},
+    {"count":1,"total":2},
+])
+def test_missing_or_disagreeing_pagination_is_not_complete(binding,meta):
+    page=src.parse_point_page(json.dumps({"operationalData":[row(binding)],"meta":meta}),binding,DAY,DAY,NOW)
+    assert page["records"][0].value==2
+    assert not src.complete_point_pages({0:page})
+
+
+def test_totals_must_agree_across_pages():
+    first={"count":200,"total":201,"count_verified":True,"failed":False}
+    last={"count":1,"total":202,"count_verified":True,"failed":False}
+    assert not src.complete_point_pages({0:first,200:last})
+    assert not src.complete_point_pages({200:last})
+    assert not src.complete_point_pages({0:first,400:last})
+    assert src.complete_point_pages({0:first,200:{**last,"total":201}})
