@@ -244,6 +244,35 @@ def programmed_actual(status):
                            "igor-programmed-actual.json","application/json",key="programmed_actual_export",on_click="ignore")
 
 
+def revision_reconciliation(status):
+    data=status.revision_reconciliation
+    if not data or status.snapshot_scope=="bundled_archive":return
+    from decimal import Decimal
+    c=data["counts"]
+    changed=c["value_changed"]+c["status_changed"]
+    with st.expander(f'Revisioni dati · {changed} variazioni · {c["conflict"]} conflitti · {c["unknown"]} N/D'):
+        st.caption("Giorno gas "+data_it(status.gas_day)+" · "+data["scope"])
+        labels={"conflict":"Conflitto","missing":"Non restituito","value_changed":"Valore modificato",
+                "status_changed":"Stato modificato","new":"Nuovo nella copia","republished":"Ripubblicato",
+                "unknown":"Non confrontabile","unchanged":"Invariato"}
+        names={"Physical Flow":"Flusso fisico","Nomination":"Nomina","Renomination":"Rinomina"}
+        def n(v,signed=False):
+            return numero(Decimal(v),2,signed=signed) if v is not None else "N/D"
+        show=st.checkbox("Mostra anche invariati e non confrontabili",key="revision_all")
+        visible=[r for r in data["rows"] if show or r["state"] not in ("unknown","unchanged")]
+        if visible:
+            st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),"Indicatore":names[r["indicator"]],
+                           "Esito":labels[r["state"]],"Prima (GWh/d)":n((r["before"] or {}).get("value")),
+                           "Dopo (GWh/d)":n((r["after"] or {}).get("value")),"Δ (GWh/d)":n(r["delta_gwh_d"],True),
+                           "Base":{"retained_copies":"Copie acquisite","source_revisions":"Revisioni fonte"}.get(r["basis"],"N/D"),
+                           "Diagnosi":r["reason"].replace("_"," ")} for r in visible],hide_index=True,width="stretch")
+        else:st.caption("Nessuna variazione documentata nelle edizioni confrontabili.")
+        st.caption(data["limitation"]+" I dati storici possono essere stati rettificati dopo il giorno gas.")
+        payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
+        st.download_button("Scarica riconciliazione JSON",json.dumps(payload,ensure_ascii=False,indent=2),
+                           "igor-revision-reconciliation.json","application/json",key="revision_reconciliation_export",on_click="ignore")
+
+
 def attention(status, network, open_point, *, compact=False):
     with st.container(key="system_operational_attention"):
         st.subheader("Attenzione operativa")
