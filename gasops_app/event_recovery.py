@@ -8,7 +8,7 @@ from .data import ROME
 from .gas_calendar import closed_gas_day,gas_day_bounds
 from .freshness import timestamp
 from .italian_network import verified_bindings
-from .italian_network_events import load_interruptions
+from .italian_network_events import load_interruptions, interruption_record_issue
 from .operational_sources import load_iip
 from .public_data import SourceUnavailable,acquisition_diagnostic_fields,refresh_diagnostic_fields
 from .models import utc_now
@@ -53,6 +53,9 @@ POINT_REASONS={
     "stale":"Copia oltre la soglia di freschezza",
     "partial":"Risposta parziale o in conflitto",
     "quantity_missing":"Quantità di interruzione non disponibile",
+    "record_invalid":"Identità, periodo o quantità del record non verificati",
+    "record_chronology":"Cronologia del record non verificata",
+    "copy_conflict":"Copie contemporanee in conflitto",
 }
 
 
@@ -68,7 +71,7 @@ def point_diagnostics(network,saved,day,now,copies,*,ttl=timedelta(hours=12)):
         at=timestamp(item.get("acquired")) if item else None
         if at is None or at>now or not item["first"]<=day<=item["last"]:
             item=None;at=None
-        unknown=0;reasons=[]
+        unknown=0;invalid=0;reasons=[];eligible=[]
         if item is None:
             reasons.append("missing")
             if attempt and attempt["outcome"]=="failed":reasons.append("refresh_failed")
@@ -77,9 +80,18 @@ def point_diagnostics(network,saved,day,now,copies,*,ttl=timedelta(hours=12)):
                 reasons.append("refresh_failed")
             if now-at>ttl:reasons.append("stale")
             if item.get("partial") is not False:reasons.append("partial")
-            unknown=sum(r.get("value") is None for r in item["records"]
-                        if r["period_from"]<stop and r["period_to"]>start)
-            if unknown:reasons.append("quantity_missing")
+            if item.get("copy_conflict"):reasons.append("copy_conflict")
+            for r in item["records"]:
+                a,z=timestamp(r.get("period_from")),timestamp(r.get("period_to"))
+                if a is not None and z is not None and a<z and (a>=stop or z<=start):
+                    continue
+                issue=interruption_record_issue(r,b,at,now)
+                if issue:
+                    if issue=="quantity_missing":unknown+=1
+                    else:invalid+=1
+                    if issue not in reasons:reasons.append(issue)
+                else:eligible.append(r)
+            if item.get("copy_conflict"):eligible=[]
         state=("missing" if item is None else "stale" if any(r in reasons for r in ("refresh_failed","stale"))
                else "partial" if reasons else "complete")
         retry=timestamp(attempt["next_retry_at"]) if attempt else None
@@ -93,6 +105,9 @@ def point_diagnostics(network,saved,day,now,copies,*,ttl=timedelta(hours=12)):
         rows.append({"point_direction":point,"label":b.expected_label,"direction":b.direction,
                      "state":state,"reasons":reasons,"diagnosis":" · ".join(POINT_REASONS[r] for r in reasons) or POINT_REASONS["complete"],
                      "acquired":at.isoformat() if at else None,"unknown_quantities":unknown,
+                     "invalid_records":invalid,"qualified_positive_records":sum(r["value"]>0 for r in eligible),
+                     "response_evidence":("unverified" if state!="complete" else
+                         "positive_records" if any(r["value"]>0 for r in eligible) else "no_positive_records_returned"),
                      "attempt":attempt,"attempt_status":attempt["outcome"] if attempt else "not_recorded",
                      "next_retry_at":retry.isoformat() if retry else None})
     return rows
