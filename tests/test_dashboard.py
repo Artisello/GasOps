@@ -42,14 +42,16 @@ def test_overview_button_completes_offline_run(monkeypatch, tmp_path):
     from gasops_app.store import Store
     assert Store(database().path).recent()==[]  # Public UI must not persist visitor runs.
     with pytest.raises(PermissionError):database().recent()
-    assert report.finished_at and len(report.results) == 6
+    assert report.finished_at and set(report.results)=={Agent.QUALITY,Agent.MARKET,Agent.FORECAST}
+    assert report.assumptions["essential_briefing"]
+    assert all(report.steps[a].status=="skipped" for a in (Agent.SCENARIO,Agent.SETTLEMENT,Agent.REGULATORY))
     assert app.session_state["last_briefing"].id == report.id
     assert any("Ultimo bollettino generato" in e.value for e in app.markdown)
     assert report.mode == "Deterministic" and report.interpretation is None
     assert any(e.value.endswith(" · Calcoli locali") and report.source.name in e.value for e in app.caption)
     completed = sum(r.status in ("completed", "review") for r in report.results.values())
     issues = sum(f.severity in ("high", "medium") for f in report.findings)
-    assert any(e.value == f"Analisi eseguite: {completed}/{len(report.steps)} · Da verificare: {issues}" for e in app.caption)
+    assert any(e.value == f"Analisi eseguite: {completed}/3 · Da verificare: {issues}" for e in app.caption)
     assert any("Consumi" in e.proto.body and "Previsione di esempio" in e.proto.body for e in app.get("html"))
     assert any("Scarica bollettino"==b.proto.label for b in app.get("download_button"))
     projection = report.results[Agent.FORECAST].values["forecast"]
