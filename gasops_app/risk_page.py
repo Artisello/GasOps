@@ -113,6 +113,8 @@ def _results(result,base,r,unit):
             diagnostic=tails[level]["mc_diagnostics"]
             if diagnostic["status"]=="insufficient_tail_support":
                 st.caption("Coda poco campionata: aumenta le simulazioni per valutare la stabilità del VaR/CVaR.")
+            elif diagnostic["status"]=="heavy_tail_variance_unverified":
+                st.caption("Code pesanti: varianza del costo non garantita finita. Errore standard non riportato.")
             else:
                 st.caption("Variabilità Monte Carlo per blocchi (SE indicativa): VaR "+numero(diagnostic["var_block_se"])+" · CVaR "+numero(diagnostic["cvar_block_se"])+". Non include rischio di modello.")
     st.download_button("Scarica simulazione JSON",json.dumps({"scenario":r,"base":base},ensure_ascii=False,indent=2,allow_nan=False),
