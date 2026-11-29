@@ -1,5 +1,5 @@
 """Exact asset matching only. A published zero interruption is not an outage."""
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
@@ -152,7 +152,8 @@ def iip_events(network, result, first, last, *, now=None):
 def interruption_record_issue(record, binding, acquired, now):
     """Check normalized ENTSOG record identity, time and amount before use."""
     start,end=(_timestamp(record.get(k)) for k in ("period_from","period_to"))
-    if start is None or end is None or start>=end:
+    if (not all(isinstance(record.get(k),datetime) for k in ("period_from","period_to","retrieved_at"))
+        or start is None or end is None or start.astimezone(timezone.utc)>=end.astimezone(timezone.utc)):
         return "record_invalid"
     value=record.get("value")
     if value is None:
@@ -166,9 +167,10 @@ def interruption_record_issue(record, binding, acquired, now):
         or not record.get("source_id") or record.get("unit")!="GWh/d"
         or not isinstance(value,Decimal) or not value.is_finite() or value<0):
         return "record_invalid"
-    if (retrieved is None or retrieved!=acquired or retrieved>now
+    if (retrieved is None or retrieved.astimezone(timezone.utc)!=acquired.astimezone(timezone.utc)
+        or retrieved.astimezone(timezone.utc)>now.astimezone(timezone.utc)
         or record.get("observed_at") is not None and
-        (published is None or published>retrieved)):
+        (published is None or published.astimezone(timezone.utc)>retrieved.astimezone(timezone.utc))):
         return "record_chronology"
     return None
 
