@@ -77,6 +77,15 @@ def state_for_day(context,saved,now,day,*,all_srg=False):
     from .gas_calendar import closed_gas_day
     from .gas_data import MAP_STATE
     state=inventory_state(context,saved,None if all_srg else day,history=True)
+    # Pass only decoded previous editions, not a database handle, into status.
+    state.pop("entsog_revision_history",None)
+    state.pop("entsog_revision_history_diagnostics",None)
+    if day is not None and context.get("revision_network") is not None:
+        from .revision_history import previous
+        copies,diagnostics=previous(context.get("revision_store"),context["revision_network"],
+                                   context["snapshots"],day,now)
+        state["entsog_revision_history"]=copies
+        state["entsog_revision_history_diagnostics"]=diagnostics
     historical=context.get("iip_historical")
     if historical and day and historical["request_from"]<=str(day)<historical["request_to"]:
         state["historical_iip_evidence"]=historical

@@ -270,6 +270,9 @@ def revision_reconciliation(status):
     changed=c["value_changed"]+c["status_changed"]
     with st.expander(f'Revisioni dati · {changed} variazioni · {c["conflict"]} conflitti · {c["unknown"]} N/D'):
         st.caption("Giorno gas "+data_it(status.gas_day)+" · "+data["scope"])
+        history=data.get("persistent_history",{})
+        if history.get("copies"):
+            st.caption(f'Storico locale: {history["copies"]} copie precedenti · {history["points"]} punti/direzioni · non esaustivo.')
         labels={"conflict":"Conflitto","missing":"Non restituito","value_changed":"Valore modificato",
                 "status_changed":"Stato modificato","new":"Nuovo nella copia","republished":"Ripubblicato",
                 "unknown":"Non confrontabile","unchanged":"Invariato"}
