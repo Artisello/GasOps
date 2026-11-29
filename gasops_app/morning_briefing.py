@@ -26,6 +26,8 @@ def _fmt(v,places=1,signed=False):
 def build(projection,now):
     if now.utcoffset() is None:raise ValueError("Timestamp con fuso richiesto")
     if not projection or projection.get("snapshot_scope")!="live_cache":return None
+    from .operational_snapshot import projection_valid
+    if "projection_id" in projection and not projection_valid(projection):return None
     try:
         captured=datetime.fromisoformat(projection["captured_at"])
         day=closed_gas_day(now).isoformat()
@@ -66,6 +68,8 @@ def build(projection,now):
                  "source_url":g["signals"][0].get("source_url")} for g in queue.get("rows",[])[:5]]
     return {"version":1,"gas_day":day,"snapshot_id":identity,"captured_at":captured.isoformat(),
             "snapshot_scope":"live_cache","source_status":projection["source_status"],
+            "projection_id":projection.get("projection_id"),
+            "previous_snapshot_id":projection.get("comparison_provenance",{}).get("previous_snapshot_id"),
             "balance":{"available":b["valid"],"expected":b["expected"],"qualified":b.get("quality",{}).get("qualified"),
                        "reconcilable":b["reconcilable"],"message":b["message"]},
             "indicators":indicators,"early_warning":warning,"nomination":program,"revisions":revisions,
@@ -80,7 +84,7 @@ def markdown(data):
     captured=datetime.fromisoformat(data["captured_at"]).astimezone(ROME)
     out=["# I.G.O.R. — Bollettino giornaliero","",
          "Giorno gas "+data["gas_day"]+" · fotografia "+captured.isoformat(timespec="minutes")+
-         " · ID "+data["snapshot_id"],"",
+         " · ID "+data["snapshot_id"]+(" · Report "+data["projection_id"] if data.get("projection_id") else ""), "",
          f'Bilancio: {b["available"]}/{b["expected"]} disponibili · {b["qualified"] if b["qualified"] is not None else "N/D"}/{b["expected"]} qualificate nel proprio perimetro. '+b["message"]+".","",
          "## Indicatori",""]
     for r in data["indicators"]:
