@@ -100,3 +100,21 @@ def test_assumed_label_delay_purges_more_origins_not_test_window(grain):
             offset=pd.DateOffset(days=delay) if grain=="daily" else pd.DateOffset(months=delay)
             assert pd.Timestamp(after["selection"]["target_to"])+offset<=pd.Timestamp(after["verification"]["origin_from"])
             assert not after["model_promotion"]
+
+
+def test_stateless_final_failure_and_single_origin_failure_do_not_erase_history(monkeypatch):
+    from gasops_app import forecast as module
+    s=series()
+    reference=forecast(s,"daily","Seasonal regression",include_horizons=True)
+    failed=s.index[-15].date().isoformat()
+    original=module._predict
+    def predict(history,dates,daily,model):
+        if len(history)==len(s) or history.index[-1].date().isoformat()==failed:
+            raise ValueError("synthetic numerical failure")
+        return original(history,dates,daily,model)
+    monkeypatch.setattr(module,"_predict",predict)
+    candidate=forecast(s,"daily","Seasonal regression",include_horizons=True)
+    assert not candidate.points
+    assert candidate.horizon_backtest==[p for p in reference.horizon_backtest if p.train_end!=failed]
+    assert candidate.horizon_diagnostics=={"historical_status":"partial",
+        "failed_origins":[failed],"final_forecast_available":False}
