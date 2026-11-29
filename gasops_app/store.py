@@ -23,6 +23,15 @@ CREATE INDEX IF NOT EXISTS llm_requests_time ON llm_requests(attempted_at);
 CREATE TABLE IF NOT EXISTS llm_budget_resets (
     reset_id TEXT PRIMARY KEY, applied_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS forecast_ledger (
+    series TEXT NOT NULL, target TEXT NOT NULL, horizon INTEGER NOT NULL,
+    issued_at TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY (series,target,horizon)
+);
+CREATE TABLE IF NOT EXISTS forecast_actuals (
+    series TEXT NOT NULL, target TEXT NOT NULL, acquired_at TEXT NOT NULL,
+    payload TEXT NOT NULL, PRIMARY KEY (series,target,acquired_at)
+);
 CREATE TABLE IF NOT EXISTS reviews (
     run_id TEXT NOT NULL REFERENCES runs(id), finding_id TEXT NOT NULL, reviewed_at TEXT NOT NULL,
     PRIMARY KEY (run_id, finding_id)
