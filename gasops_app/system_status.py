@@ -336,18 +336,12 @@ def _event_records(network, state, interruptions, day, now, policy):
                 copies[point]={**prior,"partial":True,"failed":bool(prior.get("failed") or item.get("failed"))}
             else:
                 copies[point]={**prior,"partial":bool(prior.get("partial") or item.get("partial")),"failed":bool(prior.get("failed") or item.get("failed"))}
-    complete=set()
-    stale=set()
-    missing_values=0
+    from .event_recovery import point_diagnostics
+    point_rows=point_diagnostics(network,journal,day,now,copies,ttl=timedelta(hours=policy.network_ttl_hours))
+    complete={r["point_direction"] for r in point_rows if r["state"]=="complete"}
+    stale={r["point_direction"] for r in point_rows if r["state"]=="stale"}
+    missing_values=sum(r["unknown_quantities"] for r in point_rows)
     start,stop=gas_day_bounds(day)
-    for point,item in copies.items():
-        expired=now-item["acquired"]>timedelta(hours=policy.network_ttl_hours) or bool(item.get("failed")) or failed_after(journal,"interruptions:"+point,day,item["acquired"],now)
-        if expired:stale.add(point)
-        unknown=sum(r.get("value") is None for r in item["records"]
-                    if r["period_from"]<stop and r["period_to"]>start)
-        missing_values+=unknown
-        if not expired and item.get("partial") is False and not unknown:
-            complete.add(point)
     iip_saved=state.get("gie_iip",{})
     iip_result=iip_saved.get("result")
     iip_state="unavailable"
@@ -403,6 +397,7 @@ def _event_records(network, state, interruptions, day, now, policy):
                 "active_event_count":None,
                 "entsog_queried":len(copies),"entsog_complete":len(complete),"entsog_expected":len(expected),
                 "entsog_stale":len(stale),"entsog_attempted":len(attempts),"entsog_attempts":attempts,
+                "entsog_points":point_rows,
                 "iip_status":iip_state,"iip_received_records":iip_records,
                 "iip_historical_documented":len(archived),
                 "iip_historical_editions":len(historical.get("historical_editions") or [historical]) if historical and historical.get("historical_active_copy") else 0,

@@ -290,9 +290,13 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         if running is not None and not running.done():
             return running
         saved=journal(store)
-        from .event_recovery import plan as event_plan
+        from .event_recovery import plan as event_plan,cached_interruptions
         work = plan(network,saved,now,api_key=api_key,first=first,last=last,force=force,sources=sources)
-        event_tasks=event_plan(network,saved,now,api_key=api_key,force=force,day=min(last or closed_gas_day(now),closed_gas_day(now))) if events else ()
+        event_tasks=()
+        if events and network is not None:
+            event_day=min(last or closed_gas_day(now),closed_gas_day(now))
+            copies={r["point_direction"]:r for r in cached_interruptions(store,network,event_day,now)}
+            event_tasks=event_plan(network,saved,now,api_key=api_key,force=force,day=event_day,copies=copies)
         if not work and not event_tasks:
             _RUNNING.pop(key,None)
             return None

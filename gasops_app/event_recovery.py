@@ -5,7 +5,7 @@ import sqlite3
 from time import monotonic,sleep
 
 from .data import ROME
-from .gas_calendar import closed_gas_day
+from .gas_calendar import closed_gas_day,gas_day_bounds
 from .freshness import timestamp
 from .italian_network import verified_bindings
 from .italian_network_events import load_interruptions
@@ -46,7 +46,58 @@ def _attempt(saved,key,day):
     return item if item is not None else saved.get("event_attempts",{}).get(key,{})
 
 
-def plan(network,saved,now,*,api_key=None,force=False,day=None):
+POINT_REASONS={
+    "complete":"Copia completa e recente",
+    "missing":"Nessuna copia valida per il giorno gas",
+    "refresh_failed":"Ultimo aggiornamento non riuscito",
+    "stale":"Copia oltre la soglia di freschezza",
+    "partial":"Risposta parziale o in conflitto",
+    "quantity_missing":"Quantità di interruzione non disponibile",
+}
+
+
+def point_diagnostics(network,saved,day,now,copies,*,ttl=timedelta(hours=12)):
+    """Read-only classification of exact-day evidence, not national coverage."""
+    start,stop=gas_day_bounds(day)
+    rows=[]
+    for b in sorted(verified_bindings(network),key=lambda b:b.point_direction):
+        point=b.point_direction
+        key="interruptions:"+point
+        attempt=scoped_attempt(saved,key,day,now)
+        item=copies.get(point)
+        at=timestamp(item.get("acquired")) if item else None
+        if at is None or at>now or not item["first"]<=day<=item["last"]:
+            item=None;at=None
+        unknown=0;reasons=[]
+        if item is None:
+            reasons.append("missing")
+            if attempt and attempt["outcome"]=="failed":reasons.append("refresh_failed")
+        else:
+            if item.get("failed") or failed_after(saved,key,day,at,now):
+                reasons.append("refresh_failed")
+            if now-at>ttl:reasons.append("stale")
+            if item.get("partial") is not False:reasons.append("partial")
+            unknown=sum(r.get("value") is None for r in item["records"]
+                        if r["period_from"]<stop and r["period_to"]>start)
+            if unknown:reasons.append("quantity_missing")
+        state=("missing" if item is None else "stale" if any(r in reasons for r in ("refresh_failed","stale"))
+               else "partial" if reasons else "complete")
+        retry=timestamp(attempt["next_retry_at"]) if attempt else None
+        if attempt and attempt["outcome"] in ("complete","cached_complete") and state!="complete":
+            # A journal success is not a cache entry. Allow repair after the
+            # normal partial-response interval, not a full successful TTL.
+            retry=timestamp(attempt["at"])+RETRY
+        if provider_paused(saved,"entsog",now):
+            pause_until=timestamp(saved["provider_throttle"]["entsog"])+PROVIDER_PAUSE
+            retry=max(retry,pause_until) if retry else pause_until
+        rows.append({"point_direction":point,"label":b.expected_label,"direction":b.direction,
+                     "state":state,"reasons":reasons,"diagnosis":" · ".join(POINT_REASONS[r] for r in reasons) or POINT_REASONS["complete"],
+                     "acquired":at.isoformat() if at else None,"unknown_quantities":unknown,
+                     "attempt":attempt,"next_retry_at":retry.isoformat() if retry else None})
+    return rows
+
+
+def plan(network,saved,now,*,api_key=None,force=False,day=None,copies=None):
     """Recover one selected closed day; never crawl historical ranges."""
     if network is None:return ()
     closed=closed_gas_day(now)
@@ -62,11 +113,21 @@ def plan(network,saved,now,*,api_key=None,force=False,day=None):
     tasks=[]
     if day==closed and api_key and not provider_paused(saved,"gie",now) and due("iip",today,timedelta(hours=2)):
         tasks.append(("iip",None,today))
-    points=[] if provider_paused(saved,"entsog",now) else [b for b in verified_bindings(network) if due("interruptions:"+b.point_direction,day,timedelta(hours=12))]
+    diagnostics={r["point_direction"]:r for r in point_diagnostics(network,saved,day,now,copies)} if copies is not None else {}
+    def point_due(b):
+        row=diagnostics.get(b.point_direction)
+        if row is None:return due("interruptions:"+b.point_direction,day,timedelta(hours=12))
+        if row["state"]=="complete":
+            return force and due("interruptions:"+b.point_direction,day,timedelta(hours=12)) and now-timestamp(row["acquired"])>=MANUAL
+        retry=timestamp(row["next_retry_at"])
+        return retry is None or now>=retry
+    points=[] if provider_paused(saved,"entsog",now) else [b for b in verified_bindings(network) if point_due(b)]
     def priority(b):
         old=_attempt(saved,"interruptions:"+b.point_direction,day)
         at=timestamp(old.get("at")) if old.get("period")==str(day) else None
-        return (at is not None,at or now,b.point_direction)
+        row=diagnostics.get(b.point_direction)
+        rank={"missing":0,"partial":1,"stale":2,"complete":3}.get(row["state"],0) if row else 0
+        return (rank,at is not None,at or now,b.point_direction)
     tasks.extend(("interruptions:"+b.point_direction,b,day) for b in sorted(points,key=priority)[:MAX_POINTS])
     return tuple(tasks)
 
