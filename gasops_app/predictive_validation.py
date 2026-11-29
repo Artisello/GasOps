@@ -94,3 +94,84 @@ def select(projections):
         "empirical_coverage":mean(covered) if covered else None,"coverage_n":len(covered),
         "one_step_band":band,
         "limitation":"Modelli con previsione attuale disponibile; selezione sul primo blocco e verifica sul successivo. Backtest ricostruito su dati revisionabili, non vintage archiviate. Fascia empirica a un passo; copertura futura non garantita. Peggioramento euristico, non prova di drift."}
+
+
+# Fixed before evaluation; not tuned on the verification block.
+ADAPTIVE_WINDOW=18
+MIN_IMPROVEMENT=.05
+
+
+def _adaptive_choice(candidates,periods):
+    """Require material MAE improvement and no worse error in either half."""
+    ranking={m:_mae(rows,periods) for m,rows in candidates.items()}
+    split=len(periods)//2
+    halves=(periods[:split],periods[split:])
+    base=ranking[BASELINE]
+    eligible=[BASELINE]
+    if base>0:
+        eligible.extend(m for m in candidates if m!=BASELINE
+                        and ranking[m]<=base*(1-MIN_IMPROVEMENT)
+                        and all(_mae(candidates[m],p)<=_mae(candidates[BASELINE],p) for p in halves))
+    return min(eligible,key=lambda m:(ranking[m],m!=BASELINE,m)),ranking
+
+
+def adaptive_select(projections):
+    """Prequential one-step evaluation of a fixed selection rule.
+
+    Each verification forecast uses only errors preceding that target.
+    The next forecast may use the completed verification observations;
+    the verification score is the policy's, not the final model's score.
+    """
+    candidates,common=common_rows(projections)
+    insufficient={"status":"insufficient","policy":"adaptive_v1","common_periods":len(common),
+                  "reason":"Selezione adattiva non verificabile: servono riferimento stagionale e almeno 30 periodi comuni.",
+                  "limitation":"Backtest ricostruito su dati revisionabili; non vintage archiviate."}
+    if len(candidates)<2 or BASELINE not in candidates or len(common)<ADAPTIVE_WINDOW+MIN_TEST:
+        return None,insufficient
+    # Compare forecasts for a common next period, not different horizons.
+    target=projections[BASELINE].points[0].period
+    if not _adjacent(common[-1],target) or any(projections[m].points[0].period!=target for m in candidates):
+        return None,{**insufficient,"reason":"Ultima verifica e prossima previsione non allineate tra i modelli."}
+    earlier=common[:ADAPTIVE_WINDOW]
+    later=common[ADAPTIVE_WINDOW:]
+    initial,ranking=_adaptive_choice(candidates,earlier)
+    trace=[]
+    errors=[]
+    covered=[]
+    for i,day in enumerate(later,start=ADAPTIVE_WINDOW):
+        history=common[i-ADAPTIVE_WINDOW:i]
+        chosen,_=_adaptive_choice(candidates,history)
+        p=candidates[chosen][day]
+        if history[-1]>p.train_end:
+            return None,{**insufficient,"reason":"Origini del backtest non compatibili con le date di selezione."}
+        error=abs(p.actual-p.estimate)
+        bound=radius(errors)
+        if bound is not None:covered.append(error<=bound)
+        trace.append({"period":day,"train_end":p.train_end,"selection_to":history[-1],
+                      "model":chosen,"absolute_error":error,
+                      "baseline_absolute_error":abs(candidates[BASELINE][day].actual-candidates[BASELINE][day].estimate)})
+        errors.append(error)
+    recent=common[-ADAPTIVE_WINDOW:]
+    selected,current_scores=_adaptive_choice(candidates,recent)
+    test_mae=mean(errors)
+    baseline_mae=mean(r["baseline_absolute_error"] for r in trace)
+    split=len(errors)//2
+    early_mae,late_mae=mean(errors[:split]),mean(errors[split:])
+    deterioration=late_mae>1.5*early_mae if early_mae>0 else late_mae>0
+    bound=radius(errors)
+    point=projections[selected].points[0]
+    band=None
+    if bound is not None and isfinite(point.estimate) and point.estimate>=0 and isfinite(point.estimate+bound):
+        band={"period":target,"lower":max(0.,point.estimate-bound),"upper":point.estimate+bound,
+              "samples":len(errors),"nominal":NOMINAL}
+    return selected,{"status":"evaluated","policy":"adaptive_v1",
+        "selection_from":earlier[0],"selection_to":earlier[-1],"selection_n":len(earlier),
+        "test_from":later[0],"test_to":later[-1],"test_n":len(later),
+        "initial_model":initial,"selection_mae":ranking[initial],"selection_scores":ranking,
+        "current_model":selected,"current_selection_from":recent[0],"current_selection_to":recent[-1],
+        "current_selection_scores":current_scores,"minimum_improvement":MIN_IMPROVEMENT,
+        "test_mae":test_mae,"baseline_test_mae":baseline_mae,"beats_baseline":test_mae<baseline_mae,
+        "matches_baseline":test_mae==baseline_mae,"deterioration":deterioration,"deterioration_threshold":1.5,
+        "empirical_coverage":mean(covered) if covered else None,"coverage_n":len(covered),
+        "one_step_band":band,"trace":trace,
+        "limitation":"Regola fissa: ultimi 18 errori a un passo, vantaggio MAE almeno 5% e non peggiore in entrambe le metà. Verifica progressiva della regola, non del modello finale; dati revisionabili e candidati oggi disponibili. Nessuna garanzia di prestazioni future; nessuna verifica multi-orizzonte. Fascia della regola da soli errori precedenti; peggioramento tra metà della verifica, non prova di drift."}

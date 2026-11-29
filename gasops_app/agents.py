@@ -175,9 +175,12 @@ def _forecast(context: MarketContext) -> Result:
         summary += f" Modello non disponibile: {MODELLI[context.model].lower()}."
     validation=series.selection_validation
     if validation.get("status")=="evaluated":
-        summary += f" MAE sul blocco di verifica successivo alla selezione: {numero(validation['test_mae'])} GWh; riferimento stagionale {numero(validation['baseline_test_mae'])} GWh."
-        if not validation["beats_baseline"]:summary += " Non supera il riferimento stagionale nella verifica."
-        if validation["deterioration"]:summary += " Errore recente in aumento rispetto alla selezione."
+        adaptive=validation.get("policy")=="adaptive_v1"
+        scope="della regola adattiva nella verifica progressiva" if adaptive else "sul blocco di verifica successivo alla selezione"
+        summary += f" MAE {scope}: {numero(validation['test_mae'])} GWh; riferimento stagionale {numero(validation['baseline_test_mae'])} GWh."
+        if validation.get("matches_baseline"):summary += " Prestazioni pari al riferimento stagionale."
+        elif not validation["beats_baseline"]:summary += " Non supera il riferimento stagionale nella verifica."
+        if validation["deterioration"]:summary += " Errore in aumento nella seconda metà della verifica." if adaptive else " Errore recente in aumento rispetto alla selezione."
     elif validation.get("status")=="insufficient":
         summary += " Selezione automatica non verificabile su un blocco indipendente; modello di ripiego."
     elif series.mae is not None:

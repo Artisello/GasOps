@@ -3,7 +3,7 @@ from datetime import date,timedelta
 import pytest
 
 from gasops_app.forecast import AUTOMATIC,BAYESIAN,BacktestPoint,Forecast,ForecastPoint,choose,compare
-from gasops_app.predictive_validation import common_rows,radius,select
+from gasops_app.predictive_validation import common_rows,radius,select,adaptive_select
 
 
 def projection(model,errors,actual=100):
@@ -28,7 +28,7 @@ def test_selection_does_not_use_later_errors_to_reselect():
     assert validation["selection_to"]<validation["test_from"]
     assert validation["test_mae"]==30 and validation["baseline_test_mae"]==5
     assert not validation["beats_baseline"] and validation["deterioration"]
-    assert choose(fits,compare(fits),AUTOMATIC).model==BAYESIAN
+    assert choose(fits,compare(fits),AUTOMATIC).model=="Seasonal naive"
     assert compare(fits)["Seasonal naive"].mae<compare(fits)[BAYESIAN].mae
 
 
@@ -76,6 +76,64 @@ def test_manual_selection_stays_manual_and_no_models_are_refit():
     explicit=choose(fits,{},BAYESIAN)
     assert explicit is fits[BAYESIAN] and not explicit.selection_validation
     auto=choose(fits,compare(fits),AUTOMATIC)
-    assert auto is not fits[BAYESIAN]
+    assert auto is not fits[auto.model]
     assert not fits[BAYESIAN].selection_validation
     auto.model_dump_json()
+
+
+def test_adaptive_policy_switches_only_after_observed_errors():
+    selected,report=adaptive_select(pair())
+    assert selected=="Seasonal naive" and report["initial_model"]==BAYESIAN
+    assert report["selection_n"]==18 and report["test_n"]==22
+    trace=report["trace"]
+    assert trace[0]["model"]==BAYESIAN
+    assert trace[6]["model"]==BAYESIAN  # first bad outcome not yet known
+    assert trace[-1]["model"]=="Seasonal naive"
+    assert all(r["selection_to"]<=r["train_end"]<r["period"] for r in trace)
+    assert report["test_mae"]==pytest.approx(sum(r["absolute_error"] for r in trace)/len(trace))
+    assert report["baseline_test_mae"]==5
+    assert report["current_selection_to"]==trace[-1]["period"]
+
+
+def test_future_errors_cannot_change_earlier_policy_choices():
+    fits=pair()
+    _,before=adaptive_select(fits)
+    for p in fits[BAYESIAN].backtest[30:]:
+        p.estimate=1000
+    _,after=adaptive_select(fits)
+    assert before["trace"][:12]==after["trace"][:12]
+    assert before["trace"][12]["model"]==after["trace"][12]["model"]
+
+
+@pytest.mark.parametrize("errors,base,expected",[
+    ([9.6]*40,10,"Seasonal naive"),
+    ([9.5]*40,10,BAYESIAN),
+    ([1]*9+[11]*9+[1]*4+[1]*9+[11]*9,10,"Seasonal naive"),
+    ([0]*40,0,"Seasonal naive"),
+    ([1]*40,10,BAYESIAN),
+])
+def test_adaptive_minimum_advantage_and_stability(errors,base,expected):
+    fits={BAYESIAN:projection(BAYESIAN,errors),
+          "Seasonal naive":projection("Seasonal naive",[base]*40)}
+    selected,report=adaptive_select(fits)
+    assert selected==expected
+    if expected=="Seasonal naive" and len(set(errors))==1:
+        assert report["matches_baseline"]
+
+
+def test_adaptive_requires_common_next_target():
+    fits=pair()
+    fits[BAYESIAN].points[0].period="2026-03-01"
+    selected,report=adaptive_select(fits)
+    assert selected is None and report["status"]=="insufficient"
+    assert choose(fits,compare(fits),AUTOMATIC).model=="Seasonal naive"
+
+
+def test_adaptive_band_calibrated_only_on_policy_errors():
+    _,report=adaptive_select(pair())
+    assert report["one_step_band"]["samples"]==22
+    assert report["coverage_n"]==2
+    assert report["one_step_band"]["upper"]>=100
+    fits={m:projection(m,[1 if m==BAYESIAN else 5]*30) for m in (BAYESIAN,"Seasonal naive")}
+    _,short=adaptive_select(fits)
+    assert short["test_n"]==12 and short["one_step_band"] is None

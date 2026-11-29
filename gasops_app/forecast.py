@@ -72,8 +72,8 @@ def compare(projections: dict[ModelName, Forecast]) -> dict[ModelName, Score]:
 def choose(projections: dict[ModelName, Forecast], scores: dict[ModelName, Score], choice: ModelChoice) -> Forecast:
     if choice != AUTOMATIC and projections[choice].points:
         return projections[choice]
-    from .predictive_validation import select, BASELINE
-    selected,validation=select(projections)
+    from .predictive_validation import adaptive_select, BASELINE
+    selected,validation=adaptive_select(projections)
     if selected is None:
         selected=BASELINE if BASELINE in projections and projections[BASELINE].points else next((m for m in MODELS if m in projections and projections[m].points),BAYESIAN)
         validation["fallback"]=selected

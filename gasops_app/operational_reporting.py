@@ -170,7 +170,7 @@ def priorities(run):
         result.append("Controllare le evidenze degli scostamenti e degli avvisi pubblicati, senza dedurre cause non documentate.")
     forecast=run.results.get(Agent.FORECAST)
     validation=forecast.values.get("forecast",{}).get("selection_validation",{}) if forecast and forecast.status=="completed" else {}
-    if validation.get("status")=="evaluated" and (not validation.get("beats_baseline") or validation.get("deterioration")):
+    if validation.get("status")=="evaluated" and (not (validation.get("beats_baseline") or validation.get("matches_baseline")) or validation.get("deterioration")):
         result.insert(0,"Verificare la previsione rispetto al riferimento stagionale e agli errori recenti.")
     return result[:3]
 
@@ -190,8 +190,9 @@ def forecast_line(run):
     text=label+": "+numero(point["estimate"],1)+" "+unit+" · "+point["period"]+" · "+run.source.name
     validation=forecast.get("selection_validation",{})
     if validation.get("status")=="evaluated":
-        text+=" · MAE verifica "+numero(validation["test_mae"],1)+" "+unit
-        if not validation.get("beats_baseline"):text+=" · non supera riferimento stagionale"
+        text+=(" · MAE regola adattiva " if validation.get("policy")=="adaptive_v1" else " · MAE verifica ")+numero(validation["test_mae"],1)+" "+unit
+        if validation.get("matches_baseline"):text+=" · pari al riferimento stagionale"
+        elif not validation.get("beats_baseline"):text+=" · non supera riferimento stagionale"
     elif validation.get("status")=="insufficient":
         text+=" · selezione non verificabile"
     return text+"."
