@@ -175,3 +175,84 @@ def adaptive_select(projections):
         "empirical_coverage":mean(covered) if covered else None,"coverage_n":len(covered),
         "one_step_band":band,"trace":trace,
         "limitation":"Regola fissa: ultimi 18 errori a un passo, vantaggio MAE almeno 5% e non peggiore in entrambe le metà. Verifica progressiva della regola, non del modello finale; dati revisionabili e candidati oggi disponibili. Nessuna garanzia di prestazioni future; nessuna verifica multi-orizzonte. Fascia della regola da soli errori precedenti; peggioramento tra metà della verifica, non prova di drift."}
+
+
+# Fixed before evaluation; not optimized on the archive or live observations.
+GUARD_WINDOW=12
+GUARD_MIN_GAIN=.05
+
+
+def _guard(proposed,shadow,realized):
+    """Use only previously completed one-step comparisons, never target errors."""
+    if proposed==BASELINE:return BASELINE,"candidate_baseline"
+    if len(shadow)<GUARD_WINDOW:return BASELINE,"insufficient_policy_history"
+    for subset in (shadow,shadow[-GUARD_WINDOW:]):
+        base=mean(r["baseline_absolute_error"] for r in subset)
+        loss=mean(r["absolute_error"] for r in subset)
+        if base<=0 or loss>base*(1-GUARD_MIN_GAIN):
+            return BASELINE,"shadow_advantage_insufficient"
+    # The deployed rule must not itself be worse on the recent completed
+    # targets. Equality is allowed (warm-up uses the baseline).
+    recent=realized[-GUARD_WINDOW:]
+    if recent and mean(r["absolute_error"] for r in recent)>mean(r["baseline_absolute_error"] for r in recent):
+        return BASELINE,"guarded_recent_underperformance"
+    return proposed,"challenger_eligible"
+
+
+def guarded_select(projections):
+    """Prequential replay of the exact conservative decision rule.
+
+    The original adaptive rule runs in shadow on the same common targets.
+    Both shadow and guarded outcomes are appended only after each decision.
+    The final choice uses all completed comparisons, not the next actual.
+    """
+    proposed,original=adaptive_select(projections)
+    if proposed is None:
+        return None,{**original,"policy":"guarded_v2"}
+    candidates,_=common_rows(projections)
+    shadow=[];trace=[];errors=[];covered=[]
+    for row in original["trace"]:
+        selected,reason=_guard(row["model"],shadow,trace)
+        day=row["period"]
+        p=candidates[selected][day]
+        error=abs(p.actual-p.estimate)
+        bound=radius(errors)
+        if bound is not None:covered.append(error<=bound)
+        trace.append({**row,"model":selected,"absolute_error":error,
+                      "shadow_model":row["model"],"decision_reason":reason,
+                      "prior_policy_n":len(shadow)})
+        shadow.append(row)
+        errors.append(error)
+    selected,reason=_guard(proposed,shadow,trace)
+    base=original["baseline_test_mae"]
+    mae=mean(errors)
+    split=len(errors)//2
+    early,late=mean(errors[:split]),mean(errors[split:])
+    bound=radius(errors)
+    point=projections[selected].points[0]
+    band=None
+    if bound is not None and isfinite(point.estimate) and point.estimate>=0 and isfinite(point.estimate+bound):
+        band={"period":point.period,"lower":max(0.,point.estimate-bound),"upper":point.estimate+bound,
+              "samples":len(errors),"nominal":NOMINAL}
+    return selected,{**original,"policy":"guarded_v2","current_model":selected,
+        "shadow_current_model":proposed,"decision_reason":reason,
+        "guard_min_history":GUARD_WINDOW,"guard_min_gain":GUARD_MIN_GAIN,
+        "shadow_test_mae":original["test_mae"],"shadow_trace":shadow,
+        "test_mae":mae,"beats_baseline":mae<base,"matches_baseline":mae==base,
+        "deterioration":late>1.5*early if early>0 else late>0,
+        "empirical_coverage":mean(covered) if covered else None,"coverage_n":len(covered),
+        "one_step_band":band,"trace":trace,
+        "limitation":"Regola prudente: riferimento stagionale durante i primi 12 confronti della regola adattiva; challenger solo con vantaggio MAE almeno 5% della regola ombra sia complessivo sia negli ultimi 12 periodi, oltre ai criteri adattivi originali e senza peggioramento recente rispetto al riferimento della regola prudente. Ogni scelta usa soltanto errori precedenti. Backtest ricostruito su dati revisionabili, non vintage archiviate; verifica a un passo, non multi-orizzonte. Nessuna garanzia di superiorità futura."}
+
+
+GUARD_LABELS={
+    "candidate_baseline":"Riferimento stagionale preferito dalla selezione recente.",
+    "insufficient_policy_history":"Riferimento stagionale: storia della regola adattiva insufficiente.",
+    "shadow_advantage_insufficient":"Riferimento stagionale: vantaggio della regola adattiva non dimostrato.",
+    "guarded_recent_underperformance":"Riferimento stagionale: regola prudente peggiore negli ultimi confronti.",
+    "challenger_eligible":"Modello alternativo ammesso dai controlli storici a un passo.",
+}
+
+
+def decision_label(validation):
+    return GUARD_LABELS.get(validation.get("decision_reason"))

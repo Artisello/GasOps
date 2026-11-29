@@ -238,7 +238,10 @@ def forecast_line(run):
     text=label+": "+numero(point["estimate"],1)+" "+unit+" · "+point["period"]+" · "+run.source.name
     validation=forecast.get("selection_validation",{})
     if validation.get("status")=="evaluated":
-        text+=(" · MAE regola adattiva " if validation.get("policy")=="adaptive_v1" else " · MAE verifica ")+numero(validation["test_mae"],1)+" "+unit
+        text+=(" · MAE regola adattiva " if validation.get("policy") in ("adaptive_v1","guarded_v2") else " · MAE verifica ")+numero(validation["test_mae"],1)+" "+unit
+        from .predictive_validation import decision_label
+        decision=decision_label(validation)
+        if decision:text+=" · "+decision.rstrip(".")
         if validation.get("matches_baseline"):text+=" · pari al riferimento stagionale"
         elif not validation.get("beats_baseline"):text+=" · non supera riferimento stagionale"
     elif validation.get("status")=="insufficient":
