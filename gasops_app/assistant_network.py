@@ -57,11 +57,13 @@ def collect_network(store, state, now, question, *, day=None):
         return {**missing,"reason":"Indica il nome del punto ENTSOG o il totale alle frontiere italiane."}
     if len(points)>3:
         return {**missing,"reason":"Indica fino a tre punti per il confronto."}
-    context=source_context(network,(),state,now,store=store,first=last-timedelta(days=6),last=last)
+    from .operational_snapshot import read_view
+    with read_view(store) as view:
+        context=source_context(network,(),state,now,store=view,first=last-timedelta(days=6),last=last)
+        diagnostic=journal(view) if view is not None else state.get("operational_acquisition",{})
     snapshots=context["snapshots"]
+    saved=state.get(MAP_STATE,{})
     if not points:
-        saved=state.get(MAP_STATE,{})
-        diagnostic=journal(store) if store is not None else state.get("operational_acquisition",{})
         failed=failures(diagnostic,last)
         local={MAP_STATE:{**saved,"failures":{**saved.get("failures",{}),**dict.fromkeys(failed,True)}}}
         policy=StatusPolicy(capacity_pct=state.get("system_capacity_pct",90),
@@ -74,6 +76,9 @@ def collect_network(store, state, now, question, *, day=None):
         if measure.value is None:
             return missing
         qualification=classify(measure,last,now,"GWh/d")
+        hard={"wrong_day","wrong_unit","invalid_value","identity_unverified","acquisizione_non_verificata","pubblicazione_non_verificata","giorno_non_concluso","not_observed"}
+        if hard.intersection(qualification["reasons"]):
+            return {**missing,"qualification":qualification,"reason":"Misura incompatibile o cronologia non verificata."}
         if qualification["state"]=="stale":
             return {**missing,"scope":measure.scope,"gas_day":measure.gas_day.isoformat(),
                     "acquired":measure.retrieved_at.isoformat(),"status":"stale","qualification":qualification,
@@ -95,7 +100,7 @@ def collect_network(store, state, now, question, *, day=None):
     identities={binding.point_direction for binding in bindings}
     chosen=day or max((row.gas_day for row in observations if row.point_direction in identities
                       and row.indicator=="Physical Flow" and row.value is not None and row.gas_day and row.gas_day<=last),default=last)
-    failed=failures(journal(store),chosen) if store is not None else ()
+    failed=set(failures(diagnostic,chosen))|set(saved.get("failures",{}))
     labels={item.id:item.name for item in points}
     values,acquisitions={},[]
     previous_copy=False
