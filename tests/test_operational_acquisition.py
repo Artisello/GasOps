@@ -196,8 +196,12 @@ def test_entsog_quota_rejection_defers_other_requests_in_the_batch(provider,monk
     monkeypatch.setattr(ops,"load_catalog",lambda *a,**kw:pytest.fail("Quota already reached"))
     acquire(network,store,run,first=DAY,last=DAY)
     assert len(errors)==1 and len(run["requests"])==2  # GIE is a separate provider.
-    assert ops.journal(store)["connections"]["network"]["failed"]
+    saved=ops.journal(store)
+    assert "network" not in saved["connections"]
+    assert set(saved["attempts"])=={"srg","agsi","alsi"}
+    assert ops.failures(saved,DAY)=={"srg"}
     assert not acquire(network,store,run,first=DAY,last=DAY)
+    assert len(ops.plan(network,saved,NOW+timedelta(minutes=30),first=DAY,last=DAY))==17
 
 
 def test_concurrent_sessions_share_one_work_item(monkeypatch,tmp_path):
@@ -319,3 +323,25 @@ def test_stock_only_response_does_not_finish_storage_flow_acquisition(provider,m
     assert saved["connections"]["agsi"]["outcome"]=="partial"
     assert not ops.plan(network,saved,NOW+timedelta(minutes=14),api_key="fixture",first=DAY,last=DAY,sources=("agsi",))
     assert ops.plan(network,saved,NOW+timedelta(minutes=16),api_key="fixture",first=DAY,last=DAY,sources=("agsi",))
+
+
+def test_srg_cached_fallback_preserves_rate_limit_and_defers_network(provider,monkeypatch):
+    network,store,run=provider
+    acquire(network,store,run,first=DAY,last=DAY,sources=("srg",))
+    run["now"]=NOW+timedelta(minutes=2)
+    calls=[]
+    class Limited(Response):
+        status_code=429
+        def raise_for_status(self):
+            raise requests.HTTPError(response=self)
+    def get(url,params,**kwargs):
+        calls.append(url)
+        return Limited({})
+    monkeypatch.setattr(public_data.requests,"get",get)
+    acquire(network,store,run,first=DAY,last=DAY,force=True,sources=("srg","network"))
+    saved=ops.journal(store)
+    assert len(calls)==1
+    assert saved["connections"]["srg"]["reason_code"]=="rate_limit"
+    assert saved["connections"]["srg"]["http_status"]==429
+    assert "network" not in saved["connections"]
+    assert store.cached(f"entsog-srg-window-v1:{DAY}:{DAY}")[0]==NOW.isoformat()

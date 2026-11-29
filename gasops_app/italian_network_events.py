@@ -63,7 +63,7 @@ def parse_interruptions(text, acquired, binding, first, last, *, cached=False, f
             "received_records":len(rows),"reported_total":total}
 
 
-def load_interruptions(store, binding, first, last, *, refresh=False):
+def load_interruptions(store, binding, first, last, *, refresh=False, recovery=False):
     query_params(binding.point_direction, first, last)
     def parse(text, when, **kwargs):
         return parse_interruptions(text, when, binding, first, last, **kwargs)
@@ -72,7 +72,7 @@ def load_interruptions(store, binding, first, last, *, refresh=False):
         params={"operatorKey":binding.operator_id, "pointKey":binding.external_id,
                 "directionKey":binding.direction, "from":first.isoformat(),
                 "to":(last+timedelta(days=1)).isoformat(), "limit":200, "timeZone":"CET"},
-        parse=parse, ttl=timedelta(hours=12), attempts=1, timeout=(5,20),
+        parse=parse, ttl=timedelta(hours=12), attempts=1, timeout=(5,35 if recovery else 20),
         refresh=refresh, diagnostics=True, max_bytes=2_000_000)
 
 

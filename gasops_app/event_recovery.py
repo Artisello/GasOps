@@ -16,7 +16,27 @@ from .models import utc_now
 MAX_POINTS=4
 RETRY=timedelta(minutes=15)
 MANUAL=timedelta(minutes=1)
+PROVIDER_PAUSE=timedelta(minutes=30)
 FAILURES=(SourceUnavailable,ValueError,OSError,sqlite3.Error,TypeError,KeyError)
+
+
+def provider_paused(saved,family,now):
+    at=timestamp(saved.get("provider_throttle",{}).get(family))
+    return at is not None and timedelta(0)<=now-at<PROVIDER_PAUSE
+
+
+def retry_delay(item,*,force=False,ttl=timedelta(hours=12)):
+    if item.get("outcome") in ("complete","cached_complete"):
+        return MANUAL if force else ttl
+    code=item.get("reason_code")
+    if item.get("http_status") in (400,401,403,404,405,410,422) or code=="access_denied":
+        return timedelta(hours=6)
+    if code=="rate_limit":return PROVIDER_PAUSE
+    streak=item.get("failure_streak",1)
+    streak=streak if type(streak) is int and 1<=streak<=8 else 1
+    if code in ("timeout","connection") or item.get("http_status") in (500,502,503,504):
+        return min(timedelta(hours=2),RETRY*2**(streak-1))
+    return RETRY
 
 
 def plan(network,saved,now,*,api_key=None,force=False):
@@ -29,12 +49,12 @@ def plan(network,saved,now,*,api_key=None,force=False):
         old=attempts.get(key,{})
         at=timestamp(old.get("at"))
         if old.get("period")!=str(period) or at is None or at>now:return True
-        wait=MANUAL if force else ttl if old.get("outcome") in ("complete","cached_complete") else RETRY
+        wait=retry_delay(old,force=force,ttl=ttl) if key.startswith("interruptions:") else MANUAL if force else ttl if old.get("outcome") in ("complete","cached_complete") else RETRY
         return now-at>=wait
     tasks=[]
-    if api_key and due("iip",today,timedelta(hours=2)):
+    if api_key and not provider_paused(saved,"gie",now) and due("iip",today,timedelta(hours=2)):
         tasks.append(("iip",None,today))
-    points=[b for b in verified_bindings(network) if due("interruptions:"+b.point_direction,day,timedelta(hours=12))]
+    points=[] if provider_paused(saved,"entsog",now) else [b for b in verified_bindings(network) if due("interruptions:"+b.point_direction,day,timedelta(hours=12))]
     def priority(b):
         old=attempts.get("interruptions:"+b.point_direction,{})
         at=timestamp(old.get("at")) if old.get("period")==str(day) else None
@@ -50,7 +70,7 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
     throttled=set();next_request=0.
     for key,binding,day in tasks:
         family="gie" if binding is None else "entsog"
-        if family in throttled:continue
+        if family in throttled or provider_paused(saved,family,clock()):continue
         delay=next_request-monotonic()
         if delay>0:sleep(delay)
         next_request=monotonic()+pause
@@ -60,8 +80,10 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
         try:
             if binding is not None and verify is not None and not verify(binding):
                 raise ValueError("Associazione ENTSOG non verificata")
+            old=attempts.get(key,{})
+            recovery=old.get("period")==str(day) and old.get("outcome")=="failed" and old.get("reason_code")=="timeout"
             result=(load_iip(store,api_key,now=clock(),refresh=True) if binding is None else
-                    load_interruptions(store,binding,day,day,refresh=True))
+                    load_interruptions(store,binding,day,day,refresh=True,recovery=recovery))
             acquired=result["acquired"].isoformat()
             if result.get("failed"):
                 fields=refresh_diagnostic_fields(result)
@@ -76,9 +98,15 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
                 outcome=("cached_complete" if result.get("cached") else "complete") if complete else "partial"
         except FAILURES as error:
             fields=acquisition_diagnostic_fields(error)
-        if fields["reason_code"]=="rate_limit":throttled.add(family)
         at=clock().isoformat()
-        attempts[key]={"period":str(day),"at":at,"outcome":outcome,"acquired":acquired,"received_records":count,**fields}
+        if fields["reason_code"]=="rate_limit":
+            throttled.add(family)
+            saved.setdefault("provider_throttle",{})[family]=at
+        old=attempts.get(key,{})
+        previous=old.get("failure_streak",0)
+        previous=previous if type(previous) is int and 0<=previous<=8 else 0
+        streak=min(8,previous+1) if outcome=="failed" and old.get("period")==str(day) and old.get("outcome")=="failed" and old.get("reason_code")==fields["reason_code"] and old.get("http_status")==fields["http_status"] else int(outcome=="failed")
+        attempts[key]={"period":str(day),"at":at,"outcome":outcome,"acquired":acquired,"received_records":count,"failure_streak":streak,**fields}
         store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
     return throttled
 
@@ -90,7 +118,10 @@ def scoped_attempt(saved,key,period,now):
     from .public_data import DIAGNOSTIC_CODES,safe_http_status
     code=item.get("reason_code")
     outcome=item.get("outcome")
-    return {"at":at.isoformat(),"outcome":outcome if outcome in ("failed","partial","complete","cached_complete") else "unknown",
+    next_at=at+retry_delay(item) if key.startswith("interruptions:") else None
+    if next_at is not None and provider_paused(saved,"entsog",now):
+        next_at=max(next_at,timestamp(saved["provider_throttle"]["entsog"])+PROVIDER_PAUSE)
+    return {"at":at.isoformat(),"next_retry_at":next_at.isoformat() if next_at else None,"outcome":outcome if outcome in ("failed","partial","complete","cached_complete") else "unknown",
             "reason_code":code if isinstance(code,str) and code in DIAGNOSTIC_CODES else None,
             "http_status":safe_http_status(item.get("http_status"))}
 
