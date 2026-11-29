@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 import logging
+from dataclasses import is_dataclass, fields, replace
 import json
 from typing import TypeVar
 
@@ -206,6 +207,8 @@ def retrieve(
             if diagnostics and isinstance(result, dict):
                 return {**result, "refresh_error": reason, "refresh_reason_code":detail["reason_code"],
                         "refresh_http_status":detail["http_status"]}
+            if diagnostics and is_dataclass(result) and {"refresh_reason_code","refresh_http_status"}<={f.name for f in fields(result)}:
+                return replace(result,refresh_reason_code=detail["reason_code"],refresh_http_status=detail["http_status"])
             return result
         except VALIDATION_ERRORS:
             LOG.warning("Nessuna cache verificata per %s", name)
