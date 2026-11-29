@@ -34,6 +34,20 @@ jobs:
           path: assistant-evaluation.json
           retention-days: 14
           if-no-files-found: warn
+      - name: P4 retrospective public archive backtest
+        if: ${{ !cancelled() && steps.pip_check.outcome == 'success' }}
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: python -m scripts.p4_acceptance --sha "$(git rev-parse HEAD)" --output p4-backtest.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p4-backtest
+          path: p4-backtest.json
+          retention-days: 14
+          if-no-files-found: warn
       - name: Test suite
         id: pytest
         if: ${{ !cancelled() && steps.pip_check.outcome == 'success' }}
