@@ -128,6 +128,7 @@ def econometric_forecast(series, grain, model, *, include_horizons=False):
     if include_horizons:result.horizon_diagnostics["historical_status"]="completed"
     try:
         for i in range(cutoff, len(series)):
+            stage="predict"
             obs = series.iloc[i:i+1]
             targets=series.iloc[i:i+horizon] if include_horizons else obs
             mean, low, high = state.predict(targets.index)
@@ -142,6 +143,7 @@ def econometric_forecast(series, grain, model, *, include_horizons=False):
                 result.backtest.append(BacktestPoint(period=obs.index[0].date().isoformat(),
                     train_end=series.index[i-1].date().isoformat(), actual=actual, estimate=float(mean[0])))
                 covered.append(bool(low[0] <= actual <= high[0]))
+            stage="advance"
             state.advance(obs)
     except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
         result.details += " Backtest interrotto: errore numerico."
@@ -149,11 +151,12 @@ def econometric_forecast(series, grain, model, *, include_horizons=False):
             # Keep completed historical origins; future numerical failure cannot
             # retroactively delete a previously recorded forecast.
             result.horizon_diagnostics.update(historical_status="interrupted",
-                failed_origin=series.index[i-1].date().isoformat())
-            # Prediction may have failed mid-origin; only earlier complete
-            # origin records are retained, even if advance failed after predict.
-            failed=result.horizon_diagnostics["failed_origin"]
-            result.horizon_backtest=[p for p in result.horizon_backtest if p.train_end<failed]
+                failed_origin=series.index[i-1].date().isoformat(),failure_stage=stage)
+            # If prediction failed mid-origin, discard that incomplete origin.
+            # A subsequent state-update failure cannot delete an issued forecast.
+            if stage=="predict":
+                failed=result.horizon_diagnostics["failed_origin"]
+                result.horizon_backtest=[p for p in result.horizon_backtest if p.train_end<failed]
             # One-step score/legacy selection retains all-or-nothing behavior.
         result.backtest.clear()
         covered.clear()
