@@ -292,7 +292,7 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         saved=journal(store)
         from .event_recovery import plan as event_plan
         work = plan(network,saved,now,api_key=api_key,first=first,last=last,force=force,sources=sources)
-        event_tasks=event_plan(network,saved,now,api_key=api_key,force=force) if events else ()
+        event_tasks=event_plan(network,saved,now,api_key=api_key,force=force,day=min(last or closed_gas_day(now),closed_gas_day(now))) if events else ()
         if not work and not event_tasks:
             _RUNNING.pop(key,None)
             return None

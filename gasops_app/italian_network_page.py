@@ -540,7 +540,7 @@ def overview_panel():
     if not archive:
         requested = (dict(first=anchor,last=anchor) if chosen else
                      dict(first=completed-timedelta(days=6),last=completed) if refresh else {})
-        job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=anchor==completed,**requested)
+        job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,**requested)
     watch(store,job,connections)
     if archive:
         st.caption("Snapshot storico incluso · dati statici.")
@@ -1058,7 +1058,7 @@ def panel(mode="full"):
     job = None
     if not archive and not refresh_clicked:
         requested = dict(first=first,last=last) if last<completed else {}
-        job = acquisition.schedule(store,network,now,api_key=api_key,events=last==completed,**requested)
+        job = acquisition.schedule(store,network,now,api_key=api_key,events=True,**requested)
     policy = status_policy()
     context = _window_context(network,bundled,st.session_state,now,store,min(first,last-timedelta(days=policy.baseline_days)),last,archive)
     snapshots = context["snapshots"]
@@ -1104,7 +1104,7 @@ def panel(mode="full"):
                 format_func=arrow_text)
     if refresh_clicked and not archive:
         detail = (identifier,direction,first,last) if identifier else None
-        job = acquisition.schedule(store,network,now,api_key=api_key,first=first,last=last,force=True,detail=detail,events=last==completed)
+        job = acquisition.schedule(store,network,now,api_key=api_key,first=first,last=last,force=True,detail=detail,events=True)
     watch(store,job,connections,on_done=_publish_details)
     metrics = map_kpis(network, visible, observations, last)
     status = kpi_status(metrics,snapshots,last,now,current_day=_last_completed(now),failures=saved.get("failures",()))

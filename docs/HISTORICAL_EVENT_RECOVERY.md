@@ -1,0 +1,7 @@
+# P5.5 — Selected-day event recovery
+
+The ENTSOG recovery planner now accepts the selected closed gas day (within the existing 90-day history). No automatic full-range event crawl: at most four verified point-directions per cycle, unqueried first, same retry/cooldown and quota rules. The journal stores per-day attempt metadata for at most 14 recently attempted date editions while retaining the legacy current-day entries. Historical attempts cannot overwrite the current day. The selected end date has its own existing exact-day cache read budget. Regular flow backfill and data validation are unchanged.
+
+IIP still uses the existing authorized active-message endpoint for current queries only. A selected date can reuse at most two earlier active-query editions already in cache, with original request dates and acquisition timestamps. Empty historical copies do not prove absence; only mapped positive documented notices are considered, with historical_copy monitoring status and no promotion to complete coverage. Current query evidence remains separate. These copies are not a point-in-time archive, nor a retrospective reconstruction of all revoked or active messages. No historical API query is invented. IIP now follows the bounded timeout/access-denial backoff already used by ENTSOG, and exposes the next retry date.
+
+No new dependency, endpoint, credential or persistence backend. CI verifies date isolation and cache-only history; actual provider coverage remains pending. The 16 mapped point-directions do not represent national event completeness.
