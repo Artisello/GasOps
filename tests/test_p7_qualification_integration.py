@@ -1,6 +1,6 @@
 """Offline cross-module acceptance using synthetic provider-shaped payloads.
 
-Only the acquisition boundary is substituted. No provider or LLM calls.
+Populate the actual session cache with synthetic parsed evidence. No provider or LLM calls.
 """
 from datetime import date, timedelta, timezone
 from decimal import Decimal
@@ -95,12 +95,11 @@ def entry(report,morning):
 
 
 def ask(monkeypatch,network,snaps,state,day,now):
-    # Inject already parsed evidence, not the qualification or build_status.
-    def context(n,bundled,saved,at,**kwargs):
-        assert not bundled and kwargs["last"]==day
-        return {"snapshots":snaps}
-    monkeypatch.setattr(gas_data,"source_context",context)
-    return assistant_network.collect_network(None,state,now,"Flussi alle frontiere italiane",day=day)
+    # Populate the actual session cache; the source context is also used by
+    # source-health diagnostics and must not be globally replaced by a stub.
+    saved=state.get(gas_data.MAP_STATE,{})
+    local={**state,gas_data.MAP_STATE:{**saved,"snapshots":{str(i):s for i,s in enumerate(snaps)}}}
+    return assistant_network.collect_network(None,local,now,"Flussi alle frontiere italiane",day=day)
 
 
 @pytest.mark.parametrize("scenario",["complete","zero","missing","failed","constituent_chronology","tied_conflict"])
