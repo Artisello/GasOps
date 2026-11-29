@@ -8,6 +8,8 @@ from math import isfinite, sqrt
 import numpy as np
 from pydantic import BaseModel, Field
 
+from .risk_bootstrap import JointHistory
+
 
 class RiskSettings(BaseModel):
     simulations: int = Field(default=10000, ge=1000, le=100000)
@@ -125,7 +127,8 @@ class RiskSimulation:
 def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
              settings: RiskSettings | None = None, *, demand_sd: float | None = None,
              demand_sd_source: str = "Ipotesi relativa dell’operatore",
-             demand_posterior: ForecastErrorPosterior | None = None) -> RiskSimulation:
+             demand_posterior: ForecastErrorPosterior | None = None,
+             joint_history: JointHistory | None = None) -> RiskSimulation:
     """Correlated Gaussian or standardized Student-t shocks, clipped volumes.
 
     rho_ds and rho_dp are latent shock correlations. Supply-price correlation
@@ -140,6 +143,8 @@ def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
     price = None if price_eur_mwh is None else float(price_eur_mwh)
     if price is not None and (not isfinite(price) or abs(price) > 1e6):
         raise ValueError("Prezzo non valido.")
+    if joint_history is not None and (demand_posterior is not None or demand_sd is not None):
+        raise ValueError("Il bootstrap congiunto non somma altra incertezza della domanda.")
     if demand_posterior is not None and demand_sd is not None:
         raise ValueError("Non sommare due stime della stessa incertezza della domanda.")
     sd = (demand_posterior.predictive_sd if demand_posterior is not None else
@@ -150,15 +155,43 @@ def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
     if not isfinite(sd) or not 0 <= sd <= 1e12:
         raise ValueError("Deviazione standard della domanda non valida.")
     rng = np.random.default_rng(s.seed)
-    z, e_supply, e_price = rng.standard_normal((3, s.simulations))
-    zs = s.rho_ds*z + sqrt(max(0, 1-s.rho_ds**2))*e_supply
-    zp = s.rho_dp*z + sqrt(max(0, 1-s.rho_dp**2))*e_price
-    if df is not None:
-        # Shared radial scale gives a multivariate t with unit marginal SD.
-        radial=np.sqrt((df-2)/rng.chisquare(df,s.simulations))
-        z,zs,zp=z*radial,zs*radial,zp*radial
-    raw_d = demand + bias + sd*z
-    raw_s = supply + supply*s.supply_cv*zs
+    history_evidence=None
+    if joint_history is not None:
+        # Resample entire rows, never independent marginals. Use a single
+        # set of indices in both base and stress with the same seed.
+        values=joint_history.values()
+        chosen=rng.integers(0,len(values),size=s.simulations)
+        raw_d=demand*(1+values[chosen,0])
+        raw_s=supply*(1+values[chosen,1])
+        price_shock=values[chosen,2]
+        sd=float(demand*values[:,0].std(ddof=1))
+        bias=float(demand*values[:,0].mean())
+        df=None
+        demand_sd_source="Errori stagionali congiunti Eurostat / ARERA"
+        historical_deficit=np.maximum(demand*(1+values[:,0])-supply*(1+values[:,1]),0.)
+        historical_loss=None if price is None else historical_deficit*1000*np.maximum(price+values[:,2],0.)
+        def exact_reference(x):
+            if x is None:return None
+            return {str(level):{**tail_metrics(x,level/100),
+                    "historical_tail_support":"insufficient" if len(x)*(100-level)<2000 else "descriptive",
+                    "positive_history_rows":int(np.count_nonzero(x>0))}
+                    for level in (95,99)}
+        history_evidence={**joint_history.metadata(),"distinct_history_rows_drawn":int(len(np.unique(chosen))),
+                          "exact_empirical_deficit":exact_reference(historical_deficit),
+                          "exact_empirical_gross_cost":exact_reference(historical_loss),
+                          "exact_empirical_probability_deficit":float(np.mean(historical_deficit>0)),
+                          "tail_limitation":"Repeated draws do not add independent historical evidence. Exact finite-history tails are descriptive only."}
+    else:
+        z, e_supply, e_price = rng.standard_normal((3, s.simulations))
+        zs = s.rho_ds*z + sqrt(max(0, 1-s.rho_ds**2))*e_supply
+        zp = s.rho_dp*z + sqrt(max(0, 1-s.rho_dp**2))*e_price
+        if df is not None:
+            # Shared radial scale gives a multivariate t with unit marginal SD.
+            radial=np.sqrt((df-2)/rng.chisquare(df,s.simulations))
+            z,zs,zp=z*radial,zs*radial,zp*radial
+        raw_d = demand + bias + sd*z
+        raw_s = supply + supply*s.supply_cv*zs
+        price_shock=s.price_sd*zp
     d, a = np.maximum(raw_d, 0), np.maximum(raw_s, 0)
     gap = a-d
     shortage = np.maximum(-gap, 0)
@@ -169,7 +202,7 @@ def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
     den = 1+w*w/n
     center = (prob+w*w/(2*n))/den
     radius = w*sqrt(prob*(1-prob)/n+w*w/(4*n*n))/den
-    loss = None if price is None else shortage*1000*np.maximum(price+s.price_sd*zp, 0)
+    loss = None if price is None else shortage*1000*np.maximum(price+price_shock, 0)
     # For shared t shocks, shortage times a stochastic price may grow
     # quadratically; df<=4 does not ensure a finite second moment.
     variance_supported=df is None or df>4 or s.price_sd==0
@@ -177,16 +210,18 @@ def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
                                       for level in (95,99)}
     out = {
         "kind": "SIMULATION", "horizon": "one native source period",
-        "method": "correlated_gaussian_clipped_volumes_v1" if df is None else "correlated_student_t_clipped_volumes_v2",
+        "method": "joint_monthly_historical_bootstrap_v1" if joint_history is not None else
+                  "correlated_gaussian_clipped_volumes_v1" if df is None else "correlated_student_t_clipped_volumes_v2",
+        "historical_bootstrap":history_evidence,
         "settings": s.model_dump(mode="json"),
         "inputs": {"demand_gwh": demand, "supply_gwh": supply, "price_eur_mwh": price,
                    "demand_sd_gwh": sd, "demand_sd_source": demand_sd_source,
-                   "demand_bias_gwh":bias,"shock_family":"gaussian" if df is None else "student_t",
+                   "demand_bias_gwh":bias,"shock_family":"historical_bootstrap" if joint_history is not None else "gaussian" if df is None else "student_t",
                    "student_df":df,
                    "demand_posterior":None if demand_posterior is None else
                        {"n":demand_posterior.n,"residual_mean":bias,"residual_sample_sd":demand_posterior.sample_sd,
                         "predictive_sd":sd,"df":df,"prior":"reference_normal_location_scale"},
-                   "supply_price_latent_correlation": s.rho_ds*s.rho_dp},
+                   "supply_price_latent_correlation": None if joint_history is not None else s.rho_ds*s.rho_dp},
         "probability_deficit": prob,
         "probability_deficit_mc_interval95": [max(0., center-radius), min(1., center+radius)],
         "expected_deficit_gwh": float(shortage.mean()),
@@ -205,6 +240,10 @@ def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
                        "Posterior eventuale: residui storici revisionabili, ipotesi iid normale; "
                        "scala t comune a offerta/prezzo ipotetica."
     }
+    if joint_history is not None:
+        out["limitations"]="Bootstrap mensile contabile su dati revisionabili; shock congiunti storici, non vintage. "\
+            "Valori centrali ipotetici, nessuna previsione di carenza fisica o perdita di trading. "\
+            "Le estrazioni replicate non aumentano le osservazioni storiche indipendenti; code empiriche non certificate."
     return RiskSimulation(out, gap, loss)
 
 
