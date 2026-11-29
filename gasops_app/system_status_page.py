@@ -11,6 +11,7 @@ from .system_status import StatusPolicy
 from .visuals import chip, kpi_grid, local_time
 from .freshness import measure_evidence, label as freshness_label
 from .models import utc_now
+from .operational_snapshot import state_export,quality_export
 from .direction_ui import arrow_text
 
 DAY_KEY = "system_status_gas_day"
@@ -37,6 +38,8 @@ def header(status, *, include_metrics=True):
                     +chip(data_status, "review" if status.source_status != "observed" else "ok")+'</div>')
             st.caption(f"{status.source_coverage.valid}/{status.source_coverage.expected} componenti · "
                        f"06:00–06:00 (ora italiana) · {status.hours} ore")
+            if status.snapshot_id:
+                st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
         with date_col:
             if REQUESTED_DAY not in st.session_state and DAY_KEY in st.session_state:
                 st.session_state[DAY_KEY] = status.gas_day
@@ -131,7 +134,7 @@ def balance(status, *, compact=False):
             st.caption("Copertura = componenti disponibili, anche parziali; non quota del bilancio fisico. Ingressi escluso GNL; prelievi SRG distinti dalle importazioni. Aggregati sovrapposti non sommati.")
             st.dataframe([{"Componente":c.label, "Valore":str(c.measure.value) if c.measure.value is not None else None,
                 "Unità":c.measure.unit, "Giorno gas":c.measure.gas_day, "Fonte":c.measure.source_id,
-                "Stato":KINDS[c.measure.status], "Freschezza":freshness_label(measure_evidence(c.measure,utc_now())),
+                "Stato":KINDS[c.measure.status], "Freschezza":freshness_label(measure_evidence(c.measure,status.captured_at or utc_now())),
                 "Copertura":f"{c.measure.coverage.valid}/{c.measure.coverage.expected}",
                 "Pubblicato":local_time(c.measure.observed_at), "Acquisito":local_time(c.measure.retrieved_at),
                 "Perimetro":c.measure.scope, "Note":" · ".join(c.measure.warnings)} for c in status.components],
@@ -143,9 +146,8 @@ def balance(status, *, compact=False):
             m=status.event_monitoring
             st.caption(f"Tentativi ENTSOG registrati: {m.get('entsog_attempted',0)}/{status.event_coverage.expected}")
             st.caption("IIP · giorno selezionato: "+m.get("iip_status","unavailable")+" · richiesta attiva: "+m.get("iip_query_status","unavailable")+" · non totale nazionale.")
-            st.download_button("Esporta stato e provenienza", json.dumps(asdict(status), ensure_ascii=False, indent=2,
-                default=lambda v:v.isoformat() if hasattr(v,"isoformat") else str(v)),
-                "igor-system-status.json", "application/json", key="system_status_export")
+            st.download_button("Esporta stato e provenienza",state_export(status),
+                "igor-system-status.json", "application/json", key="system_status_export",on_click="ignore")
     if compact:st.caption(status.balance_message)
 
 
@@ -208,8 +210,8 @@ def attention(status, network, open_point, *, compact=False):
                     "Soglia":numero(f.threshold,1) if f.threshold is not None else None,"Unità":f.unit,
                     "Pubblicato":local_time(f.observed_at),"Acquisito":local_time(f.retrieved_at),
                     "Evidenze":len(set(f.evidence_ids)),"ID":f.id} for f in quality],hide_index=True,width="stretch")
-                st.download_button("Scarica evidenze qualità",json.dumps([asdict(f) for f in quality],ensure_ascii=False,indent=2,default=str),
-                    "igor-quality-evidence.json","application/json",key="system_quality_evidence")
+                st.download_button("Scarica evidenze qualità",quality_export(status),
+                    "igor-quality-evidence.json","application/json",key="system_quality_evidence",on_click="ignore")
                 for f in quality:
                     if f.infrastructure_id in names:
                         st.button("Apri "+names[f.infrastructure_id],key="system_attention_"+f.id,

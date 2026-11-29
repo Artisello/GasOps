@@ -128,6 +128,9 @@ class OverviewStatus:
     balance_message: str = "Bilancio non riconciliabile con i dati disponibili"
     event_monitoring: dict = field(default_factory=dict)
     balance_diagnostics: dict = field(default_factory=dict)
+    snapshot_id: str | None = None
+    captured_at: datetime | None = None
+    snapshot_scope: str | None = None
 
 
 def _stamp(value):
