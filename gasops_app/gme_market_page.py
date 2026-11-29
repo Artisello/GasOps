@@ -413,6 +413,28 @@ def briefing_prices(report_id, snapshot_data, *, fresh=False):
     except (ValueError,TypeError,KeyError,AttributeError):
         st.caption("Prezzi GME · fotografia non confrontabile.")
         return
+    _render_briefing_prices(data,day)
+
+
+def morning_prices(snapshot_data):
+    """No new request, no retained sidecar, no public report mutation."""
+    from .gme_briefing import project
+    from .freshness import timestamp
+    if not g.api_configured():
+        st.caption("Prezzi GME · API non configurata.")
+        return
+    try:
+        day=date.fromisoformat(snapshot_data["gas_day"])
+        as_of=timestamp(snapshot_data["captured_at"])
+        if as_of is None:raise ValueError("Timestamp mancante")
+        data=project(_session_cache(),st.session_state.get(REFRESH_STATE,{}).get("attempts",{}),day,as_of)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        st.caption("Prezzi GME · fotografia non confrontabile.")
+        return
+    _render_briefing_prices(data,day)
+
+
+def _render_briefing_prices(data,day):
     st.markdown("**Prezzi GME del giorno gas · solo consultazione locale**")
     if data is None:
         st.caption("Nessuna copia GME conservata per questa analisi.")

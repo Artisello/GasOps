@@ -547,6 +547,7 @@ def overview_panel():
     from .operational_snapshot import read_view,freeze,remember,KEY
     from .operational_reporting import project
     policy = system.policy()
+    morning_projection = None
     # Read the journal, source payloads and health metadata in one bounded
     # SQLite revision. Release the read transaction before rendering widgets.
     with read_view(None if archive else store) as view:
@@ -565,7 +566,8 @@ def overview_panel():
             previous_day=completed-timedelta(days=1)
             previous=build_status(network,snapshots,_status_state(context,data,now,previous_day),now,
                                   gas_day=previous_day,interruptions=context["interruptions"],policy=policy)
-            remember(st.session_state,status,project(status,previous,now))
+            morning_projection=project(status,previous,now)
+            remember(st.session_state,status,morning_projection)
         else:
             st.session_state.pop(KEY,None)
     saved = state.get(STATE,{})
@@ -615,6 +617,9 @@ def overview_panel():
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
     system.operational_priorities(status)
+    if morning_projection is not None:
+        from .morning_briefing_page import panel as morning_panel
+        morning_panel(morning_projection,now)
     if not status.operational_priorities or st.toggle("Approfondimenti operativi",key="system_show_operational_details"):
         system.early_warning(status)
         system.programmed_actual(status)
