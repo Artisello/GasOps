@@ -119,6 +119,19 @@ def _daily():
             st.caption("Ultimo controllo: "+result["checked_at"])
             if result["status"] in ("HTTP 401","HTTP 403"):
                 st.markdown("[Verifica applicazione Public e chiavi](https://developer.terna.it/docs/read/How_to_register_an_application) · [Supporto Terna](https://developer.terna.it/contact)")
+    from .terna_acceptance import STATE as ACCEPTANCE,verify
+    import json
+    with st.expander("Verifica operativa Terna · 14 giorni"):
+        st.caption("OAuth, generazione e fabbisogno. Solo verifica esplicita, senza ENTSOG.")
+        if st.button("Verifica copertura corrente",key="terna_live_acceptance",disabled=not bool(client and secret)):
+            with st.spinner("Verifica Terna…"):
+                checked=verify(st.session_state,client,secret,now)
+            if checked is None:st.caption("Verifica non avviata: controlla configurazione o intervallo di un minuto.")
+        if evidence:=st.session_state.get(ACCEPTANCE):
+            st.caption("OAuth: "+evidence["oauth"]["status"]+" · "+evidence["first"]+" → "+evidence["last"])
+            st.dataframe([{"Servizio":name,"Esito":r["outcome"],"HTTP":r["http_status"],"Copertura":str(r["valid"])+"/"+str(r["expected"]),"Codice":r["reason_code"]} for name,r in evidence["services"].items()],hide_index=True,width="stretch")
+            st.caption("Copertura completa nel perimetro verificato." if evidence["coverage_passed"] else "Copertura non completa o non verificata.")
+            st.download_button("Scarica esito Terna",json.dumps(evidence,ensure_ascii=False,indent=2),"igor-terna-acceptance.json","application/json",key="terna_acceptance_export",on_click="ignore")
     last=latest_day(now)
     with st.form("terna_request"):
         a,b=st.columns(2)
