@@ -261,17 +261,32 @@ def source_context(network,bundled,state,now,*,store=None,first=None,last=None,i
         if len(bindings)==1:
             inventory.append((provider,bindings[0].infrastructure_id,eic,result,provider+":"+eic in saved.get("failures",())))
     from .entsog import cached_ranges
-    from .operational_sources import cached_iip,cached_iip_for_day
+    from .operational_sources import cached_iip
+    context={"iip":cached_iip(store,now),"snapshots":snapshots,"inventory":inventory,
+             "interruptions":[*interruptions,*events,*saved.get("interruptions",{}).values()],
+             "srg":cached_ranges(store,first,last,now) if store is not None else (),
+             "notices":notices,"first":first,"last":last}
+    return event_context_for_day(context,store,network,min(last,closed_gas_day(now)),now)
+
+
+def event_context_for_day(context,store,network,day,now):
+    """Retarget only the bounded event read to the actual selected gas day.
+
+    Never re-date cache evidence. Keep existing range copies, including tied
+    contradictory records for the status engine to withhold. Historical IIP
+    editions are positive documentary evidence, not proof of absence.
+    """
+    from .operational_sources import cached_iip_for_day
     from .event_recovery import cached_interruptions
-    # Reserve the exact-day event budget for the selected end of the window.
-    day=min(last,closed_gas_day(now))
-    if store is not None and first<=day<=last:
+    if context.get("event_day")==day:return context
+    if not context["first"]<=day<=context["last"] or day>closed_gas_day(now):
+        return {**context,"event_day":day,"iip_historical":None}
+    events=list(context["interruptions"])
+    if store is not None:
         for item in cached_interruptions(store,network,day,now):
-            if not any((old["point_direction"],old["first"],old["last"],old["acquired"])==(item["point_direction"],item["first"],item["last"],item["acquired"]) for old in events):
-                events.append(item)
-    return {"iip":cached_iip(store,now),"iip_historical":cached_iip_for_day(store,now,day),"snapshots":snapshots,"inventory":inventory,"interruptions":[*interruptions,*events,*saved.get("interruptions",{}).values()],
-            "srg":cached_ranges(store,first,last,now) if store is not None else (),
-            "notices":notices,"first":first,"last":last}
+            if item not in events:events.append(item)
+    return {**context,"event_day":day,"interruptions":events,
+            "iip_historical":cached_iip_for_day(store,now,day)}
 
 
 def collect(network,bundled,state,now,*,store=None,first=None,last=None,interruptions=(),context=None):

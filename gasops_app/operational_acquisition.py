@@ -281,7 +281,8 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=2,thread_name_prefix="gasops-sources"
 _RUNNING = {}
 
 
-def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False):
+def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False,
+             event_day=None, include_current_iip=False):
     if not network_allowed():
         return None
     key = store.path.resolve()
@@ -294,9 +295,11 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         work = plan(network,saved,now,api_key=api_key,first=first,last=last,force=force,sources=sources)
         event_tasks=()
         if events and network is not None:
-            event_day=min(last or closed_gas_day(now),closed_gas_day(now))
-            copies={r["point_direction"]:r for r in cached_interruptions(store,network,event_day,now)}
-            event_tasks=event_plan(network,saved,now,api_key=api_key,force=force,day=event_day,copies=copies)
+            target=event_day if event_day is not None else min(last or closed_gas_day(now),closed_gas_day(now))
+            if closed_gas_day(now)-timedelta(days=HISTORY_DAYS-1)<=target<=closed_gas_day(now):
+                copies={r["point_direction"]:r for r in cached_interruptions(store,network,target,now)}
+                event_tasks=event_plan(network,saved,now,api_key=api_key,force=force,day=target,copies=copies,
+                                       include_current_iip=include_current_iip)
         if not work and not event_tasks:
             _RUNNING.pop(key,None)
             return None

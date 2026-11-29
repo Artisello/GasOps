@@ -135,3 +135,68 @@ def test_persisted_pause_defers_new_points_without_mutating_previous_attempts(tm
     assert r.plan(network,saved,NOW+timedelta(minutes=30))
     assert not ops.plan(network,saved,NOW+timedelta(minutes=1),sources=("network","srg"))
     assert ops.plan(network,saved,NOW+timedelta(minutes=1),api_key="fixture",sources=("agsi",))
+
+
+def test_fallback_event_target_separate_from_current_iip_and_retry_scope():
+    network=load_network_assets()
+    historical=DAY-timedelta(days=2)
+    tasks=r.plan(network,{},NOW,day=historical,api_key="fixture",include_current_iip=True)
+    assert tasks[0][0]=="iip" and tasks[0][2]==NOW.date()
+    assert len(tasks)==r.MAX_POINTS+1
+    assert all(t[2]==historical for t in tasks if t[1] is not None)
+    assert all(t[0]!="iip" for t in r.plan(network,{},NOW,day=historical,api_key="fixture"))
+    assert not r.plan(network,{},NOW,day=DAY-timedelta(days=90),api_key="fixture",include_current_iip=True)
+
+
+def test_schedule_explicit_event_target_independent_of_flow_window(tmp_path,monkeypatch):
+    store=Store(tmp_path/"events.sqlite3")
+    network=load_network_assets()
+    historical=DAY-timedelta(days=2)
+    calls=[]
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    def worker(store,network,work,now,**kw):
+        calls.append((work,kw["event_tasks"]))
+    monkeypatch.setattr(ops,"synchronize",worker)
+    job=ops.schedule(store,network,NOW,first=DAY,last=DAY,sources=(),events=True,event_day=historical)
+    job.result(timeout=3)
+    assert len(calls)==1 and calls[0][0]==()
+    assert len(calls[0][1])==r.MAX_POINTS and all(t[2]==historical for t in calls[0][1])
+
+
+def test_retarget_exact_day_cache_and_historical_iip_without_network(tmp_path,monkeypatch):
+    from gasops_app.gas_data import event_context_for_day
+    from gasops_app.operational_snapshot import state_for_day
+    store=Store(tmp_path/"events.sqlite3");network=load_network_assets()
+    b=next(iter(verified_bindings(network)))
+    historical=DAY-timedelta(days=2)
+    at=NOW-timedelta(minutes=1)
+    raw=json.dumps({"interruptions":[],"meta":{"count":0,"total":0}})
+    store.cache(f"italian-map-interruptions-v1:{b.point_direction}:{historical}:{historical}",at.isoformat(),raw)
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**k:pytest.fail("Unexpected network request"))
+    context={"first":historical,"last":DAY,"event_day":DAY,"interruptions":[],"inventory":[],
+             "iip_historical":{"request_from":str(DAY),"request_to":str(DAY+timedelta(days=7))}}
+    selected=event_context_for_day(context,store,network,historical,NOW)
+    assert len(selected["interruptions"])==1 and selected["interruptions"][0]["acquired"]==at
+    assert selected["iip_historical"] is None and context["interruptions"]==[]
+    assert event_context_for_day(selected,store,network,historical,NOW) is selected
+    status=build_status(network,(),state_for_day(selected,{},NOW,historical),NOW,gas_day=historical,
+                        interruptions=selected["interruptions"])
+    assert status.event_coverage.valid==1
+    assert status.event_monitoring["entsog_target_day"]==str(historical)
+    assert status.event_monitoring["active_event_count"] is None
+    assert status.event_monitoring["entsog_attempted"]==0
+    assert not status.event_monitoring["iip_historical_coverage_certified"]
+
+
+def test_retarget_does_not_hide_tied_conflict(tmp_path):
+    from gasops_app.gas_data import event_context_for_day
+    store=Store(tmp_path/"events.sqlite3");network=load_network_assets()
+    b=next(iter(verified_bindings(network)));historical=DAY-timedelta(days=1)
+    raw=json.dumps({"interruptions":[],"meta":{"count":0,"total":0}})
+    store.cache(f"italian-map-interruptions-v1:{b.point_direction}:{historical}:{historical}",NOW.isoformat(),raw)
+    prior=parse_interruptions(json.dumps({"interruptions":[],"meta":{"count":0,"total":1}}),NOW,b,historical,historical,cached=True)
+    ctx={"first":historical,"last":DAY,"event_day":DAY,"interruptions":[prior]}
+    selected=event_context_for_day(ctx,store,network,historical,NOW)
+    assert len(selected["interruptions"])==2
+    status=build_status(network,(),{},NOW,gas_day=historical,interruptions=selected["interruptions"])
+    assert status.event_coverage.valid==0

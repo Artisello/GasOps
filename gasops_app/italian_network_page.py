@@ -537,11 +537,6 @@ def overview_panel():
     archive = st.session_state.get(ARCHIVE_KEY,False)
     anchor = min(chosen or (max(s.last for s in bundled) if archive else completed),completed)
     job = None
-    if not archive:
-        requested = (dict(first=anchor,last=anchor) if chosen else
-                     dict(first=completed-timedelta(days=6),last=completed) if refresh else {})
-        job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,**requested)
-    watch(store,job,connections)
     if archive:
         st.caption("Snapshot storico incluso · dati statici.")
     from .operational_snapshot import read_view,freeze,remember,KEY
@@ -558,6 +553,8 @@ def overview_panel():
         status = build_status(network,snapshots,state,now,gas_day=chosen,
                               interruptions=context["interruptions"],policy=policy,health_store=view if chosen is not None else None)
         if chosen is None and not archive:
+            from .gas_data import event_context_for_day
+            context=event_context_for_day(context,view,network,status.gas_day,now)
             state = _status_state(context,data,now,status.gas_day,all_srg=True)
             status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
                                   interruptions=context["interruptions"],policy=policy,health_store=view)
@@ -570,6 +567,14 @@ def overview_panel():
             remember(st.session_state,status,morning_projection)
         else:
             st.session_state.pop(KEY,None)
+    # Resolve the displayed day before planning historical event work, and
+    # release the SQLite read view before the shared worker can write.
+    if not archive:
+        requested = (dict(first=anchor,last=anchor) if chosen else
+                     dict(first=completed-timedelta(days=6),last=completed) if refresh else {})
+        job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,
+                                   event_day=status.gas_day,include_current_iip=chosen is None,**requested)
+    watch(store,job,connections)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations

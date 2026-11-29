@@ -150,7 +150,7 @@ def balance(status, *, compact=False):
                 "Copertura":f"{r['valid']}/{r['expected']}"} for r in status.source_health], hide_index=True, width="stretch")
             st.caption(f"Copertura ENTSOG verificata: {status.event_coverage.valid}/{status.event_coverage.expected} punti/direzioni. Copertura non nazionale.")
             m=status.event_monitoring
-            st.caption(f"Tentativi ENTSOG registrati: {m.get('entsog_attempted',0)}/{status.event_coverage.expected}")
+            st.caption(f"Recupero ENTSOG · giorno gas {m.get('entsog_target_day',status.gas_day)} · tentativi registrati: {m.get('entsog_attempted',0)}/{status.event_coverage.expected}")
             gaps=[r for r in m.get("entsog_points",[]) if r["state"]!="complete"]
             if gaps:
                 st.dataframe([{"Punto":r["label"],"Direzione":r["direction"],"Diagnosi":r["diagnosis"],

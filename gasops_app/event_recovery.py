@@ -93,11 +93,12 @@ def point_diagnostics(network,saved,day,now,copies,*,ttl=timedelta(hours=12)):
         rows.append({"point_direction":point,"label":b.expected_label,"direction":b.direction,
                      "state":state,"reasons":reasons,"diagnosis":" · ".join(POINT_REASONS[r] for r in reasons) or POINT_REASONS["complete"],
                      "acquired":at.isoformat() if at else None,"unknown_quantities":unknown,
-                     "attempt":attempt,"next_retry_at":retry.isoformat() if retry else None})
+                     "attempt":attempt,"attempt_status":attempt["outcome"] if attempt else "not_recorded",
+                     "next_retry_at":retry.isoformat() if retry else None})
     return rows
 
 
-def plan(network,saved,now,*,api_key=None,force=False,day=None,copies=None):
+def plan(network,saved,now,*,api_key=None,force=False,day=None,copies=None,include_current_iip=False):
     """Recover one selected closed day; never crawl historical ranges."""
     if network is None:return ()
     closed=closed_gas_day(now)
@@ -111,7 +112,9 @@ def plan(network,saved,now,*,api_key=None,force=False,day=None,copies=None):
         wait=retry_delay(old,force=force,ttl=ttl)
         return now-at>=wait
     tasks=[]
-    if day==closed and api_key and not provider_paused(saved,"gie",now) and due("iip",today,timedelta(hours=2)):
+    # The current active IIP query remains a separate prospective edition.
+    # An automatic overview fallback must not stop retaining current editions.
+    if (day==closed or include_current_iip) and api_key and not provider_paused(saved,"gie",now) and due("iip",today,timedelta(hours=2)):
         tasks.append(("iip",None,today))
     diagnostics={r["point_direction"]:r for r in point_diagnostics(network,saved,day,now,copies)} if copies is not None else {}
     def point_due(b):
