@@ -204,6 +204,7 @@ def observe(store,bundle,*,clock=utc_now):
 def report(store,now=None):
     """First and latest acquired vintages remain separate; compare common targets."""
     now=now or utc_now()
+    if instant(now) is None:raise ValueError("Timestamp con fuso richiesto.")
     with closing(store._connect()) as db:
         db.execute("BEGIN")
         forecasts=[json.loads(r[0]) for r in db.execute("SELECT payload FROM forecast_ledger ORDER BY series,target,horizon")]
@@ -211,7 +212,8 @@ def report(store,now=None):
     # An explicitly requested earlier report must not include records
     # captured after its cutoff, even if they refer to earlier targets.
     forecasts=[r for r in forecasts if datetime.fromisoformat(r["issued_at"])<=now]
-    vintages=[v for v in vintages if datetime.fromisoformat(v["recorded_at"])<=now]
+    vintages=[v for v in vintages if datetime.fromisoformat(v["recorded_at"])<=now
+              and datetime.fromisoformat(v["acquired_at"])<=now]
     by_target={}
     for v in vintages:by_target.setdefault((v["series"],v["target"]),[]).append(v)
     scores=[];qualified_scores=[]
@@ -230,7 +232,7 @@ def report(store,now=None):
                     cohort=[(r,v) for r,v in cohort if v]
                 errors=[r["estimate"]-v[index]["actual"] for r,v in cohort]
                 base=[r["baseline"]-v[index]["actual"] for r,v in cohort]
-                total=sum(v[index]["actual"] for r,v in pairs)
+                total=sum(v[index]["actual"] for r,v in cohort)
                 coverage=[r["lower_80"]<=v[index]["actual"]<=r["upper_80"] for r,v in cohort if r["lower_80"] is not None]
                 (qualified_scores if qualified else scores).append({"series":scope,"grain":grain,"unit":unit,"horizon":h,"vintage":vintage,
                     "issued":len(rows),"pending":len(rows)-len(closed),"missing":len(closed)-len(cohort),
@@ -246,5 +248,5 @@ def report(store,now=None):
                     "diagnostic_minimum_met":len(cohort)>=30})
     return {"schema_version":2,"as_of":now.isoformat(),"forecasts":forecasts,"actual_vintages":vintages,
             "scores":scores,"qualified_scores":qualified_scores,
-            "vintage_limitation":"First/latest recorded distinct editions, not first publication or final official data. Qualified cohorts exclude unversioned training or review actuals; no prospective performance guarantee.",
+            "vintage_limitation":"First/latest recorded evidence, not first publication or final official data. Latest qualified may precede a later review edition. Qualified cohorts exclude unversioned or review training and actuals; no prospective performance guarantee.",
             "operational_certification":False}
