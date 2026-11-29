@@ -214,7 +214,8 @@ def programmed_actual(status):
     if not data or status.snapshot_scope=="bundled_archive":return
     from decimal import Decimal
     counts=data["counts"]["Nomination"]
-    title=f'Nomina / flusso · {counts["high"]+counts["watch"]} sopra soglia · {counts["unknown"]} N/D'
+    preliminary_counts=data.get("preliminary_counts",{})
+    title=f'Nomina / flusso · {counts["high"]+counts["watch"]} sopra soglia · {preliminary_counts.get("Nomination",0)} preliminari · {counts["unknown"]} non qualificati'
     with st.expander(title):
         st.caption("Giorno gas "+data_it(status.gas_day)+" · "+data["scope"])
         basis=st.radio("Riferimento",("Nomination","Renomination"),format_func=lambda x:"Nomina (aggiornata entro inizio giorno)" if x=="Nomination" else "Rinomina (aggiornata entro fine giorno)",horizontal=True,key="programmed_actual_basis")
@@ -229,15 +230,31 @@ def programmed_actual(status):
             return numero(Decimal(v),places,signed=signed) if v is not None else "N/D"
         rows=[r for r in data["rows"] if r["basis"]==basis]
         c=data["counts"][basis]
-        st.caption(f'{c["high"]} sopra soglia alta · {c["watch"]} attenzione · {c["unknown"]} N/D · {c["normal"]} entro soglia')
-        all_rows=st.checkbox("Mostra anche entro soglia",key="programmed_actual_all")
-        visible=[r for r in rows if all_rows or r["state"]!="normal"]
-        if visible:
-            st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),"Stato":labels[r["state"]],
-                           "Programmato (GWh/d)":n(r["programmed"]),"Flusso (GWh/d)":n(r["actual"]),
-                           "Δ (GWh/d)":n(r["delta_gwh_d"],signed=True),"Δ %":n(r["delta_pct"],2,True),
-                           "Diagnosi":reasons.get(r["reason"],"")} for r in visible],hide_index=True,width="stretch")
-        else:st.caption("Nessuna eccezione nelle regole valutate.")
+        st.caption(f'Qualificati: {c["high"]} sopra soglia alta · {c["watch"]} attenzione · {c["unknown"]} non qualificati · {c["normal"]} entro soglia')
+        preliminary=st.checkbox(f'Mostra confronti preliminari ({preliminary_counts.get(basis,0)})',key="programmed_actual_preliminary")
+        if preliminary:
+            descriptive=[r for r in rows if (r.get("preliminary") or {}).get("available")]
+            flags={"copia_parziale":"Copia parziale","flusso_provvisorio":"Flusso provvisorio",
+                   "programma_aggiornato_dopo_cutoff":"Programma aggiornato oltre cutoff"}
+            st.caption("PRELIMINARE · "+data.get("preliminary_limitation",""))
+            if descriptive:
+                st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),
+                               "Programma pubblicato (GWh/d)":n(r["preliminary"]["programmed"]),
+                               "Flusso pubblicato (GWh/d)":n(r["preliminary"]["actual"]),
+                               "Δ (GWh/d)":n(r["preliminary"]["delta_gwh_d"],signed=True),
+                               "Δ %":n(r["preliminary"]["delta_pct"],2,True),
+                               "Limiti":" · ".join(flags.get(flag,flag) for flag in r["preliminary"]["flags"])}
+                              for r in descriptive],hide_index=True,width="stretch")
+            else:st.caption("Nessuna coppia preliminare confrontabile nella copia disponibile.")
+        else:
+            all_rows=st.checkbox("Mostra anche entro soglia",key="programmed_actual_all")
+            visible=[r for r in rows if all_rows or r["state"]!="normal"]
+            if visible:
+                st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),"Stato":labels[r["state"]],
+                               "Programmato (GWh/d)":n(r["programmed"]),"Flusso (GWh/d)":n(r["actual"]),
+                               "Δ (GWh/d)":n(r["delta_gwh_d"],signed=True),"Δ %":n(r["delta_pct"],2,True),
+                               "Diagnosi":reasons.get(r["reason"],"")} for r in visible],hide_index=True,width="stretch")
+            else:st.caption("Nessuna eccezione nelle regole valutate.")
         st.caption(data["limitation"]+" Soglie: "+data["warning_threshold_pct"]+"% / "+data["high_threshold_pct"]+"%.")
         payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
         st.download_button("Scarica confronti e provenienza",json.dumps(payload,ensure_ascii=False,indent=2),

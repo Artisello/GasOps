@@ -34,7 +34,13 @@ def _evidence(o):
             "acquired":o.retrieved_at.isoformat(),"revision_count":len(o.revisions)}
 
 
-def _cell(records,indicator,day,now,ttl):
+PRELIMINARY_LIMITATION=("Confronto descrittivo delle edizioni restituite nella stessa copia, "
+    "anche provvisorie o parziali. Non è un confronto qualificato: una pagina mancante "
+    "può contenere rettifiche. Un programma aggiornato oltre il cutoff non rappresenta "
+    "necessariamente il programma iniziale. Nessuna soglia, allarme o settlement.")
+
+
+def _cell(records,indicator,day,now,ttl,*,preliminary=False):
     start,stop=gas_day_bounds(day)
     candidates=[o for o in records if o.indicator==indicator and o.period_from<stop and o.period_to>start]
     evidence=[_evidence(o) for o in candidates]
@@ -56,14 +62,55 @@ def _cell(records,indicator,day,now,ttl):
     if any(now-o.retrieved_at>ttl for o in candidates):
         return None,evidence,"copia_non_recente"
     if indicator=="Physical Flow":
-        if any(classify(indicator,o.publication_status)!="confirmed" for o in candidates):
+        classes={classify(indicator,o.publication_status) for o in candidates}
+        if classes!={"confirmed"} and not (preliminary and classes=={"provisional"}):
             return None,evidence,"flusso_non_confermato"
         if any(t<stop for t in stamps):return None,evidence,"cronologia_non_verificata"
     else:
         cutoff=start if indicator=="Nomination" else stop
-        if any(t>cutoff for t in stamps):
+        if not preliminary and any(t>cutoff for t in stamps):
             return None,evidence,"programma_aggiornato_dopo_cutoff"
     return candidates[0].value,evidence,None
+
+
+def _preliminary(binding,latest,indicator,day,now,ttl,*,failed=False):
+    """Use one acquired copy, never stitch together cells across releases."""
+    start,stop=gas_day_bounds(day)
+    empty={"available":False,"reason":None,"actual":None,"programmed":None,
+           "delta_gwh_d":None,"delta_pct":None,"flags":[],"evidence":[]}
+    def unavailable(reason):return {**empty,"reason":reason}
+    if stop>now:return unavailable("giorno_non_concluso")
+    if failed or any(s.failed for s in latest):return unavailable("aggiornamento_fallito")
+    if not latest:return unavailable("copia_mancante")
+    if any(now-s.acquired>ttl for s in latest):return unavailable("copia_non_recente")
+    pairs=[]
+    for s in latest:
+        records=[o for o in s.records if o.point_direction==binding.point_direction
+                 and o.infrastructure_id==binding.infrastructure_id and o.mapping_confidence=="confirmed"]
+        # Do not silently drop bad overlapping cells. _cell checks all candidates.
+        actual,ae,ar=_cell(records,"Physical Flow",day,now,ttl,preliminary=True)
+        planned,pe,pr=_cell(records,indicator,day,now,ttl,preliminary=True)
+        if ar or pr:return unavailable(ar or pr)
+        flags=set()
+        if s.partial:flags.add("copia_parziale")
+        if ae[0]["publication_class"]=="provisional":flags.add("flusso_provvisorio")
+        cutoff=start if indicator=="Nomination" else stop
+        if any(_stamp(e["published"])>cutoff for e in pe):flags.add("programma_aggiornato_dopo_cutoff")
+        # A same-time tie is not an ordering of editions. Compare values,
+        # dates, statuses and source IDs, not the incidental order of rows.
+        evidence=sorted(ae+pe,key=lambda e:(e["indicator"],e["source_id"],e["published"],e["acquired"],e["value"]))
+        pairs.append((actual,planned,evidence,flags))
+    a,p,evidence,flags=pairs[0]
+    if any((x,y,e)!=(a,p,evidence) for x,y,e,_ in pairs[1:]):
+        return unavailable("edizione_ambigua")
+    flags=set().union(*(row[3] for row in pairs))
+    if not flags:
+        return unavailable("nessun_limite_preliminare_documentato")
+    delta=a-p
+    return {"available":True,"reason":"programma_nullo" if p==0 else None,
+            "actual":str(a),"programmed":str(p),"delta_gwh_d":str(delta),
+            "delta_pct":str(100*delta/p) if p>0 else None,
+            "flags":sorted(flags),"evidence":evidence}
 
 
 def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,deviation_pct=30):
@@ -115,12 +162,17 @@ def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,de
                     magnitude=abs(pct)
                     row.update(delta_pct=str(pct),state="high" if magnitude>=red else "watch" if magnitude>=red/2 else "normal",
                                reason="soglia_superata" if magnitude>=red/2 else "entro_soglia")
+            row["preliminary"]=(_preliminary(b,latest,indicator,day,now,ttl,failed=point in failures)
+                                if row["delta_gwh_d"] is None else None)
             rows.append(row)
     order={"high":0,"watch":1,"unknown":2,"normal":3}
     rows.sort(key=lambda r:(order[r["state"]],r["point_direction"],r["basis"]))
     counts={basis:{state:sum(r["basis"]==basis and r["state"]==state for r in rows) for state in order}
             for basis in ("Nomination","Renomination")}
-    return {"version":1,"gas_day":day.isoformat(),"as_of":now.isoformat(),
+    preliminary_counts={basis:sum(r["basis"]==basis and bool((r.get("preliminary") or {}).get("available"))
+                                  for r in rows) for basis in ("Nomination","Renomination")}
+    return {"version":2,"gas_day":day.isoformat(),"as_of":now.isoformat(),
+            "preliminary_counts":preliminary_counts,"preliminary_limitation":PRELIMINARY_LIMITATION,
             "point_directions":len(bindings),"counts":counts,"rows":rows,"unit":"GWh/d",
             "warning_threshold_pct":str(red/2),"high_threshold_pct":str(red),"limitation":LIMITATION,
             "scope":"Punti/direzioni ENTSOG mappati: frontiere, GNL e stoccaggio; nessuna somma nazionale",

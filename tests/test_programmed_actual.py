@@ -106,3 +106,61 @@ def test_integration_frozen_status_and_archive_exclusion(network):
     data=json.loads(state_export(freeze(status,NOW,"live_cache",p)))
     assert select(data["programmed_actual"],b)["delta_pct"]=="30"
     assert freeze(status,NOW,"bundled_archive",p).programmed_actual=={}
+
+
+def test_preliminary_provisional_partial_and_late_program_keep_strict_unknown(network):
+    b,rows=fixture(network)
+    rows[0]=replace(rows[0],value=D("328.910777"),publication_status="Provisional")
+    rows[1]=replace(rows[1],value=D("282.737446"),observed_at=(START+timedelta(hours=1)).isoformat())
+    rows[2]=replace(rows[2],value=D("329.248446"))
+    data=compare(network,rows,[snapshot(b,rows,partial=True)],DAY,NOW)
+    n=select(data,b);r=select(data,b,"Renomination")
+    assert n["state"]==r["state"]=="unknown"
+    assert n["delta_pct"] is r["delta_pct"] is None
+    assert data["counts"]["Nomination"]["high"]==0
+    assert data["preliminary_counts"]=={"Nomination":1,"Renomination":1}
+    assert set(n["preliminary"]["flags"])=={"copia_parziale","flusso_provvisorio","programma_aggiornato_dopo_cutoff"}
+    assert D(n["preliminary"]["delta_pct"]).quantize(D(".01"))==D("16.33")
+    assert D(r["preliminary"]["delta_pct"]).quantize(D(".01"))==D("-.10")
+    assert "state" not in n["preliminary"]
+    json.dumps(data,allow_nan=False)
+
+
+@pytest.mark.parametrize("changes",[
+    {"publication_status":"Unknown"},{"publication_status":"Confirmed | Provisional"},
+    {"quality_status":"conflict"},{"observed_at":None},{"observed_at":NOW.isoformat()},
+    {"retrieved_at":NOW-timedelta(hours=13)},{"gas_day":None},{"unit":"TWh"},
+    {"observed_at":(STOP-timedelta(minutes=1)).isoformat()},
+])
+def test_preliminary_rejects_bad_actual(network,changes):
+    b,rows=fixture(network)
+    rows[0]=replace(rows[0],**changes)
+    r=select(compare(network,rows,[snapshot(b,rows,partial=True)],DAY,NOW),b)
+    assert r["state"]=="unknown" and not r["preliminary"]["available"]
+
+
+def test_preliminary_no_stitching_across_copies_or_failed_refresh(network):
+    b,rows=fixture(network)
+    rows[0]=replace(rows[0],publication_status="Provisional")
+    copies=[snapshot(b,rows[1:],acquired=ACQUIRED-timedelta(hours=1)),snapshot(b,rows[:1],partial=True)]
+    r=select(compare(network,rows,copies,DAY,NOW),b)
+    assert not r["preliminary"]["available"]
+    r=select(compare(network,rows,[snapshot(b,rows,partial=True)],DAY,NOW,failures={b.point_direction}),b)
+    assert not r["preliminary"]["available"]
+
+
+def test_preliminary_conflicting_tied_copies_not_selected(network):
+    b,rows=fixture(network)
+    rows[0]=replace(rows[0],publication_status="Provisional")
+    altered=[replace(rows[0],value=D(150)),*rows[1:]]
+    r=select(compare(network,rows,[snapshot(b,rows,partial=True),snapshot(b,altered,partial=True)],DAY,NOW),b)
+    assert r["preliminary"]["reason"]=="edizione_ambigua"
+
+
+def test_preliminary_zero_program_and_qualified_lane_not_duplicated(network):
+    b,rows=fixture(network)
+    assert select(evaluate(network,b,rows),b)["preliminary"] is None
+    rows[0]=replace(rows[0],publication_status="Provisional")
+    rows[1]=replace(rows[1],value=D(0))
+    r=select(evaluate(network,b,rows),b)["preliminary"]
+    assert r["available"] and r["delta_pct"] is None and D(r["delta_gwh_d"])==130
