@@ -10,3 +10,7 @@ Baseline main 427b7e6a2c375f693f7aab34baa082b6a1a3559b. P7.4.5 PR #277 has succe
 - Existing one-period gross adverse cost proxy, not signed P&L, regulatory settlement, capital requirement, forecast probability or official physical shortage. No extra API, new packages, GME access or trading. UI retains existing panel and advanced controls, adds selectable uncertainty mode, model metadata and tail support messages. New result workspace version avoids stale schema. JSON export includes diagnostics.
 - The standalone Bayesian seasonal and Snam multivariate predictive models are not replaced in this phase. This adds Bayesian propagation of forecast-error uncertainty into scenario simulation, not new calibration of those models. Separate work needed for historical joint residual bootstrap/regime models, prospective risk backtesting, VaR exceptions/ES calibration, multi-period path exposure and verified market data.
 - Ten new synthetic parameterized cases plus adjusted existing UI smoke assertion. Tests and real-data validation not claimed until CI/independent evidence.
+
+## CI #634 follow-up
+
+CI #634 completed with 2 failed, 1921 passed and 1 skipped. Both failures were UI tests referencing the old risk_workspace_v2 key. The UI and three integration test modules now share RISK_WORKSPACE_KEY (v3); existing chart frequency, stress comparison, confidence switching and no-recompute assertions are unchanged. No mathematical algorithm, test threshold or release acceptance gate was changed. Full CI still required.
