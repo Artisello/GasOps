@@ -135,6 +135,7 @@ class OverviewStatus:
     programmed_actual: dict = field(default_factory=dict)
     revision_reconciliation: dict = field(default_factory=dict)
     storage_intelligence: dict = field(default_factory=dict)
+    operational_priorities: dict = field(default_factory=dict)
 
 
 def _stamp(value):
