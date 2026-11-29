@@ -51,6 +51,7 @@ def panel():
     with st.expander("Qualità e unità"):
         for w in saved["warnings"]:st.text(w)
         st.caption("Storicizzazione locale alla sessione, non archivio live. Le intestazioni incoerenti richiedono conferma della fonte. Nessun dato mancante è trattato come zero.")
+        st.caption("Line Pack effettivo/dichiarato: non usare automaticamente come giacenza fisica. SAS atteso, saldo contabile e Gas Stock non sono misure di linepack né sbilanciamento consuntivo.")
     family=st.selectbox("Pubblicazione",sorted(frame.family.unique()),key="native_family")
     subset=frame[frame.family==family]
     metric=st.selectbox("Metrica / zona / cluster",sorted(subset.metric.unique()),key="native_metric_"+family)

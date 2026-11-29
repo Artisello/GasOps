@@ -16,6 +16,8 @@ PRESET_REFERENCE = "https://energy-desk-two.vercel.app/data?commodity=natgas"
 # Candidate mapping from third-party catalogue; live identity must be checked.
 PRESETS = {"Mazara del Vallo (SRG, ingresso)": "IT-TSO-0001ITP-00093entry",
            "Melendugno (SRG, ingresso)": "IT-TSO-0001ITP-00008entry"}
+PRODUCTION_POINT="IT-TSO-0001PRD-00154entry"
+PRODUCTION_LABEL="Produzione immessa SRG · aggregato ENTSOG (da verificare)"
 INDICATORS = ("Physical Flow", "Nomination", "Renomination", "Allocation",
               "Firm Technical", "Firm Booked", "Firm Available")
 NAMES = dict(zip(INDICATORS, ("Flusso fisico", "Nomina", "Rinomina", "Allocazione",
@@ -295,3 +297,69 @@ def load_programmes(store,point,first,last,*,now=None,refresh=False):
     return retrieve(store,key=f"entsog-programmes-v1:{point}:{first}:{last}",name="ENTSOG programmes",
                     url=URL,parse=parser,ttl=timedelta(hours=2),refresh=refresh,params=params,
                     attempts=1,timeout=(5,30),diagnostics=True,max_bytes=2_000_000)
+
+
+def production_catalog_match(catalog):
+    """Exact identity from the retained official OPD extract, not national coverage."""
+    matches=[r for r in catalog.get("rows",()) if
+             "".join(str(r.get(k,"")) for k in ("operatorKey","pointKey","directionKey"))==PRODUCTION_POINT]
+    return (len(matches)==1 and matches[0].get("pointLabel")=="IT - Indigenous Production"
+            and matches[0].get("tSOCountry")=="IT"
+            and matches[0].get("pointType")=="Aggregated production point - TP"
+            and matches[0].get("hasData") is True and matches[0].get("isInvalid") is False
+            and PRODUCTION_POINT not in catalog.get("conflicts",()))
+
+
+def load_production_candidate(store,catalog,first,last,*,now=None):
+    """One explicit, bounded Physical Flow request, separate from the national balance."""
+    now=now or utc_now()
+    if not production_catalog_match(catalog):
+        raise SourceSchemaError("Identità aggregato produzione non verificata nel catalogo conservato.")
+    if not 0<=(last-first).days<14 or last>_last_completed(now):
+        raise SourceSchemaError("Produzione: seleziona da 1 a 14 giorni gas conclusi.")
+    from .italian_network_sources import parse_point_page,complete_point_pages
+    from types import SimpleNamespace
+    from .entsog_publication import classify
+    binding=SimpleNamespace(point_direction=PRODUCTION_POINT,infrastructure_id="")
+    params={**query_params(PRODUCTION_POINT,first,last),"indicator":"Physical Flow","limit":200,"offset":0}
+    def parser(text,when,*,cached=False,failed=False):
+        result=parse_point_page(text,binding,first,last,when,cached=cached,failed=failed)
+        if any(o.indicator!="Physical Flow" for o in result["records"]):
+            raise SourceSchemaError("Indicatore produzione inatteso.")
+        return result
+    page=retrieve(store,key=f"entsog-production-candidate-v1:{first}:{last}",name="ENTSOG produzione SRG",
+                  url=URL,parse=parser,params=params,ttl=timedelta(hours=12),attempts=1,
+                  timeout=(5,20),diagnostics=True,max_bytes=2_000_000)
+    at=page["acquired"]
+    if at.utcoffset() is None or at>now:
+        # now is the request start in the app; the real response can have a
+        # later acquisition timestamp. Check against the actual completion clock.
+        if at.utcoffset() is None or at>utc_now():
+            raise SourceSchemaError("Acquisizione produzione futura o senza offset.")
+    rows=[]
+    for i in range((last-first).days+1):
+        day=first+timedelta(days=i)
+        start,stop=_start(day),_start(day+timedelta(days=1))
+        candidates=[o for o in page["records"] if o.period_from<stop and o.period_to>start]
+        value=None;reason="missing_or_conflicting";status=None;published=None;source_id=None
+        if len(candidates)==1:
+            o=candidates[0]
+            status=classify(o.indicator,o.publication_status)
+            published=o.observed_at;source_id=o.source_id
+            try:
+                from .italian_network_sources import timestamp
+                t=timestamp(published)
+            except (ValueError,TypeError,AttributeError,SourceSchemaError):t=None
+            if (o.gas_day==day and (o.period_from,o.period_to)==(start,stop)
+                and o.quality_status=="valid" and o.value is not None and o.value>=0
+                and t is not None and stop<=t<=o.retrieved_at and status in ("confirmed","provisional")):
+                value=str(o.value);reason="candidate_only"
+        rows.append({"gas_day":str(day),"value_gwh_d":value,"publication_class":status,
+                     "published_at":published,"source_id":source_id,"reason":reason})
+    return {"point":PRODUCTION_POINT,"scope":"Aggregato ENTSOG SRG, copertura nazionale non verificata",
+            "source_url":SOURCE,"first":str(first),"last":str(last),"acquired":at.isoformat(),
+            "cached":bool(page["cached"]),"failed":bool(page["failed"]),
+            "pagination_verified":complete_point_pages({0:page}),
+            "payload_sha256":page["payload_sha256"],"national_qualified":False,
+            "rows":rows,"valid":sum(r["value_gwh_d"] is not None for r in rows),"expected":len(rows),
+            "reason_code":page.get("refresh_reason_code"),"http_status":page.get("refresh_http_status")}
