@@ -1,0 +1,57 @@
+"""Bounded polling heuristics, separate from data freshness and confirmation.
+
+Provider publication windows are not promises of a new usable observation.
+Never modify an acquisition timestamp or replace the manual refresh path.
+"""
+from datetime import datetime, time, timedelta, timezone
+
+from .gas_calendar import ROME
+
+CET = timezone(timedelta(hours=1))
+HOUR = timedelta(hours=1)
+
+
+def gie_publication_check(day):
+    """Daily 19:30 CET publication plus a conservative 30-minute buffer."""
+    return datetime.combine(day + timedelta(days=1), time(20), CET)
+
+
+def acer_publication_check(now):
+    """Most recent weekday 18:00 CET deadline plus 30 minutes; no holiday guessing."""
+    day = now.astimezone(CET).date()
+    slot = datetime.combine(day, time(18, 30), CET)
+    if slot > now:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return datetime.combine(day, time(18, 30), CET)
+
+
+def reusable(source, result, at, now, ttl):
+    """Only valid parsed cache can be reused; all extensions are bounded."""
+    age = now - at
+    if age < timedelta(0):
+        return False
+    if source == "arera":
+        prior = (now.astimezone(ROME).date().replace(day=1) - timedelta(days=1)).replace(day=1)
+        # Once the preceding month is present, allow one daily revision check.
+        return age < (24 * HOUR if prior.isoformat() in result.rows else ttl)
+    if source == "eurostat":
+        # Monthly submissions are due within 55 days, not a publication SLA.
+        # Poll more frequently near month end; retain a daily revision check.
+        return age < (ttl if now.astimezone(ROME).day >= 20 else 24 * HOUR)
+    if source == "acer":
+        slot = acer_publication_check(now)
+        expected = slot.date().isoformat()
+        present = any(row.get("date") == expected and row.get("eu") is not None
+                      for row in result.rows)
+        if present:
+            # No new scheduled weekday edition yet. Still bound revision checks.
+            return age < 72 * HOUR
+        if at < slot <= now:
+            return False
+        # Retry promptly only shortly after the expected release. A missing
+        # Friday edition must not cause two-hour polling throughout the weekend.
+        retry = min(ttl, 2 * HOUR) if now - slot < 6 * HOUR else ttl
+        return age < retry
+    return age < ttl

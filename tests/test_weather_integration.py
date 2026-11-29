@@ -46,3 +46,22 @@ def test_failure_keeps_history_and_never_promotes_old_outlook(monkeypatch):
     assert not w.outlook(state,NOW)
     monkeypatch.setenv("IGOR_WEATHER_ENABLED","0")
     assert not w.enabled({})
+
+
+def test_era5_daily_archive_is_not_reloaded_or_redated_with_outlook(monkeypatch):
+    monkeypatch.delenv("IGOR_WEATHER_ENABLED",raising=False)
+    monkeypatch.setattr(w,"utc_now",lambda:NOW)
+    mock=Mock(side_effect=lambda store,a,b,kind,**kw:(frame(a,b),NOW,False,False))
+    monkeypatch.setattr(w,"fetch",mock)
+    state={}
+    w.refresh(state,None,NOW)
+    w.refresh(state,None,NOW+timedelta(hours=6))
+    assert [call.args[3] for call in mock.call_args_list]==["era5","forecast","forecast"]
+    saved=state[w.STATE]
+    assert saved["attempts"]["era5"]==NOW
+    assert saved["attempts"]["forecast"]==NOW+timedelta(hours=6)
+    from gasops_app.source_health import session_health
+    rows=session_health(state,NOW+timedelta(hours=6))
+    assert next(r for r in rows if r["source"]=="Open-Meteo · ERA5")["attempt"]==NOW.isoformat()
+    w.refresh(state,None,NOW+timedelta(days=1))
+    assert [call.args[3] for call in mock.call_args_list][-2:]==["era5","forecast"]

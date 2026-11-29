@@ -364,3 +364,18 @@ def test_late_network_page_429_defers_remaining_points(provider,monkeypatch):
     assert saved["connections"]["network"]["reason_code"]=="rate_limit"
     assert saved["connections"]["network"]["partial"]
     assert not ops.plan(network,saved,NOW+timedelta(minutes=1),sources=("network","srg"))
+
+
+def test_automatic_gie_missing_day_waits_for_publication_but_manual_does_not(provider):
+    network,store,run=provider
+    run["inventory_gap"]=DAY
+    acquire(network,store,run,sources=("agsi","alsi"))
+    saved=ops.journal(store)
+    before=NOW+timedelta(minutes=16)
+    opts={"api_key":"fixture","sources":("agsi","alsi")}
+    assert not ops.plan(network,saved,before,**opts)
+    assert ops.plan(network,saved,before,first=DAY,last=DAY,**opts)
+    assert ops.plan(network,saved,before,force=True,**opts)
+    after=NOW.replace(hour=19)
+    work=ops.plan(network,saved,after,**opts)
+    assert len(work)==2 and all(a==b==DAY for _,_,_,a,b,_ in work)

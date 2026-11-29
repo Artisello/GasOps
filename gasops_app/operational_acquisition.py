@@ -72,6 +72,10 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     continue
                 ok = status[1]
                 observed = len(status)<3 or status[2]
+                if automatic and not force and source in ("agsi", "alsi") and day == closed and ok and not observed and at <= now:
+                    from .publication_refresh import gie_publication_check
+                    if now < gie_publication_check(day):
+                        continue
                 delay = (MANUAL_LIMIT if force else
                          RETRY if (not ok or not observed) and (not automatic or day>=cutoff) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)

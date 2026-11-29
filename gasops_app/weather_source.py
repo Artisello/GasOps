@@ -26,19 +26,36 @@ def refresh(state,store,now,*,force=False):
         return prior.get("note","")
     today=now.astimezone(ROME).date()
     saved={**prior,"attempted":now}
-    notes=[]
+    # ERA5 is daily reanalysis, while outlooks can change several times a day.
+    # A forecast refresh must not re-date the archive's attempted timestamp.
+    attempts=dict(prior.get("attempts",{}))
+    if "attempts" not in prior and attempted:
+        attempts={kind:attempted for kind in ("era5","forecast")}
+    notes=dict(prior.get("notes",{}))
+    if "notes" not in prior:
+        notes={kind:part for part in prior.get("note","").split("; ") for kind in ("era5","forecast")
+               if part.startswith(kind+" ·")}
     for kind,first,last in (("era5",today-timedelta(days=365),today-timedelta(days=7)),
                             ("forecast",today+timedelta(days=1),today+timedelta(days=7))):
+        item=prior.get(kind)
+        previous=attempts.get(kind)
+        if (kind=="era5" and not force and item and not item.get("failed") and previous
+                and previous<=now and previous.astimezone(ROME).date()==today):
+            continue
+        attempts[kind]=now
+        notes.pop(kind,None)
         try:
             frame,at,cached,failed=fetch(store,first,last,kind,refresh=force)
             if at.tzinfo is None or at>utc_now() or frame.empty or frame["hdd"].notna().sum()==0:
                 raise ValueError("Dati meteo non validi")
             saved[kind]={"frame":frame,"acquired":at,"cached":cached,"failed":failed}
-            if failed:notes.append(kind+" · cache dopo mancato aggiornamento")
+            if failed:notes[kind]=kind+" · cache dopo mancato aggiornamento"
         except (SourceUnavailable,ValueError,OSError,TypeError,KeyError):
             if kind in saved:saved[kind]={**saved[kind],"failed":True}
-            notes.append(kind+" · ultimo dato valido conservato, se presente")
-    saved["note"]="; ".join(notes)
+            notes[kind]=kind+" · ultimo dato valido conservato, se presente"
+    saved["attempts"]=attempts
+    saved["notes"]=notes
+    saved["note"]="; ".join(notes.values())
     state[STATE]=saved
     return saved["note"]
 
