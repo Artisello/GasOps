@@ -62,7 +62,7 @@ class TernaHTTPError(SourceUnavailable):
             429:"Limite richieste raggiunto; riprova dopo il ripristino della quota.",
         }
         super().__init__(f"Terna · {service}: HTTP {status}. "+hints.get(status,"Servizio non disponibile."),
-                         code="rate_limit" if status==429 else "access_denied" if status in (401,403) else "http_error",
+                         code="rate_limit" if status==429 else "access_denied" if status in (401,403) else "redirect_blocked" if 300<=status<400 else "http_error",
                          http_status=safe_http_status(status))
 
 
@@ -73,10 +73,11 @@ class TernaBatchError(SourceUnavailable):
     def __init__(self,notes,diagnostics):
         self.diagnostics=diagnostics
         failures=[r for r in diagnostics.values() if r["outcome"]=="failed"]
+        deferred=bool(diagnostics) and all(r["outcome"]=="deferred" for r in diagnostics.values())
         codes={r["reason_code"] for r in failures}
         statuses={r["http_status"] for r in failures}
         super().__init__(" · ".join(notes) or "Terna: nessun dato utilizzabile.",
-                         code=next(iter(codes)) if len(codes)==1 else "validation_or_unavailable",
+                         code="deferred" if deferred else next(iter(codes)) if len(codes)==1 else "validation_or_unavailable",
                          http_status=next(iter(statuses)) if len(statuses)==1 else None)
 
 
@@ -197,7 +198,7 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
                     raise SourceUnavailable("Terna: risposta superiore a 2 MB.",code="response_too_large")
             payload=json.loads(body.decode("utf-8-sig"))
     except requests.RequestException as error:
-        raise SourceUnavailable(f"Terna · {_SERVICES[url]}: connessione non riuscita.",**{"code":acquisition_diagnostic_fields(error)["reason_code"]}) from None
+        raise SourceUnavailable(f"Terna · {_SERVICES[url]}: connessione non riuscita.",code=acquisition_diagnostic_fields(error)["reason_code"]) from None
     except (UnicodeError,ValueError) as error:
         raise SourceUnavailable(f"Terna · {_SERVICES[url]}: risposta non valida.",code=acquisition_diagnostic_fields(error)["reason_code"]) from None
     if not isinstance(payload,dict):
