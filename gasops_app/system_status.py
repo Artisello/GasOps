@@ -139,6 +139,7 @@ class OverviewStatus:
     storage_intelligence: dict = field(default_factory=dict)
     operational_priorities: dict = field(default_factory=dict)
     cross_source_reconciliation: dict = field(default_factory=dict)
+    indicator_qualifications: dict = field(default_factory=dict)
 
 
 def _stamp(value):
