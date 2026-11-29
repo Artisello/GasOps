@@ -376,7 +376,8 @@ def _event_records(network, state, interruptions, day, now, policy):
         unresolved+=unknown
         # Current notices take precedence for the same source identity.
         # Older active-only editions cannot establish current active status.
-        current_ids={e["source_id"] for e in iip}
+        from .iip_view import project_messages
+        current_ids={r["message_id"] for r in project_messages(iip_result["messages"])} if iip_result else set()
         archived=tuple(e for e in archived if e["source_id"] not in current_ids)
     events,withheld=verified_events(network,(*iip,*archived,*(r for item in copies.values() for r in item["records"])),day,day,now)
     unresolved+=withheld+missing_values

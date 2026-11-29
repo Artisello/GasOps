@@ -54,3 +54,19 @@ def test_iip_denial_and_transient_errors_have_bounded_backoff():
     assert r.retry_delay({"outcome":"failed","reason_code":"timeout","failure_streak":3})==timedelta(hours=1)
     item={"period":str(NOW.date()),"at":NOW.isoformat(),"outcome":"failed","http_status":403}
     assert r.scoped_attempt({"event_attempts":{"iip":item}},"iip",NOW.date(),NOW)["next_retry_at"]==(NOW+timedelta(hours=6)).isoformat()
+
+
+
+def test_historical_notice_cannot_override_newer_revocation(monkeypatch):
+    from gasops_app import system_status as ss
+    from gasops_app import iip_view
+    network=load_network_assets()
+    historical={"historical_active_copy":True,"messages":[{"message_id":"fixture"}]}
+    current={"messages":[{"message_id":"fixture","status":"revoked"}],"acquired":NOW,
+             "request_from":str(NOW.date()),"request_to":str(NOW.date()+timedelta(days=7)),
+             "pagination_verified":True,"reported_total":1,"partial":False}
+    monkeypatch.setattr(ss,"iip_events",lambda network,item,*a: (({"source_id":"fixture"},),0) if item is historical else ((),0))
+    monkeypatch.setattr(iip_view,"project_messages",lambda messages:messages)
+    status=ss.build_status(network,(),{"gie_iip":{"result":current},"historical_iip_evidence":historical},NOW,gas_day=DAY)
+    assert status.event_monitoring["iip_historical_documented"]==0
+    assert status.event_monitoring["active_event_count"] is None
