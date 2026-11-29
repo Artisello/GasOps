@@ -73,6 +73,9 @@ def test_frozen_priority_projection_shared_and_archive_excluded():
     assert data["operational_priorities"]==live.operational_priorities
     report=project(live,before,NOW)
     assert report["operational_priorities"]==data["operational_priorities"]
+    missing=report["operational_priorities"]["missing_evidence"]
+    assert missing["unknown_comparisons"]>0 and missing["actionable_groups"]>0
+    assert all(g["id"].startswith("evidence:") for g in missing["rows"])
     run=SimpleNamespace(assumptions={KEY:report},findings=[],results={})
     assert len(priorities(run))==3
     assert freeze(status,NOW,"bundled_archive",p).operational_priorities=={}
