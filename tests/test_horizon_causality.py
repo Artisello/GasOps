@@ -44,7 +44,7 @@ def test_state_space_historical_evidence_survives_future_failure(monkeypatch,mod
             self.last=history.index[-1]
             self.n=0
         def predict(self,dates):
-            assert dates[0]==self.last+pd.Timedelta(days=1)
+            assert dates[0]==self.last+pd.Timedelta(1, unit="D")
             mode=control.get("mode")
             if self.final and mode=="final_predict" or not self.final and self.n==20 and mode=="later_predict":
                 raise ValueError("synthetic forecast failure")
