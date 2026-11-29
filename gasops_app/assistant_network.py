@@ -76,7 +76,7 @@ def collect_network(store, state, now, question, *, day=None):
         if measure.value is None:
             return missing
         qualification=classify(measure,last,now,"GWh/d")
-        hard={"wrong_day","wrong_unit","invalid_value","identity_unverified","acquisizione_non_verificata","pubblicazione_non_verificata","giorno_non_concluso","not_observed"}
+        hard={"wrong_day","wrong_unit","invalid_value","identity_unverified","acquisizione_non_verificata","pubblicazione_non_verificata","giorno_non_concluso","not_observed","constituent_chronology_unverified"}
         if hard.intersection(qualification["reasons"]):
             return {**missing,"qualification":qualification,"reason":"Misura incompatibile o cronologia non verificata."}
         if qualification["state"]=="stale":
