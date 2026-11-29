@@ -7,7 +7,7 @@ from .visuals import TEAL, BLUE, kpi_grid, plot, info
 from .terna_charts import comparison_bars, timeseries, day_label, acquisition_label
 
 from .terna_power import (ANNUAL_URL,CATALOG,PORTAL,GEN_DOC,LOAD_DOC,TOKEN_DOC,
-    annual_rows,credentials,latest_day,load_power,load_gas,paired,correlation,power_attempt)
+    annual_rows,credentials,latest_day,load_power,load_gas,paired,correlation,power_attempt,remember_previous_power)
 from .models import utc_now
 from .public_data import SourceUnavailable, SourceSchemaError
 from .session import database
@@ -156,6 +156,7 @@ def _daily():
                         gas=load_gas(database(),first,end,now=now)
                     except (SourceUnavailable,ValueError):
                         pass
+                remember_previous_power(st.session_state,st.session_state.get(STATE,{}).get("power"),now)
                 st.session_state[STATE]={"power":power,"gas":gas}
                 if archive:
                     from .terna_history import STATE as HISTORY,make_batch,merge

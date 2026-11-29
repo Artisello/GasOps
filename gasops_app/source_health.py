@@ -232,7 +232,8 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
     bundle=state.get(BUNDLES,{}).get(key)
     daily=key=="daily"
     end=closed_gas_day(now) if daily else now.astimezone(ROME).date().replace(day=1)-timedelta(days=1)
-    attempt=state.get(STATUS,{}).get("sources",{}).get(key)
+    attempts=state.get(STATUS,{}).get("sources",{})
+    attempt=attempts.get(key if daily else "arera" if field=="price_eur_mwh" else "eurostat")
     limit=end if daily else end.replace(day=1)
     default=dates(end) if daily else months(end)
     if bundle is None or bundle.origin.archive or bundle.origin.kind not in (Kind.LIVE,Kind.HISTORICAL) or bundle.origin.grain!=key:
@@ -277,21 +278,26 @@ def _arera_health(state,now,inspections):
         previous={**state,BUNDLES:{**state.get(BUNDLES,{}),"monthly":prior}}
     else:previous=state
     original=_bundle(previous,"monthly",now,"price_eur_mwh","ARERA · CMEM,m","Italia",inspections)
-    prices=state.get(PRICE_STATE)
-    if prices is None:return original
+    from .mensile import MONTHLY_PRICES
     end=(now.astimezone(ROME).date().replace(day=1)-timedelta(days=1)).replace(day=1)
-    vals={date.fromisoformat(k):v for k,v in prices.rows.items() if date.fromisoformat(k)<=end}
-    latest=max(vals,default=None)
+    candidates=[]
+    for price in (state.get(MONTHLY_PRICES),state.get(PRICE_STATE)):
+        if price is None or price.source.retrieved_at>now:continue
+        values={date.fromisoformat(k):v for k,v in price.rows.items() if date.fromisoformat(k)<=end}
+        if values:candidates.append((max(values),price.source.retrieved_at,price,values))
+    if not candidates:return original
+    latest,at,prices,vals=max(candidates,key=lambda x:x[:2])
     if latest is None:return original
     # Compare actual eligible period and acquisition, not Eurostat's timestamp.
     at=prices.source.retrieved_at
     if original["latest"] and original["acquired"] and (latest.isoformat(),at)<(original["latest"],stamp(original["acquired"])):
         return original
-    # A joint monthly refresh failure does not identify which provider failed.
     return {**row("ARERA · CMEM,m","Italia","Osservato",vals,months(latest),now,
-               acquired=at,cached=True,failed=prices.source.refresh_failed,age_limit=timedelta(days=93),period_limit=end,
-               note="Cache ufficiale ARERA indipendente dal bilancio Eurostat; ultimi 6 mesi disponibili"),
-            "restored_from_cache":True}
+               acquired=at,cached=prices.source.cached,failed=prices.source.refresh_failed,
+               attempt=state.get(STATUS,{}).get("sources",{}).get("arera"),
+               age_limit=timedelta(days=93),period_limit=end,
+               note="Serie ARERA indipendente dal bilancio Eurostat; ultimi 6 mesi disponibili"),
+            "restored_from_cache":prices is state.get(PRICE_STATE)}
 
 
 def _weather(state,now,kind):
@@ -387,13 +393,14 @@ def _terna_attempt(state,metric):
 
 def _terna(state,now,metric):
     from .live_sources import STATUS
-    from .terna_power import latest_day
+    from .terna_power import latest_day,PREVIOUS_POWER
     scoped=_terna_attempt(state,metric)
     attempt=scoped or state.get(STATUS,{}).get("sources",{}).get("terna")
     end=latest_day(now); expected=dates(end)
     from .briefing_market_sources import CACHE
     from .terna_acceptance import SNAPSHOT
-    candidates=(state.get("terna_power_v1",{}).get("power"),state.get(CACHE,{}).get("power"),state.get(SNAPSHOT))
+    candidates=(state.get("terna_power_v1",{}).get("power"),state.get(CACHE,{}).get("power"),state.get(SNAPSHOT),
+                state.get(PREVIOUS_POWER,{}).get(metric))
     item=None; vals={}; rank=None
     # Compare independently validated session snapshots. Never combine vintages
     # or use an explicit historical lookup to re-date the current coverage.
@@ -409,7 +416,7 @@ def _terna(state,now,metric):
                     if d not in expected:continue
                     if d in values and values[d]!=r["gwh"]:raise ValueError("Serie Terna discordante.")
                     values[d]=r["gwh"]
-            score=(max(values,default=date.min),len(values),acquired)
+            score=(len(values),max(values,default=date.min),acquired)
             if rank is None or score>rank:
                 item,vals,rank=candidate,values,score
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
@@ -465,6 +472,9 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
         operational_key="srg" if key=="daily" else key
         records=[("manual_source_batch",attempts.get(key)),
                  ("operational_source_window",journal.get(operational_key))]
+        if key=="monthly":
+            provider="arera" if name.startswith("ARERA") else "eurostat"
+            records=[("monthly_provider",attempts.get(provider))]
         if key in ("agsi","alsi"):
             platform="AGSI+" if key=="agsi" else "ALSI"
             saved=state.get(platform+"_IT",{})

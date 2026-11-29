@@ -88,6 +88,39 @@ def service_diagnostic(service,now,*,error=None,outcome="acquired",stage="servic
             "business_id":error.business_id if isinstance(error,TernaHTTPError) else None,**fields}
 
 
+PREVIOUS_POWER="terna_previous_metric_editions_v1"
+
+
+def remember_previous_power(state,power,now):
+    """Retain at most one coherent prior API edition per monitored metric in session."""
+    if not power:return
+    import math
+    from datetime import date
+    from .freshness import timestamp
+    end=latest_day(now);first=end-timedelta(days=13)
+    def score(p,metric):
+        if not p:return None
+        try:
+            at=timestamp(p["acquired"])
+            if at is None or at>now:return None
+            values={}
+            for r in p["rows"]:
+                if r["metric"]!=metric or r["gwh"] is None:continue
+                day=date.fromisoformat(r["gas_day"])
+                if not first<=day<=end or not 0<r["valid_slots"]==r["expected_slots"]:continue
+                if not math.isfinite(r["gwh"]) or r["gwh"]<0:return None
+                if day in values and values[day]!=r["gwh"]:return None
+                values[day]=r["gwh"]
+            return (len(values),max(values,default=date.min),at) if values else None
+        except (ValueError,TypeError,KeyError,AttributeError):return None
+    saved=dict(state.get(PREVIOUS_POWER,{}))
+    for metric in ("Thermal","load"):
+        old=score(saved.get(metric),metric);new=score(power,metric)
+        if new is not None and (old is None or new>old):
+            saved[metric]={**power,"rows":[dict(r) for r in power["rows"] if r["metric"]==metric]}
+    state[PREVIOUS_POWER]=saved
+
+
 def power_attempt(state,result=None,error=None):
     """Same safe diagnostics for manual acquisition and central refresh."""
     records=result.get("service_diagnostics") if result else getattr(error,"diagnostics",None)
