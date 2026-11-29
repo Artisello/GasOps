@@ -69,6 +69,25 @@ def matrix(case,*,reasons=None):
     """Reuse the availability arithmetic; expose only comparable shock deltas."""
     if case.mode!="PUBLIC" or any(i.classification not in ("OBSERVED","MODEL OUTPUT") for i in case.inputs):
         raise ValueError("Serve una base pubblica osservata senza ipotesi sostitutive")
+    # Defence in depth for callers other than the public-data adapter.
+    # A missing or unsuitable input remains missing; do not silently reuse
+    # exploratory stale/partial observations accepted by the manual engine.
+    start,stop=gas_day_bounds(case.gas_day)
+    excluded=dict(reasons or {})
+    accepted=[]
+    for i in case.inputs:
+        if (i.key not in (*case.entry_keys,*SECURITY_COMPONENTS)
+            or i.value is None or not i.complete or i.response_partial
+            or i.quality not in ("valid","fresh","observed","historical")
+            or i.unit!="GWh/d" or (i.period_from,i.period_to)!=(start,stop)
+            or stop>case.reference_time or i.retrieved_at is None
+            or i.retrieved_at>case.reference_time
+            or i.observed_at is not None and i.observed_at>i.retrieved_at):
+            excluded.setdefault(i.key,"base_non_qualificata")
+        else:accepted.append(i)
+    for k in (*case.entry_keys,*SECURITY_COMPONENTS):
+        if k not in {i.key for i in accepted}:excluded.setdefault(k,"misura_mancante")
+    case=case.model_copy(update={"inputs":tuple(accepted)})
     with localcontext() as ctx:
         ctx.prec=28
         base=scenario(case,SecurityStress(demand_pct=0))
@@ -107,5 +126,5 @@ def matrix(case,*,reasons=None):
                          "additional_storage_requirement":result["stress"]["additional_storage_requirement"]})
         return {"version":1,"gas_day":str(case.gas_day),"as_of":case.reference_time.isoformat(),
                 "classification":"MODEL OUTPUT","unit":"GWh/d","rows":rows,"coverage":base["coverage"],
-                "inputs":case.model_dump(mode="json"),"excluded":dict(reasons or {}),"limitation":LIMIT,
+                "inputs":case.model_dump(mode="json"),"excluded":excluded,"limitation":LIMIT,
                 "national_balance_certified":False}

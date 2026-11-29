@@ -10,7 +10,6 @@ import streamlit as st
 from .finance import SecurityStress, scenario, stress_configuration
 from .gas_calendar import gas_day_bounds, closed_gas_day
 from .gas_data import source_context
-from .balancing_cockpit import inventory_state
 from .balancing_charts import security_comparison
 from .italian_network import security_entries, security_scenario_case, point_direction_labels
 from .direction_ui import arrow_text
@@ -56,6 +55,9 @@ def _winter_matrix(network,context,bundled,state,status,now,failures):
                      hide_index=True,width="stretch")
         st.caption("Freddo: sensibilità assunta 2%/°C. Combinato: freddo −5 °C, ingressi −15%, GNL −20%, erogazione stoccaggi −20%.")
         st.caption(data["limitation"]+" I dati mancanti non sono sostituiti; contributo noto = somma parziale, non saldo.")
+        if data["excluded"]:
+            point_names={b.point_direction:b.expected_label for b in security_entries(network)}
+            st.caption("Input esclusi: "+" · ".join(LABELS.get(k,point_names.get(k,k)) for k in data["excluded"]))
         st.download_button("Scarica scenari invernali JSON",json.dumps(data,ensure_ascii=False,indent=2,default=str,allow_nan=False),
                            "igor-winter-scenarios.json","application/json",key="winter_scenario_export",on_click="ignore")
 

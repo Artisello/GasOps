@@ -276,6 +276,35 @@ def revision_reconciliation(status):
                            "igor-revision-reconciliation.json","application/json",key="revision_reconciliation_export",on_click="ignore")
 
 
+def storage_intelligence(status):
+    data=status.storage_intelligence
+    if not data or status.snapshot_scope=="bundled_archive":return
+    from decimal import Decimal
+    def fmt(v,signed=False):
+        return numero(Decimal(v),2,signed=signed) if v is not None else "N/D"
+    current=data["current"]
+    with st.expander("Stoccaggi e linepack · approfondimento"):
+        st.caption("AGSI+ Italia · giorno gas "+data_it(status.gas_day))
+        a,b,c=st.columns(3)
+        a.metric("Giacenza (TWh)",fmt(current["values"]["stock"]))
+        b.metric("Riempimento pubblicato (%)",fmt(current["values"]["fill"]))
+        c.metric("Δ giacenza D−7 (TWh)",fmt(data["stock_delta_d7_twh"],True))
+        st.caption("Capacità working gas: "+fmt(current["values"]["capacity"])+" TWh · Riempimento calcolato: "+fmt(current["fill_calculated_pct"])+"% · Δ D−1: "+fmt(data["stock_delta_d1_twh"],True)+" TWh")
+        st.caption("Prelievo netto calcolato (erogazione − iniezione): "+fmt(current["net_withdrawal_calculated_gwh_d"],True)+" GWh/d · media 7 giorni: "+fmt(data["net_mean_7d_gwh_d"],True)+" GWh/d · copertura "+str(data["net_days_qualified"])+"/7")
+        st.dataframe([{"Giorno gas":r["gas_day"],"Giacenza (TWh)":fmt(r["values"]["stock"]),
+                       "Riempimento (%)":fmt(r["values"]["fill"]),"Erogazione (GWh/d)":fmt(r["values"]["withdrawal"]),
+                       "Iniezione (GWh/d)":fmt(r["values"]["injection"]),
+                       "Netto calcolato (GWh/d)":fmt(r["net_withdrawal_calculated_gwh_d"],True),
+                       "Non qualificati":", ".join(r["issues"])} for r in data["rows"]],
+                     hide_index=True,width="stretch")
+        st.caption(data["limitation"])
+        st.markdown("**Linepack fisico · N/D**")
+        st.caption(data["linepack"]["reason"]+" Per le stime pubblicate e il controllo manuale ΔLPC, consulta Mercato e previsioni → Dati operativi e stoccaggi → Jarvis.")
+        payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
+        st.download_button("Scarica analisi stoccaggi JSON",json.dumps(payload,ensure_ascii=False,indent=2),
+                           "igor-storage-linepack.json","application/json",key="storage_intelligence_export",on_click="ignore")
+
+
 def attention(status, network, open_point, *, compact=False):
     with st.container(key="system_operational_attention"):
         st.subheader("Attenzione operativa")

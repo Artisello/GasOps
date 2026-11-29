@@ -79,3 +79,14 @@ def test_qualified_adapter_requires_confirmed_complete_point(publication,partial
     assert (b.point_direction in {i.key for i in case.inputs})==expected
     assert (b.point_direction not in reasons)==expected
     assert "production" in reasons
+
+
+@pytest.mark.parametrize("changes",[{"quality":"stale"},{"response_partial":True},{"complete":False},
+    {"observed_at":NOW}])
+def test_direct_matrix_withholds_unsuitable_inputs(changes):
+    case=fixture()
+    case=case.model_copy(update={"inputs":tuple(i.model_copy(update=changes) if i.key=="storage" else i for i in case.inputs)})
+    data=matrix(case)
+    r=row(data,"combined")
+    assert r["increment"] is None and r["known_increment"]==31
+    assert data["excluded"]["storage"]=="base_non_qualificata"
