@@ -22,6 +22,7 @@ GME="GME"
 MASE="MASE · UNMIG"
 TTF_QUOTE="TTF · quotazione diretta"
 PSV_QUOTE="PSV · quotazione diretta"
+GAS_SPOT="Gas · quotazione spot non specificata"
 ELECTRIC_PRICE="Elettricità · prezzo all’ingrosso"
 MARKET=(MONTHLY,DAILY)
 LABELS={MONTHLY:"Eurostat",DAILY:"ENTSOG",PRICE:"ARERA",WEATHER:"Open-Meteo",
@@ -217,7 +218,13 @@ def requested_sources(question):
     psv_quote=psv and (not arera or direct and not re.search(r"\b(?:media|medio|mensil\w*)\b",question))
     if (price or ttf_quote or psv_quote) and DAILY in names and not re.search(r"entsog|preliev|consum|domanda",question):
         names.remove(DAILY)
-    if arera or (price and not (acer or gme or ttf_quote or psv_quote)):
+    generic_spot=price and not (arera or acer or gme or ttf_quote or psv_quote) and bool(
+        re.search(r"\b(?:gas|metano)\b",question) and
+        (direct or re.search(r"\b(?:giornalier\w*|oggi|ieri|domani|attual\w*)\b",question)
+         or query_day(question) is not None))
+    if generic_spot:
+        names.append(GAS_SPOT)
+    if arera or (price and not (acer or gme or ttf_quote or psv_quote or generic_spot)):
         names.append(PRICE)
     if acer:
         names.append(ACER)
@@ -355,6 +362,7 @@ def complete_requirements(public,requested):
                 ELECTRIC_PRICE:"Prezzi elettrici all’ingrosso non integrati nelle evidenze inviate al modello. PUN Index GME consultabile localmente. Terna misura energia, non prezzi; CMEM,m, PSV e ACER GNL riguardano il gas.",
                 TTF_QUOTE:"Quotazione TTF diretta non integrata. Il differenziale GNL–TTF ACER non è il prezzo TTF.",
                 PSV_QUOTE:"Quotazione PSV spot o derivata non integrata. CMEM,m ARERA è un riferimento mensile, non il prezzo spot.",
+                GAS_SPOT:"Quotazione spot non integrata per prodotto e mercato richiesti. Indica PSV, TTF o IGI; IGI e parametri GME sono consultabili localmente. CMEM,m ARERA non è un prezzo giornaliero.",
             }
             public[key]={"source":LABELS.get(key,key),"status":"unavailable",
                          "reason":reasons.get(key,"Fonte non disponibile per questa analisi o disattivata.")}
