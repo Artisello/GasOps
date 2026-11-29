@@ -366,11 +366,19 @@ def _inventory(state,now,platform,field,name):
     return result
 
 
+def _terna_attempt(state,metric):
+    from .terna_power import POWER_DIAGNOSTICS
+    records=state.get(POWER_DIAGNOSTICS,{})
+    return records.get("Actual Generation" if metric=="Thermal" else "Total Load") or records.get("OAuth")
+
+
 def _terna(state,now,metric):
     from .live_sources import STATUS
-    attempt=state.get(STATUS,{}).get("sources",{}).get("terna")
+    from .terna_power import latest_day
+    scoped=_terna_attempt(state,metric)
+    attempt=scoped or state.get(STATUS,{}).get("sources",{}).get("terna")
     item=state.get("terna_power_v1",{}).get("power")
-    end=closed_gas_day(now); expected=dates(end)
+    end=latest_day(now); expected=dates(end)
     vals={}
     if item:
         for r in item["rows"]:
@@ -380,8 +388,8 @@ def _terna(state,now,metric):
                 vals[d]=r["gwh"]
     return row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
                vals,expected,now,acquired=item["acquired"] if item else None,
-               review=bool(item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
-               attempt=attempt,period_limit=end,note="Solo giorni con tutti gli intervalli; aggregazione gas-day sperimentale")
+               review=bool(not scoped and item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
+               attempt=attempt,period_limit=end,note="Solo giorni con tutti gli intervalli; ultimo giorno atteso D−2; aggregazione gas-day sperimentale")
 
 
 def _acer(state,now):
@@ -446,7 +454,10 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
                               "no_observation" if saved.get("outcome")=="no_observation" or r.get("no_observation") else
                               "failed" if saved.get("error") or r.get("failed") else
                               "cached" if r.get("cached") else "completed_unverified"}))
-        if key in ("terna","acer"):
+        if key=="terna" and (scoped:=_terna_attempt(state,"Thermal" if name.endswith("termica") else "load")):
+            records=[("terna_service",scoped)]
+            rows[-1]["terna_service_diagnostic"]=scoped
+        elif key in ("terna","acer"):
             at=state.get("terna_power_attempt_v1" if key=="terna" else "acer_lng_attempt_v1")
             if at:records.append(("dedicated_view_request",{"at":at,"outcome":"completed_unverified"}))
         if key=="weather":
