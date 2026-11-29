@@ -2,6 +2,8 @@
 
 from pathlib import Path
 from importlib import import_module
+import logging
+import sqlite3
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -77,4 +79,17 @@ def application(demo=True):
 
 
 from gasops_app.access import demo_layout
-application(demo=demo_layout())
+try:
+    application(demo=demo_layout())
+except sqlite3.OperationalError as error:
+    # Preserve the existing file, cache, history and budget. Do not retry
+    # transactions or fall back to another database with a fresh quota.
+    code=getattr(error,"sqlite_errorcode",None)
+    primary=code & 255 if isinstance(code,int) else None
+    busy=primary in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED)
+    logging.getLogger(__name__).warning("SQLite operation failed: code=%s",getattr(error,"sqlite_errorname","UNKNOWN"))
+    st.warning("Database temporaneamente occupato." if busy else "Database locale non disponibile.")
+    st.caption("Nessuna ricostruzione automatica del database. Riprova; se persiste, controlla il codice SQLite nei log dell’app.")
+    if st.button("Riprova",key="sqlite_retry"):
+        st.rerun()
+    st.stop()
