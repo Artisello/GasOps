@@ -17,7 +17,8 @@ from .market import demand_trend_question, demand_readout
 from .assistant_sources import citation_requirements, missing_citations, query_day
 from .supervisor import Call, Tool, ModelUnavailable
 from .ai_response import (model_context, parse_sections, SECTION_TITLES, reference_index,
-                          normalize_references, verify_measurements, InvalidSynthesis, briefing_schema)
+                          normalize_references, verify_measurements, InvalidSynthesis, briefing_schema,
+                          deduplicate_synthesis_evidence)
 
 SYSTEM = """You are the I.G.O.R. supervisor for read-only analytical screening. Write explanations in Italian. Select only tools
 needed for the request and only use scenario adjustments expressly given by the operator. The tools
@@ -232,6 +233,9 @@ class CompatibleReasoner:
         self.calls = 0
         self.usage_reports = []
         self.request_bytes = 0
+        self.synthesis_evidence_bytes = 0
+        self.synthesis_evidence_saved_bytes = 0
+        self.synthesis_preparations = 0
         self.provider_elapsed_ms = 0
         self._provider_attempts=[]
         self._last_provider_response=None
@@ -424,6 +428,10 @@ class CompatibleReasoner:
     def usage_summary(self):
         out={"calls":self.calls,"reported_calls":len(self.usage_reports),"request_bytes":self.request_bytes,
              "format_retries":self.format_retries,"provider_elapsed_ms":self.provider_elapsed_ms}
+        if self.synthesis_preparations:
+            out.update(synthesis_preparations=self.synthesis_preparations,
+                       synthesis_evidence_bytes=self.synthesis_evidence_bytes,
+                       synthesis_evidence_saved_bytes=self.synthesis_evidence_saved_bytes)
         if self.provider_blocked:out["provider_blocked"]=self.provider_blocked
         if self.fallback_attempts:out["fallback_attempts"]=self.fallback_attempts
         if self.fallback_successes:out["fallback_responses"]=self.fallback_successes
@@ -573,7 +581,16 @@ class CompatibleReasoner:
                  "public_operational_context":public,"reference_ids":codes}
         if day:
             payload["requested_day"]=day.isoformat()
-        evidence=json.dumps(payload,ensure_ascii=False,separators=(",",":"),allow_nan=False)
+        def encode(data):
+            return json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
+        original_size=len(encode(payload).encode("utf-8"))
+        allowed,public=deduplicate_synthesis_evidence(allowed,public)
+        payload.update(verified_tool_results=allowed,public_operational_context=public)
+        evidence=encode(payload)
+        reduced_size=len(evidence.encode("utf-8"))
+        self.synthesis_preparations+=1
+        self.synthesis_evidence_bytes+=reduced_size
+        self.synthesis_evidence_saved_bytes+=original_size-reduced_size
         target=1350 if executive else 650 if narrow else min(1600,600+150*len(required))
         # The provider completion cap already bounds the response. A stricter
         # editorial target should not discard an otherwise valid answer.
