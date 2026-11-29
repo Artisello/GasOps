@@ -9,7 +9,7 @@ import streamlit as st
 from .italiano import data_it, numero
 from .system_status import StatusPolicy
 from .visuals import chip, kpi_grid, local_time
-from .freshness import measure_evidence, label as freshness_label
+from .freshness import measure_evidence, label as freshness_label, timestamp
 from .models import utc_now
 from .operational_snapshot import state_export,quality_export
 from .direction_ui import arrow_text
@@ -150,6 +150,12 @@ def balance(status, *, compact=False):
             st.caption(f"Copertura ENTSOG verificata: {status.event_coverage.valid}/{status.event_coverage.expected} punti/direzioni. Copertura non nazionale.")
             m=status.event_monitoring
             st.caption(f"Tentativi ENTSOG registrati: {m.get('entsog_attempted',0)}/{status.event_coverage.expected}")
+            gaps=[r for r in m.get("entsog_points",[]) if r["state"]!="complete"]
+            if gaps:
+                st.dataframe([{"Punto":r["label"],"Direzione":r["direction"],"Diagnosi":r["diagnosis"],
+                               "HTTP":(r["attempt"] or {}).get("http_status"),
+                               "Prossimo tentativo":local_time(timestamp(r["next_retry_at"]))} for r in gaps],
+                             hide_index=True,width="stretch")
             st.caption("IIP · giorno selezionato: "+m.get("iip_status","unavailable")+" · richiesta attiva: "+m.get("iip_query_status","unavailable")+" · non totale nazionale.")
             if m.get("iip_window_covers_gas_day") is False:
                 st.caption("IIP · finestra richiesta non verificata per "+str(m.get("iip_required_from"))+" → "+str(m.get("iip_required_to"))+

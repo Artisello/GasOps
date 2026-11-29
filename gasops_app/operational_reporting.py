@@ -90,6 +90,8 @@ def project(status,previous,now):
             "quality":[_alert(f) for f in status.attention if f.category=="quality"][:MAX_ALERTS],
             "events":{"status":monitoring.get("status","unavailable"),
                       "valid":status.event_coverage.valid,"expected":status.event_coverage.expected,
+                      "entsog_gaps":[{"label":r["label"],"direction":r["direction"],"state":r["state"],"reason":r["diagnosis"]}
+                                     for r in monitoring.get("entsog_points",[]) if r["state"]!="complete"],
                       "iip_status":monitoring.get("iip_status","unavailable"),
                       "iip_query_status":monitoring.get("iip_query_status","unavailable"),
                       "iip_window_covers_gas_day":monitoring.get("iip_window_covers_gas_day"),
@@ -219,7 +221,11 @@ def priorities(run):
         else:
             result.append("Completare e verificare le componenti del bilancio mancanti o non confrontabili.")
     if data.get("events",{}).get("status")!="complete_mapped_scope":
-        result.append("Verificare copertura ENTSOG e avvisi IIP; non inferire assenza di eventi.")
+        gaps=data.get("events",{}).get("entsog_gaps",[])
+        if gaps:
+            result.append("ENTSOG · "+gaps[0]["label"]+" ("+gaps[0]["direction"]+"): "+gaps[0]["reason"]+". Verificare anche IIP; non inferire assenza di eventi.")
+        else:
+            result.append("Verificare copertura ENTSOG e avvisi IIP; non inferire assenza di eventi.")
     if data.get("attention"):
         result.append("Controllare le evidenze degli scostamenti e degli avvisi pubblicati, senza dedurre cause non documentate.")
     forecast=run.results.get(Agent.FORECAST)
