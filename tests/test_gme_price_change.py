@@ -37,3 +37,43 @@ def test_movement_is_separate_from_metadata():
     assert 'class="gas-price-change rose"' in markup
     assert markup.index("↑ +2,500")<markup.index("25 nov 2026")
     assert "gas-price-change" not in _kpi_markup("Old",1,"u","metadata")
+
+
+@pytest.mark.parametrize("case,expected",[
+    ("window","outside_window"),("day","missing_day"),("scope","scope_mismatch"),
+    ("duplicate","ambiguous"),("null","missing_measure"),("invalid","invalid_measure"),
+    ("valid","available"),
+])
+def test_previous_price_diagnostic(case,expected):
+    from gasops_app.gme_briefing import previous_price
+    current=row(DAY,"96")
+    previous=row(DAY-timedelta(days=1),"93")
+    item={"first":DAY-timedelta(days=2),"last":DAY,"rows":[current,previous]}
+    if case=="window":item["first"]=DAY
+    elif case=="day":item["rows"].pop()
+    elif case=="scope":previous["Product"]="Other"
+    elif case=="duplicate":item["rows"].append(previous.copy())
+    elif case=="null":previous["Price"]=None
+    elif case=="invalid":previous["Price"]=D("NaN")
+    value,status=previous_price(item,current,"Price",DAY,"igi")
+    assert status==expected
+    assert value==(D("93") if expected=="available" else None)
+
+
+def test_srg_minimum_missing_does_not_hide_other_valid_price_changes(monkeypatch):
+    from gasops_app import gme_market_page as page
+    from datetime import datetime,timezone
+    previous={"FlowDate":str(DAY-timedelta(days=1)),"MinSaleSRGPrice":None,
+              "MaxPurchaseSRGPrice":D("94"),"WeightedAveragePrice":D("90")}
+    current={"FlowDate":str(DAY),"MinSaleSRGPrice":D("81.5"),
+             "MaxPurchaseSRGPrice":D("95"),"WeightedAveragePrice":D("91")}
+    item={"first":DAY-timedelta(days=1),"last":DAY,"rows":[previous,current],
+          "acquired":datetime(2026,11,26,12,tzinfo=timezone.utc)}
+    monkeypatch.setattr(page,"snapshot",lambda kind,**kwargs:item if kind=="prices" else None)
+    diagnostics=[]
+    cards=page._prices(DAY,include_extremes=True,diagnostics=diagnostics)
+    assert len(cards)==3
+    assert cards[-1][1]==D("81.5")
+    assert cards[-1][-1]==("D−1 non disponibile","neutral")
+    assert cards[0][-1][1]==cards[1][-1][1]=="up"
+    assert diagnostics==[("Minimo vendita SRG","giorno presente, misura assente nella risposta")]
