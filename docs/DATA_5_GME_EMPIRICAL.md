@@ -1,0 +1,7 @@
+# DATA.5 — Empirical GME validation
+
+Evaluate the selected IGI product in the existing authorized private session only. Reuse original API windows and archive integrity checks; conflicting or invalid windows suspend evaluation. Original consecutive-day movements are dated; no forward fill, resampling, other product or missing-value substitution.
+
+Fixed trailing 90 calendar target days, each scored using a rolling preceding 180 calendar days of movements. Require at least 144 observed training changes per target and 72 common scored targets out of 90. No holdout model selection. Compare the historical median change with the zero-change benchmark on identical targets, report MAE, gain when baseline MAE is nonzero, inclusive 80% interval coverage, lower/upper violations, width and interval score. These are engineering screening rules, not a significance test. Evaluation can run with incomplete coverage if these thresholds and integrity checks pass; missing days are visible. All results remain local; no new API calls, persistence, external AI or exports.
+
+This is retrospective latest-copy analysis, not a point-in-time backtest: source revisions available at each historical origin are not known. No proof of profitability, model superiority, VaR/ES calibration or operational suitability. Existing EVT screening remains separate. Live empirical results require acquisition of the actual private GME history in the application. Eight synthetic cases; CI required.
