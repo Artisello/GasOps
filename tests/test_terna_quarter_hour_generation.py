@@ -36,9 +36,14 @@ def test_quarter_hour_energy_and_dst(day,slots):
     assert thermal["gwh"] == Decimal("0.5")*slots
     item = {"rows":rows,"first":day,"last":day,"acquired":NOW.isoformat()}
     assert acceptance._coverage(item,"Thermal",day,day)["valid"] == 1
-    batch = history.make_batch(item,NOW)
-    assert batch["rows"][0]["slots"] == slots
-    assert history.parse(history.export([batch]).encode(),NOW) == [batch]
+    assert not power.quantity_usable(thermal)
+    assert power.quantity_diagnostic(rows)["generation_quarter_hour_days_pending"]==1
+    with pytest.raises(ValueError):
+        history.make_batch(item,NOW)
+    # Old archives can be retained without silently modifying their quantities.
+    legacy={"day":str(day),"metric":"Thermal","slots":slots,"gwh":float(thermal["gwh"])}
+    assert not power.quantity_usable(legacy)
+    assert power.paired(rows,{str(day):100})==[]
 
 
 def test_hourly_history_still_valid():
@@ -46,6 +51,7 @@ def test_hourly_history_still_valid():
     rows=power.parse_power(payload(generation(day,60)),"generation",day,day)
     assert rows[0]["expected_slots"]==24
     assert rows[0]["gwh"]==Decimal("12")
+    assert power.quantity_usable(rows[0])
 
 
 def test_no_hourly_downgrade_on_sparse_quarter_hour_batch():
@@ -77,6 +83,7 @@ def test_probe_accepts_five_complete_quarter_hour_categories(monkeypatch):
     result=diag.probe("id","secret","Actual Generation",now=NOW)
     assert result["status"]=="HTTP 200"
     assert result["coverage"]=={"day":str(day),"valid":5,"expected":5}
+    assert result["quantity_diagnostic"]["generation_quarter_hour_days_pending"]==1
 
 
 def test_wrong_grid_still_rejected():
@@ -85,3 +92,14 @@ def test_wrong_grid_still_rejected():
     with pytest.raises(power.TernaTimestampError):
         power.parse_power(payload(raw+[dict(raw[0],date="2026-11-28 06:05:00")]),
                           "generation",day,day)
+
+
+def test_quarter_hour_generation_not_sent_to_ai_but_load_preserved():
+    from gasops_app.briefing_market_sources import power_context
+    day=power.latest_day(NOW)
+    rows=power.parse_power(payload(generation(day)),"generation",day,day)
+    rows.append({"gas_day":str(day),"metric":"load","gwh":775.235,"valid_slots":96,"expected_slots":96})
+    result=power_context({"rows":rows,"acquired":NOW.isoformat()},NOW)
+    assert set(result["values"])=={"load"}
+    assert result["quality_review"]
+    assert "base quantitativa non verificata" in result["limitation"]
