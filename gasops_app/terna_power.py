@@ -364,24 +364,50 @@ def expected_slot_counts(day,metric):
     return (seconds//3600,seconds//900) if metric in SOURCES else (seconds//900,)
 
 
-def quantity_usable(row):
-    """Quarantine quarter-hour generation sums until unit basis is corroborated.
+# Empirical validation: national Terna exports, gas days 1–28 Nov 2026.
+# This is not a provider-certified field definition. Do not silently
+# upgrade old aggregates or apply this factor twice.
+GENERATION_BASIS_V1="terna_qh_hour_equivalent_2026_11_v1"
 
-    Both current rows and legacy archive rows carry the slot count. Do not
-    reinterpret stored quantities or infer a factor from the load alone.
-    """
+
+def quantity_usable(row):
+    """Only tagged, complete corrected quarter-hour quantities are usable."""
     if row.get("metric") not in SOURCES:
         return True
     slots=row.get("expected_slots",row.get("slots"))
-    return type(slots) is int and 0<slots<=25
+    if isinstance(slots,bool) or not isinstance(slots,int):
+        return False
+    if row.get("quantity_basis")==GENERATION_BASIS_V1:
+        try:
+            day=date.fromisoformat(row.get("gas_day",row.get("day")))
+            return (slots==max(expected_slot_counts(day,row["metric"]))
+                    and row.get("valid_slots",slots)==slots and row.get("gwh") is not None)
+        except (ValueError,TypeError,KeyError):
+            return False
+    # Unknown version, missing cadence, or unmarked old quartorary sum.
+    return row.get("quantity_basis") is None and 0<slots<=25
 
 
 def quantity_diagnostic(rows):
     pending={r["gas_day"] for r in rows if r.get("metric") in SOURCES
              and not quantity_usable(r) and r.get("gwh") is not None}
+    corrected={r["gas_day"] for r in rows if r.get("metric") in SOURCES
+               and r.get("quantity_basis")==GENERATION_BASIS_V1 and quantity_usable(r)}
     return {"generation_quarter_hour_days_pending":len(pending),
-            "quarter_hour_generation_basis":"unverified",
-            "factor_applied":False}
+            "generation_quarter_hour_days_corrected":len(corrected),
+            "quarter_hour_generation_basis":GENERATION_BASIS_V1 if corrected else "unverified",
+            "factor_applied":bool(corrected),
+            "provider_definition_confirmed":False}
+
+
+def raw_generation_sum(row):
+    """Recover the original sum for the comparison tool, never for analysis."""
+    value=row["gwh"]
+    if row.get("quantity_basis")==GENERATION_BASIS_V1:
+        if not quantity_usable(row):raise ValueError("Base quantitativa non valida.")
+        return Decimal(str(value))*4
+    if row.get("quantity_basis") is not None:raise ValueError("Base quantitativa sconosciuta.")
+    return value
 
 
 def parse_power(payload,kind,first,last):
@@ -441,10 +467,14 @@ def parse_power(payload,kind,first,last):
                     if val is not None:
                         values.append(val)
             value=sum(values,Decimal(0)) if len(values)==expected else None
+            basis={}
             if value is not None and kind=="load":
                 value*=Decimal("0.00025") # MW × 0.25 h / 1000
+            elif value is not None and kind=="generation" and step==15:
+                value*=Decimal("0.25") # empirical hourly-equivalent basis, Nov 2026
+                basis={"quantity_basis":GENERATION_BASIS_V1}
             result.append({"gas_day":day.isoformat(),"metric":field,"gwh":value,
-                           "valid_slots":len(values),"expected_slots":expected})
+                           "valid_slots":len(values),"expected_slots":expected,**basis})
     if not any(r["gwh"] is not None for r in result):
         raise SourceSchemaError("Terna: nessuna serie giorno gas completa.")
     return result
