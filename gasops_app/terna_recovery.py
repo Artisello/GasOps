@@ -61,6 +61,8 @@ def acquire(client,secret,work,*,clock=utc_now):
             except (ValueError,TypeError,KeyError,OSError,RuntimeError) as error:
                 row.update(acquisition_diagnostic_fields(error))
                 diagnostics=getattr(error,"diagnostics",{}) or {}
+            if kind=="forward" and diagnostics:
+                row["service_diagnostics"]=diagnostics
             for service,d in diagnostics.items():
                 if kind=="power":service_records[service]=d
                 if d.get("outcome")=="failed":
