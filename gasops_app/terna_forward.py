@@ -398,6 +398,57 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
     return validate({"acquired":clock().isoformat(),"first":str(first),"last":str(last),"session":SESSION,"rows":rows}),notes
 
 
+
+def probe_next_civil(client,secret,day,now=None,clock=utc_now):
+    """Explicit, independent same-day query. No archive or forecast splicing.
+
+    Return sanitized evidence plus local civil previews only. A 200 response
+    with data for another date is not evidence that the requested day exists.
+    """
+    now=now or utc_now()
+    target=day+timedelta(days=1)
+    if not now.astimezone(ROME).date()<=target<=now.astimezone(ROME).date()+timedelta(days=2):
+        raise ValueError("Il giorno civile successivo deve essere fra oggi e D+2.")
+    result={"schema_version":1,"checked_at":now.isoformat(),"requested_civil_day":str(target),
+            "query_mode":"same_day_bounds","session":SESSION,"services":{},
+            "operational_certification":False,"archive_modified":False}
+    previews={}
+    try:token=get_token(client,secret)
+    except SourceUnavailable as error:
+        result["services"]["OAuth"]=service_diagnostic("OAuth",now,error=error,
+            outcome="deferred" if error.diagnostic_code=="deferred" else "failed",stage="oauth")
+        return result,previews
+    params={"dateFrom":target.strftime("%d/%m/%Y"),"dateTo":target.strftime("%d/%m/%Y"),"sessionType":SESSION}
+    for kind,url in (("load",LOAD),("wind",WIND)):
+        service="Load Forecast" if kind=="load" else "Wind Production Forecast"
+        evidence={};preview=[];response_ok=False
+        error=None
+        try:
+            payload=_json_request("GET",url,params=params,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+            response_ok=True
+            acquired=clock()
+            try:
+                parse(payload,kind,target,target,acquired,evidence=evidence,civil_preview=preview)
+            except SourceSchemaError as exc:
+                # The native wind parser deliberately does not produce
+                # operational rows even when its civil preview is usable.
+                error=exc
+            if preview:
+                previews[kind]={"acquired":acquired.isoformat(),"rows":preview}
+        except (SourceUnavailable,ValueError,TypeError,KeyError) as exc:
+            error=exc
+        outcome="acquired" if preview else "partial" if response_ok and error is None else "failed"
+        record=service_diagnostic(service,now,outcome=outcome,error=error if not preview else None)
+        if response_ok:record["http_status"]=200
+        record["civil_preview_available"]=bool(preview)
+        if evidence:record["forecast_diagnostic"]=evidence
+        result["services"][service]=record
+        if isinstance(error,TernaHTTPError) and error.status in (401,429):
+            if kind=="load":result["services"]["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
+            break
+    return result,previews
+
+
 def paired(batch):
     by={}
     for r in batch["rows"]:by.setdefault(r["day"],{})[r["metric"]]=r["gwh"]
