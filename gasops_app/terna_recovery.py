@@ -66,7 +66,7 @@ def acquire(client,secret,work,*,clock=utc_now,reuse=True):
             if kind=="forward" and diagnostics:
                 row["service_diagnostics"]=diagnostics
             for service,d in diagnostics.items():
-                if kind=="power":service_records[service]=d
+                if kind=="power" and queried:service_records[service]=d
                 if d.get("outcome")=="failed":
                     row["reason_code"]=d.get("reason_code") or row["reason_code"]
                     row["http_status"]=d.get("http_status") or row["http_status"]
