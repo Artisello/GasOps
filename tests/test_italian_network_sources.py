@@ -293,3 +293,38 @@ def test_partial_diagnostics_roundtrip_and_legacy(binding):
     assert src.decode_snapshot(raw).partial_reasons==s.partial_reasons
     legacy=json.loads(raw);legacy.pop("partial_reasons")
     assert src.decode_snapshot(legacy).partial_reasons==()
+
+
+def test_repeated_full_page_cannot_certify_total(monkeypatch,binding):
+    calls=[]
+    rows=[row(binding,id=f"fixture-{i}") for i in range(200)]
+    def fake(store,**kw):
+        offset=kw["params"]["offset"]
+        calls.append(offset)
+        return kw["parse"](json.dumps({"operationalData":rows if offset==0 else list(reversed(rows)),
+            "meta":{"offset":offset,"count":200,"total":400}}),NOW)
+    monkeypatch.setattr(src,"retrieve",fake)
+    result=src.load_point(None,binding,DAY,DAY,now=NOW)
+    assert result.partial and "pagination_unverified" in result.partial_reasons
+    assert result.acquisition_mode=="cache_or_incomplete"
+    assert "ENTSOG · paginazione: record ripetuti" in result.warnings
+    assert result.records[0].value==2
+    assert calls==[0,200,400] or calls==[0,200]
+
+
+def test_short_page_total_discrepancy_keeps_documentary_value(binding):
+    page=src.parse_point_page(json.dumps({"operationalData":[row(binding)],
+        "meta":{"offset":0,"count":1,"total":2}}),binding,DAY,DAY,NOW)
+    assert src.pagination_evidence({0:page})=={"status":"short_page_total_mismatch","received":1,
+        "unique_records":1,"duplicates":0}
+    assert not src.complete_point_pages({0:page})
+    assert page["records"][0].value==2
+
+
+def test_identical_rows_inside_one_page_are_not_complete(binding):
+    item=row(binding)
+    page=src.parse_point_page(json.dumps({"operationalData":[item,item],
+        "meta":{"count":2,"total":2,"offset":0}}),binding,DAY,DAY,NOW)
+    assert src.pagination_evidence({0:page})["duplicates"]==1
+    assert not src.complete_point_pages({0:page})
+    assert src.page_manifest({0:page})[0]["unique_records"]==1
