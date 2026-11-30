@@ -4,7 +4,8 @@ import streamlit as st
 from .morning_briefing import build,markdown
 
 def panel(projection,now):
-    data=build(projection,now)
+    from datetime import date
+    data=build(projection,now,target_day=date.fromisoformat(projection["gas_day"]))
     if data is None:return
     with st.expander("Bollettino giornaliero · dati e calcoli locali"):
         st.text(markdown(data))
