@@ -7,7 +7,7 @@ import argparse,json,math,os,sqlite3,time
 
 from .data import ROME,ROOT
 from .models import utc_now
-from .terna_power import credentials,load_power,latest_day,SOURCES,expected_slot_counts,quantity_usable
+from .terna_power import credentials,load_power,latest_day,SOURCES,expected_slot_counts,quantity_usable,GENERATION_BASIS_V1
 from .public_data import SourceUnavailable
 
 STATE="terna_history_v1"
@@ -40,7 +40,7 @@ def validate(batch):
         raise ValueError("Copertura non valida")
     seen=set()
     for row in batch["rows"]:
-        if set(row)!={"day","metric","gwh","slots"}:
+        if set(row) not in ({"day","metric","gwh","slots"},{"day","metric","gwh","slots","quantity_basis"}):
             raise ValueError("Record non valido")
         day=date.fromisoformat(row["day"])
         metric=row["metric"]
@@ -48,6 +48,8 @@ def validate(batch):
         if key in seen or not first<=day<=last or metric not in METRICS:
             raise ValueError("Giorno/metrica duplicato o non valido")
         seen.add(key)
+        if "quantity_basis" in row and (metric not in SOURCES or row["quantity_basis"]!=GENERATION_BASIS_V1 or not quantity_usable(row)):
+            raise ValueError("Base quantitativa archivio non valida")
         value=row["gwh"]
         expected=expected_slot_counts(day,metric)
         if type(row["slots"]) is not int or row["slots"] not in expected or type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=1e9:
@@ -61,7 +63,7 @@ def make_batch(power,completed):
     rows=[]
     for r in power["rows"]:
         if quantity_usable(r) and r["metric"] in METRICS and r["gwh"] is not None and r["valid_slots"]==r["expected_slots"]:
-            rows.append({"day":r["gas_day"],"metric":r["metric"],"gwh":float(r["gwh"]),"slots":r["valid_slots"]})
+            rows.append({"day":r["gas_day"],"metric":r["metric"],"gwh":float(r["gwh"]),"slots":r["valid_slots"],**({"quantity_basis":r["quantity_basis"]} if "quantity_basis" in r else {})})
     return validate({"acquired_at":completed.astimezone(UTC).isoformat(),"first":str(power["first"]),"last":str(power["last"]),
                      "convention":CONVENTION,"rows":sorted(rows,key=lambda x:(x["day"],x["metric"]))})
 

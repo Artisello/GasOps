@@ -4,7 +4,7 @@ from decimal import Decimal,InvalidOperation
 from hashlib import sha256
 import csv
 from io import StringIO
-from .terna_power import SOURCES,expected_slot_counts,_start,latest_day
+from .terna_power import SOURCES,expected_slot_counts,_start,latest_day,raw_generation_sum
 
 FIELDS=("interval_start","metric","value","unit")
 FACTORS=(Decimal("1"),Decimal("0.25"))
@@ -47,7 +47,7 @@ def compare(item,raw,first,last,now):
         if (key in sums or row.get("expected_slots")!=slots
                 or row.get("valid_slots")!=slots or row.get("gwh") is None):
             raise ValueError("Generazione Terna duplicata o griglia quartoraria incompleta.")
-        sums[key]=_amount(row["gwh"])
+        sums[key]=_amount(raw_generation_sum(row))
     if set(sums)!=expected:raise ValueError("Mancano categorie Terna complete.")
     grid={}
     for day in days:

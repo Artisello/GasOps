@@ -54,3 +54,11 @@ def test_rejects_bad_reference_or_api(defect):
 def test_neither_factor_matches():
     item,raw,first,last=fixture(factor=Decimal("0.5"))
     assert compare(item,raw,first,last,NOW)["conclusion"]=="inconclusive"
+
+
+def test_reference_comparison_uses_original_sum_after_integration():
+    item,raw,first,last=fixture()
+    for r in item["rows"]:
+        r["gwh"]*=Decimal("0.25")
+        r["quantity_basis"]=p.GENERATION_BASIS_V1
+    assert compare(item,raw,first,last,NOW)["conclusion"]=="compatible_0.25"

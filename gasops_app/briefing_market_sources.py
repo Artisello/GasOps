@@ -142,13 +142,15 @@ def power_context(result,now,*,day=None):
     acquired=datetime.fromisoformat(result["acquired"])
     limit=latest_day(now).isoformat()
     requested=day.isoformat() if day is not None else None
-    from .terna_power import quantity_usable
+    from .terna_power import quantity_usable,GENERATION_BASIS_V1
     by={}
     pending=False
+    corrected=False
     for row in result["rows"]:
         if not quantity_usable(row):
             pending=True
             continue
+        corrected=corrected or row.get("quantity_basis")==GENERATION_BASIS_V1
         day=row["gas_day"]
         metric=row["metric"]
         if (metric not in ("Thermal","Wind","Photovoltaic","Hydro","Geothermal","load")
@@ -170,7 +172,7 @@ def power_context(result,now,*,day=None):
             "period":period,"acquired":acquired.isoformat(),"status":"stale" if stale else "available",
             "kind":"observed","unit":"GWh elettrici/giorno gas","values":values,
             "quality_review":bool(result.get("warning")) or pending,
-            "limitation":"Giorni completi; timestamp assunto inizio intervallo; termoelettrico include tutti i combustibili, non consumo gas."+(" Generazione quartoraria esclusa: base quantitativa non verificata." if pending else "")}
+            "limitation":"Giorni completi; timestamp assunto inizio intervallo; termoelettrico include tutti i combustibili, non consumo gas."+(" Generazione quartoraria esclusa: base quantitativa non verificata." if pending else "")+(" Generazione quartoraria normalizzata con fattore 0,25, metodo empirico v1; semantica non certificata dal provider." if corrected else "")}
 
 
 def benchmarks():
