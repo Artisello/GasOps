@@ -97,6 +97,12 @@ def main():
             title_box = page.locator("h1").first.bounding_box()
             assert map_box["y"] >= title_box["y"]+title_box["height"]+6,"Title descenders overlap the map"
             detail_box = page.locator(".st-key-network_home_detail").bounding_box()
+            point_heading=page.locator(".st-key-network_point_heading_overview")
+            if point_heading.count():
+                title=point_heading.locator("h3").bounding_box()
+                subtitle=point_heading.locator('[data-testid="stCaptionContainer"]').bounding_box()
+                assert subtitle["y"]>=title["y"]+title["height"]+4,"Infrastructure title and subtitle overlap or lack separation"
+
             if width > 1100:
                 assert detail_box["x"] >= map_box["x"]+map_box["width"],"Detail must be right of map"
             else:
