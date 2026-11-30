@@ -171,6 +171,46 @@ def _daily():
             st.dataframe([{"Servizio":name,"Esito":r["outcome"],"HTTP":r["http_status"],"Copertura":str(r["valid"])+"/"+str(r["expected"]),"Codice":r["reason_code"]} for name,r in evidence["services"].items()],hide_index=True,width="stretch")
             st.caption("Copertura completa nel perimetro verificato." if evidence["coverage_passed"] else "Copertura non completa o non verificata.")
             st.download_button("Scarica esito Terna",json.dumps(evidence,ensure_ascii=False,indent=2),"igor-terna-acceptance.json","application/json",key="terna_acceptance_export",on_click="ignore")
+    if client and secret:
+        with st.expander("Verifica quantitativa generazione quartoraria"):
+            from .terna_quantity_review import compare
+            from .terna_acceptance import SNAPSHOT
+            from datetime import date
+            import csv
+            import json
+            st.markdown("[Scarica i dati pubblici di generazione netta](https://dati.terna.it/download-center) · [Documentazione API]("+GEN_DOC+")")
+            st.caption("Confronto documentale, non certificazione. Normalizza il riferimento in CSV con intestazione interval_start,metric,value,unit; timestamp ISO con offset, inizio intervallo, cinque fonti Thermal/Wind/Photovoltaic/Hydro/Geothermal. MW = potenza media; MWh/GWh = energia del quarto d’ora. Non usare totali giornalieri civili.")
+            item=st.session_state.get(SNAPSHOT) or st.session_state.get(STATE,{}).get("power")
+            if item:
+                first_available=date.fromisoformat(str(item["first"]))
+                last_available=date.fromisoformat(str(item["last"]))
+                if last_available>first_available:
+                    with st.form("terna_quantity_compare"):
+                        start=st.date_input("Primo giorno gas del confronto",value=first_available,min_value=first_available,max_value=last_available)
+                        end=st.date_input("Ultimo giorno gas del confronto",value=last_available,min_value=first_available,max_value=last_available)
+                        reference=st.file_uploader("Riferimento pubblico normalizzato CSV",type=["csv"],key="terna_quantity_reference")
+                        confirmed=st.checkbox("Confermo stessa generazione netta nazionale, stesse categorie, stesso trattamento autoconsumo e timestamp di inizio intervallo.")
+                        check=st.form_submit_button("Confronta ipotesi 1 e 0,25")
+                    if check:
+                        st.session_state.pop("terna_quantity_review_v1",None)
+                        if not confirmed or reference is None:
+                            st.warning("Carica il riferimento e conferma la comparabilità.")
+                        else:
+                            try:
+                                st.session_state["terna_quantity_review_v1"]=compare(item,reference.getvalue(),start,end,utc_now())
+                            except (ValueError,TypeError,KeyError,ArithmeticError,csv.Error,UnicodeError):
+                                st.warning("Confronto non valido: verifica date, unità, copertura e assenza di duplicati.")
+                    report=st.session_state.get("terna_quantity_review_v1")
+                    if report and report["api_acquired"]==item["acquired"]:
+                        st.caption({"compatible_1":"Compatibile con somma diretta","compatible_0.25":"Compatibile con fattore 0,25","inconclusive":"Confronto inconcludente"}[report["conclusion"]])
+                        st.dataframe(report["rows"],hide_index=True,width="stretch")
+                        st.caption("Nessuna conversione applicata. Il CSV è dichiarato dall’operatore, non autenticato; resta necessaria la conferma della base quantitativa.")
+                        safe={k:v for k,v in report.items() if k!="rows"}
+                        st.download_button("Scarica esito diagnostico",json.dumps(safe,ensure_ascii=False,indent=2),"igor-terna-quantity-review.json","application/json",on_click="ignore")
+                else:
+                    st.caption("Servono almeno due giorni gas completi.")
+            else:
+                st.caption("Esegui prima la verifica copertura corrente di 14 giorni.")
     last=latest_day(now)
     with st.form("terna_request"):
         a,b=st.columns(2)
