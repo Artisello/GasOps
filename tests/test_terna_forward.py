@@ -310,3 +310,41 @@ def test_civil_preview_cannot_fill_missing_gas_day_or_retry_nonboundary(monkeypa
     assert preview["rows"]==[]
     assert diagnostics["Load Forecast"]["forecast_diagnostic"]["boundary_retry"]=={
         "outcome":"not_attempted","reason":"missing_tail_pattern_not_established"}
+
+
+def test_next_civil_probe_uses_equal_bounds_and_does_not_splice(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    calls=[]
+    def request(method,url,**kw):
+        calls.append((url,kw["params"]))
+        if url==f.LOAD:return civil_load()
+        return {"result":{"status":"Completed"},"unknown_array":[{"unknown_field":1}]}
+    monkeypatch.setattr(f,"_json_request",request)
+    report,previews=f.probe_next_civil("id","secret",DAY-timedelta(days=1),NOW,lambda:NOW)
+    assert [url for url,_ in calls]==[f.LOAD,f.WIND]
+    assert all(p=={"dateFrom":"19/11/2026","dateTo":"19/11/2026","sessionType":"MSD1"} for _,p in calls)
+    assert report["requested_civil_day"]==str(DAY)
+    assert not report["archive_modified"] and not report["operational_certification"]
+    assert previews["load"]["rows"][0]["load_gwh"]==168
+    assert report["services"]["Load Forecast"]["civil_preview_available"]
+    assert not report["services"]["Wind Production Forecast"]["civil_preview_available"]
+    import json
+    assert "load_gwh" not in json.dumps(report)
+
+
+def test_next_civil_probe_wrong_date_is_not_success(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    monkeypatch.setattr(f,"_json_request",lambda *a,**kw:civil_load(DAY-timedelta(days=1)))
+    report,previews=f.probe_next_civil("id","secret",DAY-timedelta(days=1),NOW,lambda:NOW)
+    assert not previews
+    assert report["services"]["Load Forecast"]["http_status"]==200
+    assert not report["services"]["Load Forecast"]["civil_preview_available"]
+
+
+def test_next_civil_probe_rejects_out_of_horizon_before_auth(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:pytest.fail("Unexpected token request"))
+    with pytest.raises(ValueError):
+        f.probe_next_civil("id","secret",DAY+timedelta(days=2),NOW,lambda:NOW)
