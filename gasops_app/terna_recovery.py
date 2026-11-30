@@ -1,0 +1,102 @@
+"""Authenticated Terna retrieval, isolated to the initiating private session."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Lock
+from time import monotonic
+
+from . import terna_power,terna_forward
+from .data import ROME
+from .freshness import timestamp
+from .models import utc_now
+from .public_data import acquisition_diagnostic_fields,network_allowed
+
+ATTEMPTS="terna_recovery_attempts_v1"
+JOB="terna_recovery_job_v1"
+TTL={"power":timedelta(hours=12),"forward":timedelta(hours=6)}
+_LOCK=Lock()
+_POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix="gasops-terna-session")
+_ACTIVE=None
+_LAST=None
+
+
+def plan(state,now,*,force=False):
+    work=[]
+    for kind,ttl in TTL.items():
+        row=state.get(ATTEMPTS,{}).get(kind,{})
+        at=timestamp(row.get("at"))
+        if at is None or at>now:
+            work.append(kind);continue
+        denied=row.get("http_status") in (401,403,429)
+        wait=timedelta(hours=6) if denied else timedelta(hours=1) if row.get("outcome")!="acquired" else timedelta(minutes=1) if force else ttl
+        if now-at>=wait:work.append(kind)
+    return tuple(work)
+
+
+def acquire(client,secret,work,*,clock=utc_now):
+    """Reuse token within this batch; never return secrets or raw errors."""
+    records={};items={};service_records={}
+    with terna_power.token_batch():
+        blocked=False
+        for kind in work:
+            if kind not in TTL or blocked:continue
+            now=clock()
+            row={"at":now.isoformat(),"outcome":"failed","reason_code":None,"http_status":None}
+            diagnostics={}
+            try:
+                if kind=="power":
+                    end=terna_power.latest_day(now)
+                    item=terna_power.load_power(client,secret,end-timedelta(days=13),end,now=now)
+                    diagnostics=item.get("service_diagnostics",{})
+                    partial=bool(item.get("warning")) or any(x.get("outcome")!="acquired" for x in diagnostics.values())
+                else:
+                    day=now.astimezone(ROME).date()
+                    item,notes=terna_forward.acquire(client,secret,day,day+timedelta(days=1),now=now,clock=clock)
+                    partial=bool(notes)
+                items[kind]=item
+                row["outcome"]="partial" if partial else "acquired"
+            except (ValueError,TypeError,KeyError,OSError,RuntimeError) as error:
+                row.update(acquisition_diagnostic_fields(error))
+                diagnostics=getattr(error,"diagnostics",{}) or {}
+            for service,d in diagnostics.items():
+                if kind=="power":service_records[service]=d
+                if d.get("outcome")=="failed":
+                    row["reason_code"]=d.get("reason_code") or row["reason_code"]
+                    row["http_status"]=d.get("http_status") or row["http_status"]
+                    if service=="OAuth" or d.get("http_status") in (401,429):blocked=True
+            if row["http_status"] in (401,429):blocked=True
+            row["at"]=clock().isoformat()
+            records[kind]=row
+    return {"items":items,"attempts":records,"services":service_records}
+
+
+def submit(client,secret,work):
+    # Global concurrency/rate guard only. No session may receive another's job.
+    global _ACTIVE,_LAST
+    with _LOCK:
+        now=monotonic()
+        if (_ACTIVE is not None and not _ACTIVE.done()) or (_LAST is not None and now-_LAST<60):
+            return None
+        _LAST=now
+        _ACTIVE=_POOL.submit(acquire,client,secret,work)
+        return _ACTIVE
+
+
+def apply(state,result,now):
+    from .briefing_market_sources import CACHE
+    cache=dict(state.get(CACHE,{}))
+    state[ATTEMPTS]={**state.get(ATTEMPTS,{}),**result["attempts"]}
+    if result["services"]:
+        state[terna_power.POWER_DIAGNOSTICS]=result["services"]
+    power=result["items"].get("power")
+    if power is not None:
+        for prior in (state.get("terna_power_v1",{}).get("power"),cache.get("power"),power):
+            terna_power.remember_previous_power(state,prior,now)
+        prior=cache.get("power")
+        if prior is None or timestamp(prior.get("acquired")) is None or timestamp(power["acquired"])>=timestamp(prior["acquired"]):
+            cache["power"]=power
+    forward=result["items"].get("forward")
+    if forward is not None:
+        prior=cache.get("forward")
+        if prior is None or timestamp(prior.get("acquired")) is None or timestamp(forward["acquired"])>=timestamp(prior["acquired"]):
+            cache["forward"]=forward
+    state[CACHE]=cache
