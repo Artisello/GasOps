@@ -34,6 +34,12 @@ REPORTS = {
     "mase_unmig_report_2025": Report("unmig-2025.csv",
         "https://unmig.mase.gov.it/wp-content/uploads/dati/produzione/produzione-2025.pdf",
         "Report 2025 · aggiornamento 27/04/2026", "2025", "2025-12", "Sm3"),
+    "mase_unmig_report_2026_mar": Report("unmig-2026-mar.csv",
+        "https://unmig.mase.gov.it/wp-content/uploads/dati/produzione/produzione-2026.pdf",
+        "Report 2026 · versione 13/07/2026, dati al 31/03", "2026-01", "2026-03", "Sm3"),
+}
+# Retain the superseded edition for explicit historical ingestion, not the current series.
+REPORT_VINTAGES = {**REPORTS,
     "mase_unmig_report_2026_feb": Report("unmig-2026-feb.csv",
         "https://unmig.mase.gov.it/wp-content/uploads/dati/produzione/produzione-2026.pdf",
         "Report 2026 · versione 22/05/2026, dati al 28/02", "2026-01", "2026-02", "Sm3"),
@@ -41,12 +47,12 @@ REPORTS = {
 
 
 def read_report(source):
-    return (ROOT / "data" / "mase" / REPORTS[source].filename).read_bytes()
+    return (ROOT / "data" / "mase" / REPORT_VINTAGES[source].filename).read_bytes()
 
 
 def report_rows(source, raw):
     """Strict validation of our normalized transcription, not the upstream format."""
-    report = REPORTS[source]
+    report = REPORT_VINTAGES[source]
     reader = csv.DictReader(StringIO(raw.decode("utf-8-sig")), strict=True)
     if reader.fieldnames != ["period", "geography", "value", "unit"]:
         raise ValueError("Schema trascrizione UNMIG non riconosciuto")
@@ -79,6 +85,8 @@ def report_rows(source, raw):
     elif source == "mase_unmig_report_2025":
         expected = {(f"2025-{m:02d}", g) for m in range(1, 13) for g in NATIONAL}
         expected |= {("2025", g) for g in (*NATIONAL, *("region:" + r for r in REGIONS), *("zone:" + z for z in ZONES))}
+    elif source == "mase_unmig_report_2026_mar":
+        expected = {(f"2026-{m:02d}", g) for m in (1, 2, 3) for g in NATIONAL}
     else:
         expected = {(f"2026-{m:02d}", g) for m in (1, 2) for g in NATIONAL}
     if set(rows) != expected:
