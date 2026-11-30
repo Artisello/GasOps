@@ -16,7 +16,7 @@ from .operational_sources import GIE_LINKS
 from .acer_market import bundled_lng, TERMINAL, with_spreads, REPORT_2026
 from .acer_baf_2026 import report_2026_rows
 from .mase_archive import observations, as_bcm, MASE_SOURCE
-from .terna_power import annual_rows, ANNUAL_URL, PORTAL, paired, correlation
+from .terna_power import annual_rows, ANNUAL_URL, PORTAL, power_gas_review
 
 
 @dataclass(frozen=True)
@@ -199,11 +199,12 @@ def power_scores(saved):
     value=None; p="—"; cov="Caricare Terna + ENTSOG"; status="Non disponibile"
     if saved and saved.get("gas") and saved.get("power"):
         power,gas=saved["power"],saved["gas"]
-        pairs=paired(power["rows"],gas["gas"])
-        value=correlation(pairs)
+        review=power_gas_review(power,gas)
+        value=review["level_r"]
         p=f"{power['first']} – {power['last']}"
-        cov=f"{len(pairs)} coppie · Terna {power['acquired']} · ENTSOG {gas['acquired']}"
-        status="Sperimentale · da verificare"
+        cov=f"{len(review['pairs'])}/{review['expected_days']} coppie · Terna {power['acquired']} · ENTSOG {gas['acquired']}"
+        if review["reason"]=="gas_source_not_clear":cov+=" · fonte ENTSOG da verificare"
+        status="Descrittivo · non predittivo"
     return [entry("Contesto rete","power_corr","Correlazione power–gas",value,"r",p,"Italia elettrica / prelievi termoelettrici SRG",
                   "Terna + ENTSOG",PORTAL,status,cov,"Pearson su almeno 7 coppie complete; avvio intervallo Terna assunto, perimetri differenti, non causalità.")]
 
