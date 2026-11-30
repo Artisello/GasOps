@@ -83,3 +83,49 @@ def test_shared_quota_still_blocks_repair(monkeypatch):
     reasoner=llm.CompatibleReasoner(PRIMARY,reserve=lambda:next(budget),fallback=ROUTER,free_only=True)
     with pytest.raises(ModelUnavailable,match="Quota interna"):reasoner.summarize(run())
     assert calls==[PRIMARY.endpoint] and reasoner.calls==1
+
+
+@pytest.mark.parametrize("text,refs,reason,check",[
+    ("CMEM,m: 40 €/MWh.",["src:ACER · GNL"],"source_not_cited",None),
+    ("CMEM,m: 40 €/MWh.",["src:ARERA · CMEM,m"],"price_binding_mismatch","value_mismatch"),
+    ("CMEM,m: 34,12 €/MWh. Periodo 2026-09.",["src:ARERA · CMEM,m"],None,None),
+    ("CMEM,m: 34,12 €/MWh nel mese 2026-09.",["src:ARERA · CMEM,m"],"price_binding_mismatch","period_mismatch"),
+    ("Prelievi SRG: 100 GWh/d il 2026-11-27.",["src:ENTSOG · SRG"],"metric_binding_mismatch","period_mismatch"),
+    ("Prelievi SRG: 200 GWh/d.",["src:ENTSOG · SRG"],"metric_binding_mismatch","value_mismatch"),
+    ("Prezzo elettrico: 34,12 €/MWh.",["src:ARERA · CMEM,m"],"electricity_price_unavailable",None),
+])
+def test_controlled_semantic_rejection_evidence(text,refs,reason,check):
+    from gasops_app.ai_response import verify_measurements
+    from gasops_app import assistant_sources as s
+    public={s.PRICE:{"status":"available","period":"2026-10-01","value":34.12,"unit":"€/MWh"},
+            s.DAILY:{"status":"available","period":"2026-11-28","values":{"demand_gwh":100},"grain":"giorno gas"},
+            s.ACER:{"status":"available","values":{"eu":{"status":"available","value":40,"period":"2026-11-28"}}}}
+    sections=[{"id":"summary","text":text,"references":refs}]
+    if reason is None:
+        verify_measurements(sections,{},public)
+        return
+    with pytest.raises(InvalidSynthesis) as error:
+        verify_measurements(sections,{},public)
+    detail=error.value.detail
+    assert detail["reason"]==reason and detail["section"]=="summary"
+    assert "text" not in detail and text not in str(detail)
+    if check:assert detail["observation_checks"][0]["status"]==check
+
+
+def test_rejection_trace_keeps_metadata_but_not_raw_response(monkeypatch):
+    from gasops_app import assistant_sources as s
+    report=run()
+    report.assumptions["public_operational_context"]={
+        s.PRICE:{"status":"available","period":"2026-10-01","value":34.12,"unit":"€/MWh"}}
+    rejected=json.dumps({"interpretation":"CMEM,m: 99 €/MWh. PRIVATE_FIXTURE","references":["S1"]})
+    monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:Response(rejected))
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    with pytest.raises(InvalidSynthesis):model.summarize(report)
+    report.mode="Deterministic fallback"
+    record_run(report,model)
+    attempts=report.assumptions[KEY]["attempts"]
+    assert attempts[0]["validation_detail"]["candidate_metrics"][0]["metric"]=="value"
+    assert attempts[0]["validation_detail"]["observation_checks"][0]["period"]=="2026-10-01"
+    assert "PRIVATE_FIXTURE" not in str(attempts)
+    assert "primary-key" not in str(attempts)
+    assert report.assumptions[KEY]["accepted"] is None
