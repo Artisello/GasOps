@@ -348,3 +348,18 @@ def test_next_civil_probe_rejects_out_of_horizon_before_auth(monkeypatch):
     monkeypatch.setattr(f,"get_token",lambda *a:pytest.fail("Unexpected token request"))
     with pytest.raises(ValueError):
         f.probe_next_civil("id","secret",DAY+timedelta(days=2),NOW,lambda:NOW)
+
+
+@pytest.mark.parametrize("status",[401,429])
+def test_next_civil_probe_stops_on_auth_or_quota_error(monkeypatch,status):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    calls=[]
+    def request(method,url,**kw):
+        calls.append(url)
+        raise f.TernaHTTPError(status,"Load Forecast")
+    monkeypatch.setattr(f,"_json_request",request)
+    report,previews=f.probe_next_civil("id","secret",DAY-timedelta(days=1),NOW,lambda:NOW)
+    assert calls==[f.LOAD] and not previews
+    assert report["services"]["Load Forecast"]["http_status"]==status
+    assert report["services"]["Wind Production Forecast"]["outcome"]=="deferred"
