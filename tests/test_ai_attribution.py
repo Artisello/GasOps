@@ -69,3 +69,20 @@ def test_old_report_never_guesses_provider():
     report.interpretation="Old answer"
     report.model="openrouter/free"
     assert "provider non registrato" in mode_label(report)
+
+
+def test_configuration_reasons_survive_export_without_provider_requests(monkeypatch):
+    monkeypatch.setenv("GASOPS_PROFILE","public_demo")
+    monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:pytest.fail("Unexpected API call"))
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    _,model.configuration_diagnostic=llm.free_only_readiness(PRIMARY,{
+        "GASOPS_LLM_FREE_ONLY":"true","GEMINI_API_KEY":"fixture-gemini-secret",
+        "GASOPS_GEMINI_SOLE_DEVELOPER_NO_BILLING":"true","OPENROUTER_API_KEY":"",
+        "GASOPS_OPENROUTER_NO_CREDITS":"true"})
+    report=run()
+    record_run(report,model)
+    trace=report.assumptions[KEY]
+    assert trace["configuration"]["eligible_count"]==0 and trace["attempts"]==[]
+    assert "profilo non idoneo" in attempts_label(report) and "chiave mancante" in attempts_label(report)
+    assert "fixture-gemini-secret" not in json.dumps(trace)
+    assert "primary-secret" not in json.dumps(trace)
