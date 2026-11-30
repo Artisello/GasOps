@@ -47,6 +47,19 @@ def panel(day):
         st.caption("Produzione immessa SRG: nessuna evidenza utilizzabile del giorno selezionato.")
     if st.session_state.get(FAILED_DAY)==str(day):
         st.caption("Ultimo tentativo dal bilancio non riuscito; nessuna promozione della copia precedente.")
+    national=data["national_reference"]
+    if national["state"]=="documentary":
+        from .italiano import numero
+        from decimal import Decimal
+        st.write(f'Produzione nazionale MASE–UNMIG: **{numero(Decimal(national["values"]["IT"]),0)} Sm³** · {national["period"]}')
+        st.caption(national["edition"]+" · "+national["limitation"])
+        st.markdown("[Edizione del report MASE–UNMIG]("+national["source_url"]+")")
+        if Decimal(national["reported_total_gap_sm3"])!=0:
+            st.caption("Totale pubblicato diverso dalla somma terra/mare: nessuna correzione automatica.")
+    else:
+        st.caption("Produzione nazionale: riferimento mensile d’archivio non verificato per il periodo.")
+    if data["srg_perimeter_check_ready"]:
+        st.caption("Osservazione SRG confermata, recente e con paginazione verificata; resta da dimostrare la copertura nazionale.")
     native=data["native"]
     if native["rows"]:
         st.caption("Pubblicazioni originali importate · MWh · non autenticate indipendentemente")
@@ -57,4 +70,4 @@ def panel(day):
         if native["truncated"]:st.caption(f'Mostrate 24/{native["matches"]} righe; archivio completo nella vista Importa file.')
     else:
         st.caption("Linepack/SAS: importa il report pubblico giornaliero originale in Dati della rete Snam → Importa file.")
-    st.caption("Linepack effettivo/dichiarato, SAS atteso e bilanciamento residuale non dimostrano la variazione fisica ai confini del giorno gas. Le componenti nazionali restano N/D.")
+    st.caption("Δ Linepack fisico: N/D · mancano due giacenze ai confini 06:00–06:00, stesso perimetro e unità energetica. Le righe di Linepack dichiarato, SAS atteso e bilanciamento residuale non le sostituiscono.")
