@@ -12,14 +12,38 @@ HISTORICAL_TTL=timedelta(hours=12)
 FIELDS=(("igi","Price","IGI · GME"),("prices","WeightedAveragePrice","Prezzo medio di remunerazione · GME"))
 
 
+def previous_price(item,row,field,day,kind):
+    """Exact previous gas day, same dataset dimensions and same field."""
+    previous_day=day-timedelta(days=1)
+    if item.get("first") is not None and previous_day<item["first"] or item.get("last") is not None and previous_day>item["last"]:
+        return None,"outside_window"
+    candidates=[r for r in item["rows"] if r["FlowDate"]==previous_day.isoformat()]
+    if not candidates:return None,"missing_day"
+    dimensions=g.DATASETS[kind].dimensions
+    matches=[r for r in candidates if all(r.get(k)==row.get(k) for k in dimensions)]
+    if not matches:return None,"scope_mismatch"
+    if len(matches)!=1:return None,"ambiguous"
+    previous=matches[0].get(field)
+    if previous is None:return None,"missing_measure"
+    if not isinstance(previous,Decimal) or not previous.is_finite():return None,"invalid_measure"
+    return previous,"available"
+
+
+D1_REASONS={
+    "outside_window":"giorno precedente fuori dalla finestra acquisita",
+    "missing_day":"nessuna riga per il giorno precedente nella risposta acquisita",
+    "scope_mismatch":"giorno presente, perimetro non coincidente",
+    "ambiguous":"più righe per lo stesso perimetro",
+    "missing_measure":"giorno presente, misura assente nella risposta",
+    "invalid_measure":"misura precedente non valida",
+}
+
+
 def price_change(item,row,field,day,kind):
     """Compare exact D−1 and all dataset identity dimensions."""
-    dimensions=g.DATASETS[kind].dimensions
-    matches=[r for r in item["rows"] if r["FlowDate"]==(day-timedelta(days=1)).isoformat()
-             and all(r.get(k)==row.get(k) for k in dimensions)]
-    if len(matches)!=1 or matches[0].get(field) is None:
+    previous,status=previous_price(item,row,field,day,kind)
+    if status!="available":
         return ("D−1 non disponibile","neutral")
-    previous=matches[0][field]
     delta=row[field]-previous
     direction="up" if delta>0 else "down" if delta<0 else "neutral"
     arrow="↑" if delta>0 else "↓" if delta<0 else "→"
