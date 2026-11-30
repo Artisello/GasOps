@@ -13,6 +13,7 @@ from .public_data import SourceUnavailable, SourceSchemaError
 
 
 REPORT="terna_forward_manual_report_v1"
+CIVIL_PREVIEW="terna_civil_load_preview_v1"
 
 
 def manual_report(first,last,now,records):
@@ -32,7 +33,7 @@ def panel():
     with st.form("terna_forward_acquire"):
         a,b=st.columns(2)
         first=a.date_input("Dal giorno gas",value=today,min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
-        last=b.date_input("Al giorno gas",value=today+timedelta(days=1),min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
+        last=b.date_input("Al giorno gas",value=today,min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
         st.caption("Seleziona fino a 7 giorni, orizzonte massimo D+2.")
         extend=st.checkbox("Recupera le ore 00–06 mancanti se disponibile",value=True,help="Al massimo una richiesta aggiuntiva al Load Forecast, solo se è verificata una giornata civile completa e manca l’intera coda del giorno gas.")
         clicked=st.form_submit_button("Aggiorna previsioni Terna",disabled=not bool(client and secret))
@@ -45,9 +46,11 @@ def panel():
         else:
             st.session_state[ATTEMPT]=now
             records={}
+            preview={}
+            st.session_state.pop(CIVIL_PREVIEW,None)
             try:
                 with st.spinner("Terna · acquisizione delle previsioni…"):
-                    batch,notes=acquire(client,secret,first,last,now,service_records=records,extend_boundary=extend)
+                    batch,notes=acquire(client,secret,first,last,now,service_records=records,extend_boundary=extend,civil_preview=preview)
                     st.session_state[STATE]=merge(st.session_state.get(STATE,[]),[batch],utc_now())
                 if notes:st.caption(" · ".join(notes))
             except (SourceUnavailable,SourceSchemaError) as error:
@@ -56,6 +59,7 @@ def panel():
                 st.warning("Copertura non validabile; archivio precedente invariato.")
             finally:
                 st.session_state[REPORT]=manual_report(first,last,now,records)
+                if preview.get("rows"):st.session_state[CIVIL_PREVIEW]=preview
     if client and secret and (report:=st.session_state.get(REPORT)):
         with st.expander("Ultimo tentativo · diagnostica MSD1"):
             st.caption("Giorni gas "+report["first_gas_day"]+" → "+report["last_gas_day"]+
@@ -72,9 +76,18 @@ def panel():
                     dates=[r["day"] for r in evidence["civil_days"] if r["complete"]]
                     if dates:st.caption(service+" · giorni civili completi (00–24): "+", ".join(dates)+". Non equivalgono a giorni gas completi.")
                 if retry:=evidence.get("boundary_retry"):
-                    st.caption("Recupero confine giorno gas: "+{"complete":"completo","incomplete":"ancora incompleto","failed":"non riuscito"}.get(retry["outcome"],"non verificato"))
+                    st.caption("Recupero confine giorno gas: "+{"complete":"completo","incomplete":"ancora incompleto","failed":"non riuscito","not_attempted":"non avviato"}.get(retry["outcome"],"non verificato"))
+                    if retry.get("reason")=="horizon_limit":st.caption("Orizzonte del recupero superato.")
+                    elif retry.get("reason")=="missing_tail_pattern_not_established":st.caption("La copertura non corrisponde al solo caso della coda 00–06 mancante.")
             st.download_button("Scarica diagnostica MSD1",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
                 "igor-terna-msd1-diagnostics.json","application/json",key="terna_forward_diagnostic_export",on_click="ignore")
+    if client and secret and (preview:=st.session_state.get(CIVIL_PREVIEW)):
+        st.markdown("**Carico previsto · giorno civile (00–24)**")
+        st.caption("MSD1 · sette zone complete · "+acquisition_label(preview["acquired"])+
+                   " · consultazione locale separata, non utilizzata nel modello giorno gas.")
+        st.dataframe([{"Giorno civile":r["civil_day"],"Carico previsto (GWh)":round(r["load_gwh"],3),
+                       "Intervalli per zona":r["slots_per_zone"],"Zone":r["zones"]}
+                       for r in preview["rows"]],hide_index=True,width="stretch")
     with st.expander("Archivio versionato"):
         f=st.file_uploader("Ripristina JSON dello storico previsionale",type=["json"],key="terna_forward_file")
         st.caption("Archivio locale autorizzato · timestamp dichiarati, non autenticati. Non redistribuire senza verificare i termini della fonte.")
