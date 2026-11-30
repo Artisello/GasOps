@@ -47,6 +47,17 @@ def _windows(requested, size):
             yield days[max(0,stop-size)], days[stop-1]
 
 
+def _inventory_recovery(saved,source):
+    if source not in ("agsi","alsi"):return {}
+    recovery=saved.get(source+"_recovery")
+    if recovery is not None:return recovery
+    # Honor an ALSI timeout already recorded before this release.
+    old=saved.get("connections",{}).get("alsi",{})
+    if source=="alsi" and old.get("failed") and old.get("reason_code") in AGSI_TRANSIENT:
+        return {"active":True,"window_days":AGSI_RECOVERY_DAYS}
+    return {}
+
+
 def plan(network, saved, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL)):
     """Prefer the newest gas days; refresh only the tail and unacquired dates."""
     closed = closed_gas_day(now)
@@ -58,7 +69,6 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     cutoff = closed-timedelta(days=REVISION_DAYS-1)
     attempts = saved.get("attempts", {})
     work = []
-    recovery=saved.get("agsi_recovery",{})
     from .entsog_confirmation import priority_keys
     confirmation_keys=priority_keys(saved,now,closed,TTL["srg"]) if automatic and not force else frozenset()
     from .event_recovery import provider_paused
@@ -71,7 +81,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
         targets = {b.point_direction:b for b in verified_bindings(network)} if source=="network" else {source:None}
         for key, binding in targets.items():
             history = attempts.get(key,{})
-            source_recovery=saved.get(source+"_recovery",{}) if source in ("agsi","alsi") else {}
+            source_recovery=_inventory_recovery(saved,source)
             recovering=source_recovery.get("active") is True
             needed = []
             for day in _days(first,last):
@@ -277,7 +287,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                 attempts[key] = dict(sorted(prior.items(),key=lambda item:(item[1][0],item[0]))[-180:])
             if source in ("agsi","alsi"):
                 recovery_key=source+"_recovery"
-                recovery=saved.get(recovery_key,{})
+                recovery=_inventory_recovery(saved,source)
                 if not ok and reason_code in AGSI_TRANSIENT:
                     # Do not retry the same large request or exhaust the worker.
                     # Smaller windows are eligible on the next normal retry cycle.
