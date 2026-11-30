@@ -204,7 +204,7 @@ def _daily():
                     if report and report["api_acquired"]==item["acquired"]:
                         st.caption({"compatible_1":"Compatibile con somma diretta","compatible_0.25":"Compatibile con fattore 0,25","inconclusive":"Confronto inconcludente"}[report["conclusion"]])
                         st.dataframe(report["rows"],hide_index=True,width="stretch")
-                        st.caption("Nessuna conversione applicata. Il CSV è dichiarato dall’operatore, non autenticato; resta necessaria la conferma della base quantitativa.")
+                        st.caption("Confronto sulla somma originale, anche per dati già normalizzati. Il confronto non modifica i dati; la definizione del campo API non è certificata dal provider.")
                         safe={k:v for k,v in report.items() if k!="rows"}
                         st.download_button("Scarica esito diagnostico",json.dumps(safe,ensure_ascii=False,indent=2),"igor-terna-quantity-review.json","application/json",on_click="ignore")
                 else:
@@ -258,11 +258,13 @@ def _daily():
     st.caption(f"Periodo acquisito: {day_label(power['first'])} – {day_label(power['last'])} · {acquisition_label(power['acquired'])}")
     if power["warning"]:
         st.warning(power["warning"])
-    from .terna_power import quantity_usable
+    from .terna_power import quantity_usable,GENERATION_BASIS_V1
+    if any(r.get("quantity_basis")==GENERATION_BASIS_V1 for r in power["rows"]):
+        st.caption("Generazione quartoraria × 0,25 · metodo empirico v1 (novembre 2026), non certificato da Terna.")
     frame=pd.DataFrame(power["rows"])
     usable=frame.apply(lambda r:quantity_usable(r.to_dict()),axis=1)
     if not usable.all():
-        st.warning("Generazione quartoraria sospesa: unità per intervallo da confermare. Copertura temporale distinta dalla validità quantitativa.")
+        st.warning("Aggregati storici senza metodologia verificabile esclusi; riacquisire i giorni interessati. Copertura temporale distinta dalla validità quantitativa.")
     frame["quantity_status"]=usable.map({True:"usable",False:"unverified_quarter_hour_basis"})
     frame["gwh"]=pd.to_numeric(frame.gwh,errors="coerce").where(usable)
     chart=frame.pivot(index="gas_day",columns="metric",values="gwh").sort_index().rename(columns=LABELS)
