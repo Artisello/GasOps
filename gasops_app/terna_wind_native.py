@@ -8,7 +8,7 @@ import re,csv
 from io import StringIO
 from hashlib import sha256
 from .data import ROME
-from .terna_power import _timestamp
+from .terna_power import _timestamp,TernaTimestampError,TIMESTAMP_REASONS
 
 FIELDS=frozenset(("publication_date","reference_date","date_tz","date_offset",
                   "zone","session_type","forecast"))
@@ -35,25 +35,77 @@ def publication(value,acquired,target):
     return "offset_datetime",d<=acquired and d<=target
 
 
+def reference_format(value):
+    # Fixed vocabulary, never raw provider strings.
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}",value):
+        return "iso_T_seconds" if "T" in value else "iso_space_seconds"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\.\d{1,6}",value):
+        return "iso_fractional_seconds"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})",value):
+        return "iso_embedded_offset"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}",value):
+        return "iso_minutes"
+    return "other"
+
+
+def offset_format(value):
+    if re.fullmatch(r"[+-]\d{2}:\d{2}",value):return "signed_HH_colon_MM"
+    if re.fullmatch(r"[+-]\d{4}",value):return "signed_HHMM"
+    if re.fullmatch(r"[+-]\d{2}",value):return "signed_HH"
+    if value=="Z":return "utc_Z"
+    return "other"
+
+
+def native_timestamp(row):
+    """Normalize equivalent ISO spellings only, then use strict Rome checks.
+
+    No inferred timezone, rounding, DST resolution, or offset repair.
+    """
+    stamp=row["reference_date"]
+    offset=row["date_offset"]
+    if re.fullmatch(r"[+]\d{4}",offset):offset=offset[:3]+":"+offset[3:]
+    elif re.fullmatch(r"[+]\d{2}",offset):offset+=":00"
+    form=reference_format(stamp)
+    if form in ("iso_T_seconds","iso_space_seconds","iso_fractional_seconds","iso_minutes"):
+        try:dt=datetime.fromisoformat(stamp)
+        except ValueError:raise TernaTimestampError("invalid_datetime",15) from None
+        if dt.second or dt.microsecond:raise TernaTimestampError("interval_alignment",15)
+        stamp=dt.strftime("%Y-%m-%d %H:%M:%S")
+    elif form=="iso_embedded_offset":
+        try:dt=datetime.fromisoformat(stamp)
+        except ValueError:raise TernaTimestampError("invalid_datetime",15) from None
+        if dt.second or dt.microsecond:raise TernaTimestampError("interval_alignment",15)
+        if dt.isoformat()[-6:]!=offset:raise TernaTimestampError("rome_offset_mismatch",15)
+        stamp=dt.strftime("%Y-%m-%d %H:%M:%S")
+    return _timestamp({"date":stamp,"date_tz":row["date_tz"],"date_offset":offset},15)
+
+
 def inspect(rows,first,last,acquired,zones,*,reference=None):
     if not matches(rows):raise ValueError("Schema eolico nativo non riconosciuto.")
     required=set(zones.values())
-    counts={}
     pub_formats={}
     rejected={}
     values={}
     conflicts=set()
-    def reject(k):rejected[k]=rejected.get(k,0)+1
+    formats={"reference_date":{},"date_offset":{},"date_tz":{},"session_type":{}}
+    def count(bucket,k):bucket[k]=bucket.get(k,0)+1
+    def reject(k):count(rejected,k)
     for row in rows:
-        try:
-            if row["session_type"]!="MSD1":raise ValueError("session")
-            label=re.sub(r"[^a-z]","",row["zone"].lower())
-            zone=zones.get(label,"NATIONAL" if label in NATIONAL else None)
-            if zone is None:raise ValueError("zone")
-            t=_timestamp({"date":row["reference_date"],"date_tz":row["date_tz"],
-                          "date_offset":row["date_offset"]},15)
+        count(formats["reference_date"],reference_format(row["reference_date"]))
+        count(formats["date_offset"],offset_format(row["date_offset"]))
+        count(formats["date_tz"],row["date_tz"] if row["date_tz"] in ("Europe/Rome","UTC","CET","CEST","GMT") else "other")
+        count(formats["session_type"],row["session_type"] if row["session_type"] in ("MSD1","MSD2","MSD3","MSD4","MSD5","MSD6") else "other")
+        if row["session_type"]!="MSD1":
+            reject("session");continue
+        label=re.sub(r"[^a-z]","",row["zone"].lower())
+        zone=zones.get(label,"NATIONAL" if label in NATIONAL else None)
+        if zone is None:
+            reject("zone");continue
+        try:t=native_timestamp(row)
+        except TernaTimestampError as error:
+            reject(error.timestamp_reason if error.timestamp_reason in TIMESTAMP_REASONS else "reference_timestamp");continue
         except (ValueError,TypeError,OverflowError):
-            reject("timestamp_session_or_zone");continue
+            reject("reference_timestamp");continue
         try:
             form,ok=publication(row["publication_date"],acquired,t)
         except (ValueError,OverflowError):
@@ -89,7 +141,7 @@ def inspect(rows,first,last,acquired,zones,*,reference=None):
             "national_grid_complete":counts["NATIONAL"]==n,"comparable_slots":len(comparable),
             "exact_national_sum_matches":exact})
     report={"schema":"native_forecast_2026_11","received":len(rows),"publication_formats":pub_formats,
-            "rejected_by_reason":rejected,"duplicate_slots":len(conflicts),"civil_days":days,
+            "rejected_by_reason":rejected,"reference_format_counts":formats,"duplicate_slots":len(conflicts),"civil_days":days,
             "quantity_unit":"unverified","issue_timestamp_verified":False,
             "operational_eligible":False,"national_label_summed_into_zones":False}
 
@@ -149,6 +201,6 @@ def compare_reference(raw,values,first,last,zones):
     return {"civil_day":str(day),"session":"MSD1","reference_unit":"MW",
             "reference_sha256":sha256(raw).hexdigest(),"expected":len(expected),
             "compared":len(matched_keys),"exact_matches":exact,
-            "outcome":"exact_match" if exact==len(expected) else "incomplete_or_mismatch",
+            "outcome":"exact_match" if exact==len(expected) else "no_comparable_slots" if not matched_keys else "incomplete_or_mismatch",
             "reference_provenance":"operator_supplied_normalized_csv_not_authenticated",
             "operational_eligible":False}

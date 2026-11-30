@@ -115,3 +115,53 @@ def test_reference_rejects_bad_grid_or_scope(defect):
     if defect=="wrong_session":raw=raw.replace(b",MSD1,",b",MSD2,",1)
     report=n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=raw)["mw_reference_comparison"]
     assert report=={"outcome":"invalid_reference","operational_eligible":False}
+
+
+@pytest.mark.parametrize("form",["iso_T","fraction_zero","minutes","embedded","compact_offset","hour_offset"])
+def test_equivalent_native_timestamp_spellings_compare_exactly(form):
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    raw=reference_csv(rows)
+    for r in rows:
+        if form=="iso_T":r["reference_date"]=r["reference_date"].replace(" ","T")
+        elif form=="fraction_zero":r["reference_date"]+=".000"
+        elif form=="minutes":r["reference_date"]=r["reference_date"][:-3]
+        elif form=="embedded":r["reference_date"]=r["reference_date"].replace(" ","T")+r["date_offset"]
+        elif form=="compact_offset":r["date_offset"]=r["date_offset"].replace(":","")
+        elif form=="hour_offset":r["date_offset"]=r["date_offset"][:3]
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=raw)
+    assert report["rejected_by_reason"]=={}
+    assert report["mw_reference_comparison"]["exact_matches"]==768
+    assert not report["operational_eligible"]
+
+
+@pytest.mark.parametrize("change,reason",[
+    ({"session_type":"MSD2"},"session"),
+    ({"zone":"private_unknown_label"},"zone"),
+    ({"date_tz":"UTC"},"timezone_label"),
+    ({"reference_date":"private_unknown_date"},"timestamp_format"),
+    ({"reference_date":"2026-11-30T00:00:00.001"},"interval_alignment"),
+    ({"reference_date":"2026-11-30T00:00:01"},"interval_alignment"),
+    ({"reference_date":"2026-11-30T00:01:00"},"interval_alignment"),
+    ({"reference_date":"2026-11-30T00:00:00+02:00"},"rome_offset_mismatch"),
+    ({"date_offset":"+0200"},"rome_offset_mismatch"),
+    ({"date_offset":"private_unknown_offset"},"offset_format"),
+])
+def test_specific_native_rejection_without_raw_values(change,reason):
+    rows=fixture()
+    rows[0].update(change)
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES)
+    assert report["rejected_by_reason"]=={reason:1}
+    assert "private_unknown" not in json.dumps(report)
+    assert not report["operational_eligible"]
+
+
+def test_zero_comparable_slots_is_not_a_numeric_mismatch():
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    raw=reference_csv(rows)
+    for r in rows:r["date_tz"]="UTC"
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=raw)
+    assert report["reference_format_counts"]["date_tz"]=={"UTC":768}
+    assert report["rejected_by_reason"]=={"timezone_label":768}
+    assert report["mw_reference_comparison"]["outcome"]=="no_comparable_slots"
