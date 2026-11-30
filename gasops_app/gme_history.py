@@ -86,7 +86,7 @@ def evidence(history,kind,segment,cutoff):
                         for identity,counts in sorted(groups.items(),key=lambda x:repr(x[0]))]}
 
 
-def price_movements(history,segment,product,cutoff):
+def dated_price_movements(history,segment,product,cutoff):
     """Retrospective latest observed copies, exact D−1, no synthetic vintage."""
     first=max(g.FIRST_DAY,cutoff-timedelta(days=TARGET_DAYS-1))
     by_day={}
@@ -104,6 +104,11 @@ def price_movements(history,segment,product,cutoff):
         if len(unique)!=1:continue
         v=next(iter(unique))
         if isinstance(v,Decimal) and v.is_finite():values[day]=v
-    changes=[float(values[d]-values[d-timedelta(days=1)]) for d in sorted(values)
-             if d-timedelta(days=1) in values]
+    changes={d:float(values[d]-values[d-timedelta(days=1)]) for d in sorted(values)
+             if d-timedelta(days=1) in values}
     return changes,(cutoff-first).days
+
+
+def price_movements(history,segment,product,cutoff):
+    changes,expected=dated_price_movements(history,segment,product,cutoff)
+    return list(changes.values()),expected
