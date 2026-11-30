@@ -85,6 +85,55 @@ def test_shared_quota_still_blocks_repair(monkeypatch):
     assert calls==[PRIMARY.endpoint] and reasoner.calls==1
 
 
+def test_essential_rejected_without_fallback_avoids_second_groq_request(monkeypatch):
+    calls=[]
+    def post(url,**kwargs):
+        calls.append(kwargs["json"])
+        return Response(BAD)
+    monkeypatch.setattr(llm.requests,"post",post)
+    report=run()
+    report.assumptions.update(full_briefing=True,essential_briefing=True)
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    with pytest.raises(InvalidSynthesis,match="Seconda richiesta"):
+        model.summarize(report)
+    assert len(calls)==1 and model.calls==1
+    assert calls[0]["max_completion_tokens"]==2048
+    assert "ESSENTIAL_BRIEFING_V1" in calls[0]["messages"][-1]["content"]
+    assert model.usage_summary()["configured_fallbacks"]==0
+    assert model.usage_summary()["same_provider_repair_skipped"]==1
+    assert model.last_sections==[]
+
+
+def test_essential_rejected_still_switches_to_authorized_free_provider(monkeypatch):
+    calls=[]
+    def post(url,**kwargs):
+        calls.append((url,kwargs["json"]))
+        return Response(BAD if url==PRIMARY.endpoint else GOOD)
+    monkeypatch.setattr(llm.requests,"post",post)
+    report=run()
+    report.assumptions.update(full_briefing=True,essential_briefing=True)
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True,fallback=ROUTER,free_only=True)
+    assert model.summarize(report)[0]=="Consumo 100 GWh."
+    assert [url for url,_ in calls]==[PRIMARY.endpoint,ROUTER.endpoint]
+    assert calls[1][1]["max_tokens"]==1024
+    assert calls[1][1]["provider"]["max_price"]["completion"]==0
+    assert model.usage_summary()["configured_fallbacks"]==1
+    assert model.usage_summary()["validation_switches"]==1
+
+
+def test_essential_prompt_smaller_without_removing_evidence(monkeypatch):
+    calls=[]
+    monkeypatch.setattr(llm.requests,"post",lambda url,**kw:calls.append(kw["json"]) or Response(GOOD))
+    for essential in (False,True):
+        report=run()
+        report.assumptions.update(full_briefing=True,essential_briefing=essential)
+        model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+        assert model.summarize(report)[0]=="Consumo 100 GWh."
+    old,new=[b["messages"][-1]["content"] for b in calls]
+    assert len(new)<len(old)
+    assert json.loads("{"+new.split("\n{",1)[1])==json.loads("{"+old.split("\n{",1)[1])
+    assert [b["max_completion_tokens"] for b in calls]==[3072,2048]
+
 @pytest.mark.parametrize("text,refs,reason,check",[
     ("CMEM,m: 40 €/MWh.",["src:ACER · GNL"],"source_not_cited",None),
     ("CMEM,m: 40 €/MWh.",["src:ARERA · CMEM,m"],"price_binding_mismatch","value_mismatch"),

@@ -33,6 +33,11 @@ SOURCE_ROUTER = ("Select up to four relevant read-only sources. Return JSON {\"s
 SUMMARY = """Rispondi subito al quesito, in italiano, con periodo, area e unità. Usa solo le evidenze pertinenti. Distingui osservazioni, stime, simulazioni e archivi. Zero non significa dato mancante. IIP conta solo record UMM restituiti: zero record, fonti assenti o copertura parziale non dimostrano assenza di eventi, manutenzioni o indisponibilità. Eurostat misura il bilancio mensile; SRG i prelievi giornalieri di tre aggregati, non il totale nazionale. CMEM,m è un riferimento mensile del gas; PSV/TTF sono hub gas; ACER GNL valuta prezzi GNL e il differenziale GNL–TTF, non quotazioni elettriche. Terna misura energia elettrica, non prezzi. Se manca il PUN Index GME o altro prezzo elettrico, dichiaralo. Non suggerire PSV come fonte elettrica. Non confondere GWh/mese con GWh/giorno né bcm con Sm3. MASE è storico. Non inventare causalità, confronti, dati mancanti o norme. Cita edizione e pagina quando disponibili."""
 EXECUTIVE_BRIEFING = """Briefing per il responsabile Balancing, Settlement & Market Operations. Rispondi con una conclusione breve, massimo tre segnali materiali e massimo tre Priorità di verifica. Integra soltanto fonti pertinenti, riportando il periodo e il perimetro di ogni dato. Niente ripetizioni tra sezioni o titoli nel testo. Il bilancio nazionale mensile Eurostat è contabile, non prova equilibrio fisico; ENTSOG SRG misura tre aggregati di prelievi, non domanda netta o totale nazionale. ARERA CMEM,m è un riferimento mensile, non spot; ACER EU/NWE/South sono valutazioni di prezzo GNL, benchmark è differenziale GNL–TTF, non scorte né riserve. Non dedurre un trend da una singola quotazione o da benchmark storici non comparabili. AGSI+ e ALSI misurano scorte e flussi, non capacità libera. Non confrontare flussi in GWh/g con scorte o percentuali di riempimento per affermare adeguatezza o assenza di tensioni. Non qualificare scorte come robuste senza benchmark documentato; importazioni e variazione scorte non certificano sicurezza delle forniture. ENTSOG: variazione tra medie di due finestre di sette giorni, non ultimo giorno vs media. Scrivi ARERA, non ARARA. Distingui forecast della domanda da bilanciamento; priorità specifiche, una per riga. Non riconciliare direttamente importazioni mensili e prelievi giornalieri. IIP conta record UMM restituiti nella finestra dichiarata, non eventi, capacità persa o rischio; anche zero record non prova assenza di indisponibilità; valuta separatamente lo stato di ogni fonte. Meteo è una previsione territoriale; Terna misura energia elettrica, non gas combustibile. La previsione della domanda non è previsione del saldo fisico. Le simulazioni e il settlement sono volutamente esclusi da questa sintesi, consultabili separatamente: non stimare probabilità di deficit, CVaR, costi di emergenza, garanzie o esposizioni reali. Non inventare causalità, soglie o valori. Non ripetere codici A1/S1 nel testo; usarli solo nei riferimenti."""
 
+# The essential briefing already renders its numeric tables locally. Ask for
+# concise interpretation rather than another transcription of every metric.
+ESSENTIAL_BRIEFING = """Briefing gas essenziale. Massimo tre segnali e due verifiche, con riferimenti. Una sola misura per frase, periodo e perimetro espliciti. Preferisci interpretazione prudente alle ripetizioni dei numeri già nel report locale. Se un dato è ambiguo, omettilo. SRG: prelievi di tre aggregati, non totale nazionale; Eurostat: bilancio contabile mensile, non bilancio fisico. CMEM,m ARERA: riferimento mensile gas, non spot; ACER: GNL o differenziale GNL–TTF, non TTF diretto; Terna: GWh elettrici, non gas. AGSI+/ALSI: scorte e flussi, non capacità libera. IIP: record UMM nella finestra, non eventi distinti né prova di assenza. Distingui previsioni, provvisorio, stime e osservazioni. Nessuna causalità, adeguatezza o equilibrio non dimostrati; nessuna simulazione o settlement. Priorità di verifica specifiche."""
+
+
 @dataclass(frozen=True)
 class LLMConfig:
     model: str
@@ -120,35 +125,52 @@ OPENROUTER_URL="https://openrouter.ai/api/v1"
 OPENROUTER_MODEL="openrouter/free"
 
 
-def free_only_configuration(primary,secrets=None):
-    """Fixed free endpoints. None means legacy mode, () means no eligible fallback.
+def free_only_readiness(primary,secrets=None):
+    """One eligibility decision for both configuration and redacted diagnostics.
 
-    Account-level billing cannot be verified with an inference key. Explicit
-    operator confirmation is required; never enable billing programmatically.
+    No network calls, secret values or assumptions about account billing.
     """
     def setting(name):
         value=secrets.get(name) if secrets is not None else None
         return str(value if value is not None else os.environ.get(name,"")).strip()
-    if setting("GASOPS_LLM_FREE_ONLY").lower()!="true":
-        return None
-    if primary is None or not primary.groq:
-        return ()
     from .access import profile,PRIVATE,PRIVATE_DEMO
-    result=[]
+    enabled=setting("GASOPS_LLM_FREE_ONLY").lower()=="true"
+    eligible_primary=primary is not None and primary.groq
     gemini=setting("GEMINI_API_KEY")
-    # Google unpaid access is only for the operator's individual development,
-    # never a shared client offered to EEA users. Server profile alone is not
-    # a proof of sole use; require a separate explicit declaration.
-    if (gemini and gemini!=primary.api_key and not gemini.startswith("gsk_")
-        and profile() in (PRIVATE,PRIVATE_DEMO)
-        and setting("GASOPS_GEMINI_SOLE_DEVELOPER_NO_BILLING").lower()=="true"):
-        result.append(LLMConfig(GEMINI_MODEL,GEMINI_URL,gemini))
     router=setting("OPENROUTER_API_KEY")
-    if (router and not router.startswith("gsk_") and router!=primary.api_key
-        and router!=gemini
-        and setting("GASOPS_OPENROUTER_NO_CREDITS").lower()=="true"):
-        result.append(LLMConfig(OPENROUTER_MODEL,OPENROUTER_URL,router))
-    return tuple(result)
+    result=[]
+    checks=[]
+    for name,key,model,url,confirm,private in (
+        ("Gemini",gemini,GEMINI_MODEL,GEMINI_URL,"GASOPS_GEMINI_SOLE_DEVELOPER_NO_BILLING",True),
+        ("OpenRouter",router,OPENROUTER_MODEL,OPENROUTER_URL,"GASOPS_OPENROUTER_NO_CREDITS",False),
+    ):
+        reasons=[]
+        if not enabled:reasons.append("free_only_disabled")
+        if not eligible_primary:reasons.append("primary_not_groq")
+        if not key:reasons.append("missing_key")
+        elif key.startswith("gsk_") or primary is not None and key==primary.api_key:
+            reasons.append("incompatible_key")
+        elif name=="OpenRouter" and key==gemini:
+            reasons.append("duplicate_key")
+        if private and profile() not in (PRIVATE,PRIVATE_DEMO):
+            reasons.append("profile_not_eligible")
+        if setting(confirm).lower()!="true":
+            reasons.append("operator_confirmation_missing")
+        row={"provider":name,"model":model,"eligible":not reasons,"reasons":reasons,
+             "account_billing_verified":False}
+        if not reasons:
+            config=LLMConfig(model,url,key)
+            result.append(config)
+            row["cooldown_seconds"]=resilience.snapshot(config).get("cooldown_seconds",0)
+        checks.append(row)
+    report={"free_only_enabled":enabled,"providers":checks,
+            "eligible_count":len(result),"network_test_performed":False}
+    return (tuple(result) if enabled else None),report
+
+
+def free_only_configuration(primary,secrets=None):
+    """Fixed free endpoints; preserve legacy None versus empty tuple semantics."""
+    return free_only_readiness(primary,secrets)[0]
 
 
 REPAIR_HINTS={
@@ -245,6 +267,7 @@ class CompatibleReasoner:
         self.format_retries = 0
         self.validation_rejections=0
         self.validation_switches=0
+        self.same_provider_repair_skipped=0
         self._repair_code=None
         self._briefing_schema=None
         self.summary_only_full = True
@@ -282,6 +305,16 @@ class CompatibleReasoner:
                     self.fallback_failed=True
                     raise
                 self.fallback_index+=1
+            except ModelUnavailable:
+                # An unavailable *alternate* must not prevent the next
+                # authorized free provider. Never bypass primary auth, local
+                # budget, TLS, incompatible payload or unexpected cost errors.
+                if (self.free_only and index>0 and self._attempt_http in (401,403,404)
+                        and self.calls<3 and index+1<len(chain)):
+                    self.fallback_index+=1
+                else:
+                    self.fallback_failed=True
+                    raise
             except Exception:
                 self.fallback_failed=True
                 raise
@@ -334,11 +367,11 @@ class CompatibleReasoner:
                 body["response_format"]={"type":"json_object"}
         if not tools and "EXECUTIVE_BRIEFING_V1" in messages[-1].get("content",""):
             if self.config.groq:
-                body["max_completion_tokens"]=3072
+                body["max_completion_tokens"]=2048 if "ESSENTIAL_BRIEFING_V1" in messages[-1].get("content","").split("\n{",1)[0] else 3072
                 if self._briefing_schema is not None and self.config.model in ("openai/gpt-oss-120b","openai/gpt-oss-20b"):
                     body["response_format"]=self._briefing_schema
             else:
-                body["max_tokens"]=2048
+                body["max_tokens"]=1024 if "ESSENTIAL_BRIEFING_V1" in messages[-1].get("content","").split("\n{",1)[0] else 2048
         # A router only returns source IDs, not an analytical answer.
         if not tools and messages[0].get("content")==SOURCE_ROUTER:
             if self.config.groq:
@@ -437,6 +470,8 @@ class CompatibleReasoner:
         if self.fallback_successes:out["fallback_responses"]=self.fallback_successes
         if self.validation_rejections:out["validation_rejections"]=self.validation_rejections
         if self.validation_switches:out["validation_switches"]=self.validation_switches
+        out["configured_fallbacks"]=len(self.fallbacks)
+        if self.same_provider_repair_skipped:out["same_provider_repair_skipped"]=self.same_provider_repair_skipped
         if self.synthesis_cache_hits:out["synthesis_cache_hits"]=self.synthesis_cache_hits
         if self.completion_budget:out["completion_budget"]=self.completion_budget
         if self.usage_reports:
@@ -525,7 +560,7 @@ class CompatibleReasoner:
         return tuple(dict.fromkeys(codes[code] for code in selected))
 
     def interpret(self, question: str, results: Mapping[Agent, Result], *, context=None, executive=False, repair=False,
-                  source_requirements=(), as_of=None, source_grain=None) -> tuple[str | None, list[Agent]]:
+                  source_requirements=(), as_of=None, source_grain=None, essential=False) -> tuple[str | None, list[Agent]]:
         # Synthesis is standalone: executed evidence already contains the tool results.
         # Do not resend routing history, tool schemas, or duplicate tool messages.
         self.last_sections=[]
@@ -586,16 +621,18 @@ class CompatibleReasoner:
         original_size=len(encode(payload).encode("utf-8"))
         allowed,public=deduplicate_synthesis_evidence(allowed,public)
         payload.update(verified_tool_results=allowed,public_operational_context=public)
-        evidence=encode(payload)
+        from .synthesis_projection import compact_shared_support,SHARED_SUPPORT_HINT
+        compact_payload,shared_support=compact_shared_support(payload)
+        evidence=encode(compact_payload)
         reduced_size=len(evidence.encode("utf-8"))
         self.synthesis_preparations+=1
         self.synthesis_evidence_bytes+=reduced_size
         self.synthesis_evidence_saved_bytes+=original_size-reduced_size
-        target=1350 if executive else 650 if narrow else min(1600,600+150*len(required))
+        target=850 if executive and essential else 1350 if executive else 650 if narrow else min(1600,600+150*len(required))
         # The provider completion cap already bounds the response. A stricter
         # editorial target should not discard an otherwise valid answer.
         limit=6000
-        template="EXECUTIVE_BRIEFING_V1\n"+EXECUTIVE_BRIEFING if executive else SUMMARY
+        template=("EXECUTIVE_BRIEFING_V1\nESSENTIAL_BRIEFING_V1\n"+ESSENTIAL_BRIEFING if essential else "EXECUTIVE_BRIEFING_V1\n"+EXECUTIVE_BRIEFING) if executive else SUMMARY
         ids=("summary","market","supply","balancing","risk","priorities") if executive else ("answer","evidence","limits","next")
         instruction=(template+"\nRispondi in JSON: {\"sections\":[{\"id\":\""+ids[0]+"\",\"text\":\"...\",\"references\":[\""+next(iter(codes))+"\"]}]}."
                      " Sezioni pertinenti (preferisci questo ordine): "+", ".join(ids)+
@@ -620,6 +657,8 @@ class CompatibleReasoner:
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
             instruction+="\nFonti pertinenti obbligatorie: "+", ".join(required_codes)+". Per ognuna usa un dato specifico con periodo, unità e perimetro, oppure spiega la lacuna se non disponibile/non recente; cita il codice nei riferimenti. Non limitarti a elencare i nomi delle fonti. Non inventare correlazioni, causalità o confronti fra granularità diverse."
+        if shared_support:
+            instruction+="\n"+SHARED_SUPPORT_HINT
         messages=[{"role":"system","content":SYNTHESIS_SYSTEM}, {"role":"user","content":f"{instruction}\n{evidence}"}]
         cache=self.synthesis_cache if self.config.groq and not repair else None
         cache_key=sha256(json.dumps([resilience.identity(self.config),str(as_of),messages],ensure_ascii=False,separators=(",",":")).encode()).hexdigest() if cache is not None else None
@@ -750,6 +789,7 @@ class CompatibleReasoner:
         from .gas_calendar import ROME
         args={"as_of":run.started_at.astimezone(ROME).date(),"context":run.assumptions.get("public_operational_context"),
               "executive":bool(run.assumptions.get("full_briefing")),
+              "essential":bool(run.assumptions.get("essential_briefing")),
               "source_requirements":run.assumptions.get("assistant_source_requirements",[]),"source_grain":run.source.grain}
         try:
             answer=self.interpret(run.question,run.results,**args)
@@ -762,6 +802,11 @@ class CompatibleReasoner:
             if self.fallback_index<len(self.fallbacks) and not self.fallback_failed:
                 self.fallback_index+=1
                 self.validation_switches+=1
+            elif args["executive"] and args["essential"] and not self.config.local:
+                # A rejected essential briefing is not a transient HTTP failure.
+                # Do not send the large context again to the same remote model.
+                self.same_provider_repair_skipped+=1
+                raise InvalidSynthesis(f"Sintesi respinta dai controlli ({code}); nessun altro provider AI autorizzato disponibile. Seconda richiesta allo stesso provider evitata.") from None
             self.format_retries+=1
             self._repair_code=code
             try:
