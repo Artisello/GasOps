@@ -132,7 +132,7 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None,wi
                     ev["native_wind_diagnostic"]=native.inspect(candidate,first,last,acquired,ZONES,reference=wind_reference,civil_preview=civil_preview)
                     if civil_preview:
                         ev["native_wind_diagnostic"]["civil_preview_available"]=True
-                    raise SourceSchemaError("Eolico: giorno civile consultabile se validato; giorno gas ed emissione da verificare",code="schema_missing_field")
+                    raise SourceSchemaError("Eolico: giorno gas ed emissione da verificare",code="no_observation")
                 if all(isinstance(r,dict) and set(required)<=set(r) for r in candidate):
                     raw=candidate
                     schema="alternate_array_documented_records"
@@ -384,6 +384,10 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
             notes.append(kind+": "+str(error))
             diagnostics[service]=service_diagnostic(service,now,error=error,outcome="deferred" if getattr(error,"diagnostic_code",None)=="deferred" else "failed")
             if response_ok:diagnostics[service]["http_status"]=200
+            if evidence.get("native_wind_diagnostic",{}).get("civil_preview_available"):
+                diagnostics[service]=service_diagnostic(service,now,outcome="partial")
+                diagnostics[service]["civil_preview_available"]=True
+                diagnostics[service]["reason_code"]="no_observation"
             if evidence:diagnostics[service]["forecast_diagnostic"]=evidence
             if isinstance(error,TernaHTTPError) and error.status in (401,429):
                 if kind=="load":diagnostics["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
@@ -396,6 +400,57 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
     if not rows:
         raise TernaBatchError(notes,diagnostics)
     return validate({"acquired":clock().isoformat(),"first":str(first),"last":str(last),"session":SESSION,"rows":rows}),notes
+
+
+
+def probe_next_civil(client,secret,day,now=None,clock=utc_now):
+    """Explicit, independent same-day query. No archive or forecast splicing.
+
+    Return sanitized evidence plus local civil previews only. A 200 response
+    with data for another date is not evidence that the requested day exists.
+    """
+    now=now or utc_now()
+    target=day+timedelta(days=1)
+    if not now.astimezone(ROME).date()<=target<=now.astimezone(ROME).date()+timedelta(days=2):
+        raise ValueError("Il giorno civile successivo deve essere fra oggi e D+2.")
+    result={"schema_version":1,"checked_at":now.isoformat(),"requested_civil_day":str(target),
+            "query_mode":"same_day_bounds","session":SESSION,"services":{},
+            "operational_certification":False,"archive_modified":False}
+    previews={}
+    try:token=get_token(client,secret)
+    except SourceUnavailable as error:
+        result["services"]["OAuth"]=service_diagnostic("OAuth",now,error=error,
+            outcome="deferred" if error.diagnostic_code=="deferred" else "failed",stage="oauth")
+        return result,previews
+    params={"dateFrom":target.strftime("%d/%m/%Y"),"dateTo":target.strftime("%d/%m/%Y"),"sessionType":SESSION}
+    for kind,url in (("load",LOAD),("wind",WIND)):
+        service="Load Forecast" if kind=="load" else "Wind Production Forecast"
+        evidence={};preview=[];response_ok=False
+        error=None
+        try:
+            payload=_json_request("GET",url,params=params,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+            response_ok=True
+            acquired=clock()
+            try:
+                parse(payload,kind,target,target,acquired,evidence=evidence,civil_preview=preview)
+            except SourceSchemaError as exc:
+                # The native wind parser deliberately does not produce
+                # operational rows even when its civil preview is usable.
+                error=exc
+            if preview:
+                previews[kind]={"acquired":acquired.isoformat(),"rows":preview}
+        except (SourceUnavailable,ValueError,TypeError,KeyError) as exc:
+            error=exc
+        outcome="acquired" if preview else "partial" if response_ok and error is None else "failed"
+        record=service_diagnostic(service,now,outcome=outcome,error=error if not preview else None)
+        if response_ok:record["http_status"]=200
+        record["civil_preview_available"]=bool(preview)
+        if evidence:record["forecast_diagnostic"]=evidence
+        result["services"][service]=record
+        if isinstance(error,TernaHTTPError) and error.status in (401,429):
+            if kind=="load":result["services"]["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
+            break
+    return result,previews
 
 
 def paired(batch):

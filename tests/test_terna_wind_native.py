@@ -207,3 +207,62 @@ def test_native_wind_preview_does_not_create_gas_day_rows():
     assert preview[0]["wind_gwh"]==16.8
     assert ev["native_wind_diagnostic"]["civil_preview_available"]
     assert not ev["native_wind_diagnostic"]["operational_eligible"]
+
+
+def test_publication_chronology_is_conditional_not_issue_verification():
+    rows=fixture()
+    for r in rows:r["publication_date"]="2026-11-29T15:00:00"
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES)
+    assert report["publication_chronology"]=={"not_after_acquisition_or_interval":768}
+    assert report["civil_days"][0]["distinct_publication_labels"]==1
+    assert report["publication_local_timezone_hypothesis"]=="Europe/Rome"
+    assert not report["issue_timestamp_verified"]
+    assert "2026-11-29T15:00:00" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("value,reason",[
+    ("2026-11-30T23:00:00","after_acquisition"),
+    ("2026-11-30T01:00:00","after_interval_start"),
+    ("2026-10-25T02:30:00","rome_local_ambiguous_or_missing"),
+    ("2026-03-29T02:30:00","rome_local_ambiguous_or_missing"),
+    ("2026-11-29","date_only"),
+])
+def test_publication_chronology_distinguishes_time_ambiguity(value,reason):
+    target=datetime(2026,11,29,23,tzinfo=timezone.utc)
+    assert n.publication_chronology(value,NOW,target)==reason
+
+
+def test_next_civil_native_wind_preview_without_archive_promotion(monkeypatch):
+    target=DAY+timedelta(days=1)
+    rows=fixture(target)
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    def request(method,url,**kw):
+        assert kw["params"]["dateFrom"]==kw["params"]["dateTo"]=="01/12/2026"
+        if url==f.LOAD:return {"result":{"status":"Completed"},"forecast_load":[]}
+        return {"result":{"status":"Completed"},"native_unknown_array":rows}
+    monkeypatch.setattr(f,"_json_request",request)
+    report,previews=f.probe_next_civil("id","secret",DAY,NOW,lambda:NOW)
+    assert previews["wind"]["rows"][0]["wind_gwh"]==16.8
+    assert report["services"]["Wind Production Forecast"]["civil_preview_available"]
+    assert report["services"]["Wind Production Forecast"]["http_status"]==200
+    assert not report["archive_modified"]
+    assert not report["services"]["Wind Production Forecast"]["forecast_diagnostic"]["native_wind_diagnostic"]["operational_eligible"]
+    assert "wind_gwh" not in json.dumps(report)
+
+
+def test_native_civil_preview_is_partial_not_missing_schema(monkeypatch):
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    def request(method,url,**kw):
+        if url==f.LOAD:return {"result":{"status":"Completed"},"forecast_load":[]}
+        return {"result":{"status":"Completed"},"native_unknown_array":rows}
+    monkeypatch.setattr(f,"_json_request",request)
+    diagnostics={};preview={}
+    with pytest.raises(f.TernaBatchError):
+        f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW,service_records=diagnostics,wind_preview=preview)
+    record=diagnostics["Wind Production Forecast"]
+    assert record["outcome"]=="partial" and record["http_status"]==200
+    assert record["reason_code"]=="no_observation"
+    assert record["civil_preview_available"] and preview["rows"][0]["wind_gwh"]==16.8
