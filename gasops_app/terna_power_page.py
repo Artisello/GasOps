@@ -238,9 +238,15 @@ def _daily():
     if gas is not None:
         st.markdown("**Relazione con i prelievi termoelettrici SRG**")
         st.caption("ENTSOG · "+acquisition_label(gas["acquired"]))
-        if gas["cached"] or gas["failed"] or gas["metadata_warning"]:
-            st.warning("Cache o metadati ENTSOG da verificare; copertura non certificata.")
-        pairs=paired(power["rows"],gas["gas"])
+        if gas["failed"]:
+            st.warning("Aggiornamento ENTSOG non riuscito: ultima cache disponibile.")
+        elif gas["cached"]:
+            st.caption("ENTSOG: dati da cache; aggiornamento non richiesto.")
+        if gas["metadata_warning"]:
+            st.warning("ENTSOG: totale dichiarato discordante; completezza delle revisioni non certificata.")
+        if gas["failed"] or gas["metadata_warning"]:
+            st.caption("Confronto sospeso fino alla verifica della fonte ENTSOG.")
+        pairs=[] if gas["failed"] or gas["metadata_warning"] else paired(power["rows"],gas["gas"])
         r=correlation(pairs)
         a,b=st.columns(2)
         a.metric("Giorni confrontabili",len(pairs))
