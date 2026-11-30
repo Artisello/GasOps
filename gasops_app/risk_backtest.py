@@ -79,9 +79,10 @@ def score(points,confidence,*,expected):
         raise ValueError("Unsupported confidence or calendar.")
     rows=sorted(points,key=lambda p:p.day)
     n=len(rows)
-    if n>expected or len({p.day for p in rows})!=n:
+    if n>expected or len({p.day for p in rows})!=n or (n and (rows[-1].day-rows[0].day).days>=expected):
         raise ValueError("Duplicate or excess targets.")
-    if any(p.origin!=p.day-timedelta(days=1) or p.training_n<MIN_TRAIN
+    if any(type(p.day) is not date or type(p.origin) is not date or type(p.training_n) is not int
+           or p.origin!=p.day-timedelta(days=1) or p.training_n<MIN_TRAIN
            or p.training_n>TRAIN_DAYS or p.es<p.var
            or not all(isfinite(x) for x in (p.actual,p.var,p.es)) for p in rows):
         raise ValueError("Invalid tail forecast evidence.")
