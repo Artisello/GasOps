@@ -165,6 +165,15 @@ def balance(status, *, compact=False):
                                "Stato":{"not_comparable":"Non confrontabile","agreement":"Concordanza","discrepancy":"Discrepanza"}[r["state"]],
                                "Motivo":" · ".join(reason_label(x) for x in r["reasons"]),
                                "Δ":r["delta"]} for r in cross["rows"]],hide_index=True,width="stretch")
+            from .source_health import core_source_review
+            from .operational_snapshot import source_acceptance_bundle
+            review=core_source_review(status.source_health,status.captured_at or utc_now())
+            counts=review["counts"]
+            st.caption(f'Finestre fonti principali: {counts["window_passed"]}/{review["expected"]} superate · {counts["review"]} da verificare · {counts["unavailable"]} non disponibili · {counts["not_evidenced"]} senza evidenza.')
+            st.caption(review["limitation"])
+            if status.snapshot_scope=="live_cache" and status.snapshot_id:
+                st.download_button("Scarica verifica fonti (stato + priorità)",source_acceptance_bundle(status),
+                    "igor-source-acceptance.json","application/json",key="source_acceptance_bundle_export",on_click="ignore")
             st.caption("Verifiche delle fonti")
             st.dataframe([{"Fonte":r["source"], "Stato":r["status"], "Ultimo periodo":r["latest"],
                 "Copertura":f"{r['valid']}/{r['expected']}"} for r in status.source_health], hide_index=True, width="stretch")

@@ -713,3 +713,57 @@ def compare_srg(state,now):
                     "market_acquired":b.origin.retrieved_at.isoformat(),"context_acquired":gas["acquired"],
                     "market_sha":b.fingerprint,"review":bool(b.origin.refresh_failed or gas.get("failed") or gas.get("metadata_warning"))})
     return out[-90:]
+
+
+CORE_SOURCES=("Eurostat · consumo","ARERA · CMEM,m","ENTSOG · prelievi","GIE · AGSI+","GIE · ALSI",
+              "Terna · generazione termica","Terna · fabbisogno","ACER · LNG","Open-Meteo · ERA5","Open-Meteo · outlook")
+
+
+def core_source_review(rows,now):
+    """Conservative review of reported source windows, not API or operational acceptance.
+
+    Each adapter defines its own calendar and grain. No pooled observation count,
+    provider certification, or inference that a complete window is current.
+    """
+    from .freshness import timestamp
+    result=[]
+    for name in CORE_SOURCES:
+        candidates=[r for r in rows if r.get("source")==name]
+        if len(candidates)!=1:
+            result.append({"source":name,"state":"not_evidenced","valid":None,"expected":None,
+                           "latest":None,"acquired":None,"reasons":["duplicate_summary" if candidates else "missing_summary"]})
+            continue
+        r=candidates[0]
+        v,e=r.get("valid"),r.get("expected")
+        counts_ok=type(v) is int and type(e) is int and 0<=v<=e
+        at=timestamp(r.get("acquired"))
+        latest=r.get("latest")
+        try:period_ok=isinstance(latest,str) and date.fromisoformat(latest).isoformat()==latest
+        except ValueError:period_ok=False
+        reasons=[]
+        if not counts_ok:reasons.append("invalid_counts")
+        elif not e:reasons.append("no_expected_window")
+        elif v<e:reasons.append("incomplete_window")
+        if at is None or at>now:reasons.append("acquisition_unverified")
+        if not period_ok:reasons.append("period_unverified")
+        if r.get("status")!="Copertura verificata":reasons.append("adapter_review")
+        for field in ("partial","stale","refresh_failed"):
+            if r.get(field) is not False:reasons.append(field+"_or_unverified")
+        if r.get("data_status") not in ("Current","Cached","Historical"):reasons.append("temporal_state_unverified")
+        attempt=timestamp(r.get("attempt"))
+        if r.get("attempt_outcome") in ("failed","partial","review","no_observation") and (
+                attempt is None or at is None or attempt>=at):
+            reasons.append("latest_attempt_unresolved")
+        if not counts_ok:state="not_evidenced"
+        elif not v:state="unavailable"
+        elif reasons:state="review"
+        else:state="window_passed"
+        result.append({"source":name,"state":state,"valid":v if counts_ok else None,
+                       "expected":e if counts_ok else None,"latest":latest if period_ok else None,
+                       "acquired":at.isoformat() if at is not None and at<=now else None,"reasons":reasons})
+    counts={k:sum(r["state"]==k for r in result) for k in ("window_passed","review","unavailable","not_evidenced")}
+    return {"schema_version":1,"rows":result,"counts":counts,"expected":len(CORE_SOURCES),
+            "not_in_scope":["GME · mercato (verifica dedicata locale)","MASE · produzione (verifica dedicata)",
+                            "Terna · MSD1 (verifica dedicata)"],
+            "operational_certification":False,
+            "limitation":"Finestre degli adattatori, non SLA né certificazione delle pubblicazioni. Copertura ACER sulle righe ricevute; finestre mensili e giornaliere non sommabili."}

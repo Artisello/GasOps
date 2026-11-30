@@ -12,13 +12,13 @@ from gasops_app.measure_qualification import classify
 from gasops_app.unit_period import REPORT_UNITS
 from gasops_app.physical_balance import diagnostics
 from gasops_app.missing_evidence import build as missing_evidence
+from gasops_app.source_health import CORE_SOURCES,core_source_review
 from types import SimpleNamespace
 
 STATES={"normal","watch","high","unknown"}
 REV_STATES={"conflict","missing","value_changed","status_changed","new","republished","unknown","unchanged"}
 BASES={"Nomination","Renomination"}
-SOURCES=("Eurostat · consumo","ARERA · CMEM,m","ENTSOG · prelievi","GIE · AGSI+","GIE · ALSI",
-         "Terna · generazione termica","Terna · fabbisogno","ACER · LNG","Open-Meteo · ERA5","Open-Meteo · outlook")
+SOURCES=CORE_SOURCES
 
 
 def require(ok, message):
@@ -183,10 +183,19 @@ def audit(s,p,now):
             "revision":{"compared":rev["compared"],"expected":len(rev["rows"]),
                         "persistent_copies":rev.get("persistent_history",{}).get("copies")},
             "storage":{"net_days_qualified":storage["net_days_qualified"],"net_days_expected":storage["net_days_expected"]},
-            "sources":health,"feature_markers":markers,"all_selected_markers_present":all(markers.values()),
+            "sources":health,"core_source_review":core_source_review(s["source_health"],at),"feature_markers":markers,"all_selected_markers_present":all(markers.values()),
             "qualification_schema":schema,"current_qualification_contract_checked":schema==1,
             "pair_integrity_passed":True,"independent_live_verification":False,
             "operational_certification":False}
+
+
+def audit_bundle(bundle,now):
+    require(isinstance(bundle,dict) and type(bundle.get("version")) is int and bundle["version"]==1,
+            "Unsupported matched bundle version")
+    require(set(bundle)=={"version","snapshot","priorities"},"Unexpected bundle scope")
+    require(isinstance(bundle["snapshot"],dict) and isinstance(bundle["priorities"],dict),
+            "Invalid matched bundle")
+    return audit(bundle["snapshot"],bundle["priorities"],now)
 
 
 def compare(before,after):
@@ -208,19 +217,27 @@ def compare(before,after):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha",required=True,help="Exact evaluator commit, not deployed-build attestation")
-    parser.add_argument("--snapshot",type=Path,required=True)
-    parser.add_argument("--priorities",type=Path,required=True)
+    parser.add_argument("--snapshot",type=Path)
+    parser.add_argument("--priorities",type=Path)
+    parser.add_argument("--bundle",type=Path,help="Single matched capture exported by the application")
     parser.add_argument("--baseline-snapshot",type=Path)
     parser.add_argument("--baseline-priorities",type=Path)
     parser.add_argument("--output",type=Path,required=True)
     a=parser.parse_args();identity(a.sha)
     require(bool(a.baseline_snapshot)==bool(a.baseline_priorities),"Supply both baseline files")
+    require((bool(a.bundle) and not a.snapshot and not a.priorities) or
+            (not a.bundle and bool(a.snapshot) and bool(a.priorities)),
+            "Supply either one bundle or both snapshot and priorities")
     now=datetime.now(timezone.utc)
     def pair(s_path,p_path):
         s,sd=read_snapshot(s_path);p,pd=read_snapshot(p_path)
         return {**audit(s,p,now),"snapshot_sha256":sd,"priorities_sha256":pd}
+    if a.bundle:
+        bundle,bd=read_snapshot(a.bundle)
+        current={**audit_bundle(bundle,now),"bundle_sha256":bd}
+    else:current=pair(a.snapshot,a.priorities)
     report={"version":1,"evaluator_commit":a.sha,"scope":"operator_export_review_only",
-            "current":pair(a.snapshot,a.priorities),"operational_certification":False,
+            "current":current,"operational_certification":False,
             "limitation":"Matched export integrity and reported coverage only; no provider authenticity, deployed SHA or live acceptance attested."}
     if a.baseline_snapshot:
         report["baseline"]=pair(a.baseline_snapshot,a.baseline_priorities)

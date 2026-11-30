@@ -78,3 +78,60 @@ def test_legacy_pair_not_claimed_current_and_no_cross_contract_balance_delta():
     result=compare(legacy,current)
     assert result["balance"]["delta"] is None
     assert result["balance"]["reason"]=="qualification_schema_changed"
+
+
+def test_core_source_review_empty_cache_not_accepted():
+    s,p=fixture()
+    review=audit(s,p,NOW)["core_source_review"]
+    assert review["expected"]==10
+    assert sum(review["counts"].values())==10
+    assert review["counts"]["window_passed"]==0
+    assert not review["operational_certification"]
+    assert any("GME" in r for r in review["not_in_scope"])
+
+
+def test_matched_bundle_preserves_original_snapshot_and_priorities():
+    from gasops_app.operational_snapshot import source_acceptance_bundle
+    from scripts.p7_source_acceptance import audit_bundle
+    day=closed_gas_day(NOW);policy=StatusPolicy()
+    frozen=freeze(build_status(load_network_assets(),(),{},NOW,gas_day=day,policy=policy),
+                  NOW,"live_cache",policy)
+    bundle=json.loads(source_acceptance_bundle(frozen))
+    assert bundle["snapshot"]==json.loads(state_export(frozen))
+    assert audit_bundle(bundle,NOW)["pair_integrity_passed"]
+    bundle["priorities"]["snapshot_id"]="f"*64
+    with pytest.raises(ValueError):audit_bundle(bundle,NOW)
+
+
+@pytest.mark.parametrize("defect,reason",[
+    ({"valid":5},"incomplete_window"),
+    ({"stale":True},"stale_or_unverified"),
+    ({"refresh_failed":True},"refresh_failed_or_unverified"),
+    ({"partial":True},"partial_or_unverified"),
+    ({"status":"Da verificare"},"adapter_review"),
+    ({"acquired":None},"acquisition_unverified"),
+    ({"acquired":"2026-11-30T12:00:00+00:00"},"acquisition_unverified"),
+    ({"latest":None},"period_unverified"),
+    ({"attempt_outcome":"failed","attempt":NOW.isoformat()},"latest_attempt_unresolved"),
+    ({"valid":True},"invalid_counts"),
+])
+def test_core_source_window_never_passes_with_unresolved_evidence(defect,reason):
+    from gasops_app.source_health import CORE_SOURCES,core_source_review
+    row={"source":CORE_SOURCES[0],"valid":6,"expected":6,"latest":"2026-10-01",
+         "acquired":(NOW-timedelta(hours=1)).isoformat(),"status":"Copertura verificata",
+         "partial":False,"stale":False,"refresh_failed":False,"data_status":"Historical"}
+    good=core_source_review([row],NOW)
+    assert good["rows"][0]["state"]=="window_passed"
+    assert good["counts"]["not_evidenced"]==9
+    review=core_source_review([{**row,**defect}],NOW)
+    assert review["rows"][0]["state"]!="window_passed"
+    assert reason in review["rows"][0]["reasons"]
+    assert review["counts"]["window_passed"]==0
+
+
+def test_core_source_duplicate_not_evidence():
+    from gasops_app.source_health import CORE_SOURCES,core_source_review
+    row={"source":CORE_SOURCES[0]}
+    review=core_source_review([row,row],NOW)
+    assert review["rows"][0]["reasons"]==["duplicate_summary"]
+    assert review["counts"]["not_evidenced"]==10
