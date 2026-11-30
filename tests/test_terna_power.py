@@ -98,3 +98,74 @@ def test_pairs_exclude_unverified_generation_basis(coverage):
     gas={r["gas_day"]:float(r["gwh"])*2 for r in rows}
     assert t.paired(rows,gas)==[]
     assert t.correlation(t.paired(rows,gas)) is None
+
+
+def comparison_fixture():
+    first=date(2026,11,15)
+    values=[1,3,2,7,5,9,8,12,10,14]
+    rows=[{"gas_day":str(first+timedelta(days=i)),"metric":"Thermal",
+           "gwh":D(v),"valid_slots":24,"expected_slots":24} for i,v in enumerate(values)]
+    power={"first":str(first),"last":rows[-1]["gas_day"],"rows":rows,
+           "acquired":"2026-11-30T12:00:00+00:00"}
+    gas={"gas":{r["gas_day"]:2*float(r["gwh"]) for r in rows},
+         "failed":False,"metadata_warning":False,"acquired":"2026-11-30T12:00:00+00:00"}
+    return power,gas
+
+
+def test_power_gas_review_matches_levels_and_daily_changes():
+    power,gas=comparison_fixture()
+    result=t.power_gas_review(power,gas)
+    assert len(result["pairs"])==result["expected_days"]==10
+    assert result["missing_days"]==[]
+    assert result["change_n"]==9
+    assert result["level_r"]==pytest.approx(1)
+    assert result["change_r"]==pytest.approx(1)
+    assert not result["predictive_validated"] and not result["publication_verified"]
+
+
+@pytest.mark.parametrize("defect",["duplicate","incomplete","negative","nan","legacy_quarter","wrong_slots"])
+def test_power_gas_review_excludes_bad_thermal_days(defect):
+    power,gas=comparison_fixture()
+    row=power["rows"][4]
+    if defect=="duplicate":power["rows"].append(dict(row))
+    elif defect=="incomplete":row["valid_slots"]=23
+    elif defect=="negative":row["gwh"]=-1
+    elif defect=="nan":row["gwh"]=float("nan")
+    elif defect=="legacy_quarter":row.update(valid_slots=96,expected_slots=96)
+    else:row.update(valid_slots=23,expected_slots=23)
+    result=t.power_gas_review(power,gas)
+    assert len(result["pairs"])==9
+    assert result["missing_days"]==[row["gas_day"]]
+    assert result["change_n"]==7
+    assert result["change_r"]==pytest.approx(1)
+
+
+@pytest.mark.parametrize("field,value",[("failed",True),("metadata_warning",True),("metadata_warning",None)])
+def test_shared_power_gas_gate_suppresses_kpi_for_unverified_gas(field,value):
+    from gasops_app.advanced_kpis import power_scores
+    power,gas=comparison_fixture()
+    gas[field]=value
+    review=t.power_gas_review(power,gas)
+    assert review["reason"]=="gas_source_not_clear"
+    assert review["pairs"]==[] and review["level_r"] is None
+    score=power_scores({"power":power,"gas":gas})[0]
+    assert score.value is None
+    assert "fonte ENTSOG da verificare" in score.coverage
+
+
+def test_power_gas_missing_gas_value_is_not_zero_or_bridged():
+    power,gas=comparison_fixture()
+    missing=power["rows"][4]["gas_day"]
+    gas["gas"].pop(missing)
+    review=t.power_gas_review(power,gas)
+    assert review["missing_days"]==[missing]
+    assert review["change_n"]==7
+
+
+def test_power_gas_kpi_uses_same_eligible_pairs():
+    from gasops_app.advanced_kpis import power_scores
+    power,gas=comparison_fixture()
+    review=t.power_gas_review(power,gas)
+    score=power_scores({"power":power,"gas":gas})[0]
+    assert score.value==review["level_r"]
+    assert "10/10" in score.coverage
