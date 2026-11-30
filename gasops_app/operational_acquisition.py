@@ -62,6 +62,8 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     from .entsog_confirmation import priority_keys
     confirmation_keys=priority_keys(saved,now,closed,TTL["srg"]) if automatic and not force else frozenset()
     from .event_recovery import provider_paused
+    from .agsi_revisions import due as agsi_due,UNRESOLVED
+    agsi_days=agsi_due(saved,now,first,last) if automatic and not force else ()
     for source in sources:
         if provider_paused(saved,"entsog" if source in ("srg","network") else "gie",now):continue
         if source in ("agsi","alsi") and not api_key:
@@ -83,11 +85,19 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     from .publication_refresh import gie_publication_check
                     if now < gie_publication_check(day):
                         continue
+                editions=saved.get("agsi_flow_revisions",{}).get(str(day),[]) if source=="agsi" else []
+                revision_review=bool(editions and editions[-1]["consistency"] in UNRESOLVED)
+                if automatic and not force and revision_review and ok:
+                    # Exact-day review is handled separately, not by broad repeated requests.
+                    continue
                 delay = (MANUAL_LIMIT if force else
                          RETRY if (not ok or not observed) and (not automatic or day>=cutoff or recovering and not ok) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)
                 if now-at>=delay or (source in ("srg","network") and day==closed and key in confirmation_keys):
                     needed.append(day)
+            if source=="agsi" and not recovering:
+                for day in agsi_days:
+                    if day not in needed:work.append((source,key,binding,day,day,True))
             if not needed:
                 continue
             if automatic and source in ("srg","network"):
@@ -235,6 +245,9 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                     if source=="agsi" and "flow_review" in frame:
                         valid &= ~frame["flow_review"].fillna(True)
                     observed = set() if no_observation else set(frame.loc[valid,"gas_day"])
+                    if source=="agsi":
+                        from .agsi_revisions import record
+                        record(saved,result,tuple(_days(first,last)),clock())
             except SourceNoObservation:
                 ok = True
                 no_observation = True
