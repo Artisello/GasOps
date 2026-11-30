@@ -122,11 +122,12 @@ def merge(old,new,now):
     return sorted(items.values(),key=lambda b:(datetime.fromisoformat(b["acquired"]),digest(b)))
 
 
-def acquire(client,secret,first,last,now=None,clock=utc_now):
+def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=None):
     now=now or utc_now()
     if not 0<=(last-first).days<7 or last>now.astimezone(ROME).date()+timedelta(days=2):
         raise ValueError("Intervallo massimo 7 giorni, fino a D+2")
-    diagnostics={}
+    # A caller may retain sanitized service outcomes even on partial success.
+    diagnostics={} if service_records is None else service_records
     try:
         token=get_token(client,secret)
     except SourceUnavailable as error:
