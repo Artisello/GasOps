@@ -49,3 +49,72 @@ def test_partial_outlook_remains_visible_without_proxy():
     fact=outlook({STATE:[b]},NOW)
     assert fact["points"]==[{"day":str(DAY),"load":168.0}]
     assert paired(b)==[]
+
+
+def test_forecast_missing_zone_and_publication_evidence():
+    p=payload("wind")
+    missing_zone=sorted(REQUIRED)[0]
+    p["forecast_load"]=[r for r in p["forecast_load"] if r["zone"]!=missing_zone]
+    p["forecast_load"][0]["prevision_date"]="invalid-provider-timestamp"
+    evidence={}
+    assert parse(p,"wind",DAY,DAY,NOW,evidence=evidence)==[]
+    assert evidence["rejected_by_reason"]["publication_timestamp"]==1
+    assert evidence["days"][0]["valid_slots_by_zone"][missing_zone]==0
+    assert evidence["days"][0]["expected_slots_per_zone"]==24
+    assert not evidence["days"][0]["complete"]
+    import json
+    assert "invalid-provider-timestamp" not in json.dumps(evidence)
+
+
+@pytest.mark.parametrize("kind",["load","wind"])
+def test_forecast_complete_quarter_hour_grid(kind):
+    from gasops_app.data import ROME
+    p=payload(kind)
+    rows=[]
+    for r in p["forecast_load"]:
+        t=datetime.fromisoformat(r["reference_date"])
+        for minute in (0,15,30,45):
+            rows.append(dict(r,reference_date=(t+timedelta(minutes=minute)).strftime("%Y-%m-%d %H:%M:%S")))
+    p["forecast_load"]=rows
+    evidence={}
+    out=parse(p,kind,DAY,DAY,NOW,evidence=evidence)
+    assert out[0]["minutes"]==15 and out[0]["slots"]==96
+    assert out[0]["gwh"]==pytest.approx(168 if kind=="load" else 16.8)
+    assert evidence["days"][0]["complete"]
+    assert evidence["accepted_zone_slots"]==672
+
+
+def test_rejected_subhour_value_cannot_downgrade_to_hourly():
+    p=payload("load")
+    r=dict(p["forecast_load"][0],reference_date="2026-11-19 06:15:00",load_MW="bad")
+    p["forecast_load"].append(r)
+    evidence={}
+    assert parse(p,"load",DAY,DAY,NOW,evidence=evidence)==[]
+    assert evidence["days"][0]["minutes"]==15
+    assert evidence["rejected_by_reason"]["invalid_value"]==1
+
+
+def test_probe_exports_schema_failure_as_http_200(monkeypatch):
+    from gasops_app import terna_diagnostics as diag,terna_power as power
+    monkeypatch.setattr(power,"get_token",lambda *a:"test-token")
+    monkeypatch.setattr(power,"_json_request",lambda *a,**k:{
+        "result":{"status":"Completed"},"unknown_provider_key":[{"secret_value":"private"}]})
+    r=diag.probe("id","secret","Wind Production Forecast",now=NOW)
+    assert r["status"]=="HTTP 200"
+    assert r["forecast_diagnostic"]["schema"]=="missing_or_invalid_array"
+    assert r["forecast_diagnostic"]["other_array_count"]==1
+    assert "unknown_provider_key" not in str(r) and "secret_value" not in str(r)
+
+
+def test_acquire_retains_http_200_schema_failure_and_other_valid_service(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    monkeypatch.setattr(f,"_json_request",lambda method,url,**kw:payload("load") if url==f.LOAD else {
+        "result":{"status":"Completed"}})
+    evidence={}
+    batch,notes=f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW,service_records=evidence)
+    assert len(batch["rows"])==1 and batch["rows"][0]["metric"]=="load"
+    assert notes
+    assert evidence["Wind Production Forecast"]["http_status"]==200
+    assert evidence["Wind Production Forecast"]["forecast_diagnostic"]["schema"]=="missing_or_invalid_array"
+    assert evidence["Load Forecast"]["forecast_diagnostic"]["days"][0]["complete"]
