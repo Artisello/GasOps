@@ -769,8 +769,8 @@ class CompatibleReasoner:
             if self.fallback_index<len(self.fallbacks) and not self.fallback_failed:
                 self.fallback_index+=1
                 self.validation_switches+=1
-            elif args["executive"] and not self.config.local:
-                # A rejected full briefing is not a transient HTTP failure.
+            elif args["executive"] and args["essential"] and not self.config.local:
+                # A rejected essential briefing is not a transient HTTP failure.
                 # Do not send the large context again to the same remote model.
                 self.same_provider_repair_skipped+=1
                 raise InvalidSynthesis(f"Sintesi respinta dai controlli ({code}); nessun altro provider AI autorizzato disponibile. Seconda richiesta allo stesso provider evitata.") from None
