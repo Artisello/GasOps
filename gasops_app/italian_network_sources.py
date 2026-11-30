@@ -182,7 +182,7 @@ def parse_point_page(text, binding, first, last, acquired, *, offset=0, cached=F
     if not isinstance(items,list) or len(items)>200 or integer(meta.get("offset",offset))!=offset:
         raise SourceSchemaError("Pagina operativa ENTSOG non valida")
     if integer(meta.get("count",len(items)))!=len(items):
-        raise SourceSchemaError("Conteggio pagina ENTSOG incoerente")
+        raise SourceSchemaError("Conteggio pagina ENTSOG incoerente",code="record_count_mismatch")
     total = integer(meta["total"]) if meta.get("total") is not None else None
     if total is not None and total<offset+len(items):
         raise SourceSchemaError("Totale ENTSOG incoerente")
@@ -191,10 +191,43 @@ def parse_point_page(text, binding, first, last, acquired, *, offset=0, cached=F
             from .public_data import NoObservation
             raise NoObservation("Nessuna osservazione ENTSOG pubblicata nella risposta")
         raise SourceSchemaError("Nessuna pubblicazione restituita")
+    if any(not isinstance(item,dict) for item in items):
+        raise SourceSchemaError("Record operativi ENTSOG non validi",code="schema_invalid_shape")
+    # Fingerprint exact provider records, independent of array ordering and metadata.
+    # Keep only hashes, never additional raw payloads in the page manifest.
+    fingerprints=tuple(sha256(json.dumps(item,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")).hexdigest()
+                       for item in items)
     return {"records":parse_observations(items,binding,first,last,acquired),"count":len(items),
             "total":total,"acquired":acquired,"cached":cached,"failed":failed,
             "count_verified":meta.get("count") is not None and (offset==0 or meta.get("offset") is not None),
+            "record_fingerprints":fingerprints,
             "payload_sha256":sha256(text.encode("utf-8")).hexdigest()}
+
+
+def pagination_evidence(pages):
+    """Explain count integrity separately from observed values and flow status."""
+    if not pages:return {"status":"no_pages","received":0,"unique_records":None,"duplicates":None}
+    count=sum(p["count"] for p in pages.values())
+    fingerprints=[p.get("record_fingerprints") for p in pages.values()]
+    known=all(isinstance(f,(list,tuple)) and len(f)==p["count"]
+              for f,p in zip(fingerprints,pages.values()))
+    unique=len({h for f in fingerprints for h in f}) if known else None
+    totals={p["total"] for p in pages.values()}
+    if not all(p.get("count_verified") for p in pages.values()) or None in totals:
+        status="metadata_missing"
+    elif len(totals)!=1:
+        status="total_changed"
+    elif known and unique!=count:
+        status="duplicate_records"
+    elif totals!={count}:
+        last=pages[max(pages)]
+        status="short_page_total_mismatch" if last["count"]<200 else "total_not_reached"
+    elif any(p.get("failed") for p in pages.values()):
+        status="refresh_failed"
+    else:
+        status="counts_reconciled"
+    return {"status":status,"received":count,"unique_records":unique,
+            "duplicates":count-unique if known else None}
 
 
 def complete_point_pages(pages):
@@ -204,13 +237,14 @@ def complete_point_pages(pages):
     if offsets!=list(range(0,offsets[-1]+1,200)):return False
     if any(pages[o]["count"]!=200 for o in offsets[:-1]):return False
     if any(not p.get("count_verified") or p.get("failed") for p in pages.values()):return False
-    counts=sum(p["count"] for p in pages.values())
-    return {p["total"] for p in pages.values()}=={counts}
+    return pagination_evidence(pages)["status"]=="counts_reconciled"
 
 
 def page_manifest(pages):
     return tuple({"offset":offset,"acquired_at":page["acquired"].isoformat(),
-                  "sha256":page.get("payload_sha256"),"count":page["count"],"total":page["total"]}
+                  "sha256":page.get("payload_sha256"),"count":page["count"],"total":page["total"],
+                  "count_verified":bool(page.get("count_verified")),
+                  "unique_records":len(set(page["record_fingerprints"])) if "record_fingerprints" in page else None}
                  for offset,page in sorted(pages.items()))
 
 
@@ -265,7 +299,10 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
             diagnostics=refresh_diagnostic_fields(result)
             partial=True
             break  # Do not request further pages after a failed provider refresh.
-        if result["count"] < 200 or complete_point_pages(pages):
+        # Stop at the agreed declared total even if repeated records prevent
+        # qualification: fetching past that boundary cannot certify this edition.
+        reached_total=({p["total"] for p in pages.values()}=={sum(p["count"] for p in pages.values())})
+        if result["count"] < 200 or reached_total:
             break
     else:
         partial = True
@@ -280,6 +317,12 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
         warnings.append("Le capacità mantengono gli intervalli originali della fonte")
     assembled_fresh=not cached and not failed and complete_point_pages(pages)
     reasons=list(point_partial_reasons(pages,records))
+    evidence=pagination_evidence(pages)
+    if evidence["status"]!="counts_reconciled":
+        labels={"metadata_missing":"metadati mancanti","total_changed":"totale variabile tra pagine",
+                "duplicate_records":"record ripetuti","short_page_total_mismatch":"pagina corta, totale discordante",
+                "total_not_reached":"totale non raggiunto","refresh_failed":"aggiornamento fallito"}
+        warnings.append("ENTSOG · paginazione: "+labels.get(evidence["status"],"non verificata"))
     if no_observation:reasons.append("source_no_observation")
     partial=partial or bool(reasons)
     if failed and "page_refresh_failed" not in reasons:reasons.append("page_refresh_failed")

@@ -379,7 +379,7 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
     publication_fields={}
     if flags is not None and daily:
         recent=bundle.rows.loc[bundle.rows.period.isin([d.isoformat() for d in expected]),"source_flag"]
-        review=review or recent.astype(str).str.contains("metadati_totale_discordante|versioni_in_conflitto").any()
+        review=review or recent.astype(str).str.contains("metadati_totale_discordante|metadati_mancanti|record_duplicati|versioni_in_conflitto").any()
         from .entsog_publication import srg_class,summary,srg_chronology_verified
         classes=[srg_class(r.source_flag) for r in bundle.rows.itertuples() if date.fromisoformat(r.period) in expected and date.fromisoformat(r.period) in values]
         if classes:

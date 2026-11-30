@@ -191,7 +191,30 @@ def test_tied_edition_conflict_is_order_independent_and_cannot_be_erased():
 def test_srg_confirmed_requires_postclose_constituent_revision(stamp,verified):
     from gasops_app.entsog_publication import srg_chronology_verified
     rows=[dict(record(p),flowStatus="Confirmed",lastUpdateDateTime=stamp) for p in POINTS]
-    m=parse_month({"operationalData":rows},DAY,DAY,NOW)
+    m=parse_month({"operationalData":rows,"meta":{"count":3,"total":3,"offset":0}},DAY,DAY,NOW)
     flags=combine([m],DAY,DAY).rows.iloc[0].source_flag
     assert "publication_confirmed" in flags
     assert srg_chronology_verified(flags)==verified
+
+
+@pytest.mark.parametrize("meta,duplicate,flag",[
+    ({},False,"metadati_mancanti"),
+    ({"count":3},False,"metadati_mancanti"),
+    ({"count":4,"total":4},True,"record_duplicati"),
+])
+def test_srg_complete_values_do_not_certify_unverified_metadata(meta,duplicate,flag):
+    from gasops_app.entsog_publication import srg_chronology_verified
+    rows=[dict(record(p),flowStatus="Confirmed",lastUpdateDateTime="2026-11-17T08:00:00Z") for p in POINTS]
+    if duplicate:rows.append(dict(rows[0]))
+    result=parse_month({"operationalData":rows,"meta":meta},DAY,DAY,NOW)
+    r=combine([result],DAY,DAY).rows.iloc[0]
+    assert result.valid_slots==3 and result.metadata_warning
+    assert r.demand_gwh==3 and flag in r.source_flag
+    assert not srg_chronology_verified(r.source_flag)
+
+
+@pytest.mark.parametrize("meta",[{"count":True,"total":3},{"count":3,"total":3.5},{"count":3,"total":3,"limit":3}])
+def test_srg_rejects_invalid_or_saturated_metadata(meta):
+    rows=[record(p) for p in POINTS]
+    with pytest.raises(ValueError):
+        parse_month({"operationalData":rows,"meta":meta},DAY,DAY,NOW)
