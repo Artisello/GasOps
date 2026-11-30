@@ -516,7 +516,7 @@ def _collect_assistant_sources(context,selected,requested,*,full=False,day=None,
     include_weather=enabled(weather_state) and (full or WEATHER in requested)
     terna=()
     if full or set(requested)&set(POWER):
-        from .terna_power import credentials
+        from .terna_power import session_credentials as credentials
         try:
             terna=credentials(st.secrets)
         except (FileNotFoundError,KeyError):

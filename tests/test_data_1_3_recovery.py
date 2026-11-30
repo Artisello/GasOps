@@ -126,8 +126,10 @@ def test_terna_launch_records_actual_gate_at_snapshot_clock(monkeypatch):
 
 
 def test_terna_local_demo_requires_loopback(monkeypatch):
-    monkeypatch.setattr(page,"private_access",lambda:False)
+    from gasops_app import access
+    monkeypatch.setattr(access,"private_access",lambda:False)
     monkeypatch.setenv("GASOPS_PROFILE","private_demo")
+    monkeypatch.delenv("GASOPS_PRIVATE_NETWORK_CONFIRMED",raising=False)
     monkeypatch.setattr(page.st,"get_option",lambda key:"0.0.0.0")
     assert not page.permitted()
     monkeypatch.setattr(page.st,"get_option",lambda key:"127.0.0.1")

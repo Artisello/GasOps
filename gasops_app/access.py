@@ -46,6 +46,24 @@ def private_access():
     return profile() == PRIVATE and authorized_identity()
 
 
+def terna_session_allowed():
+    """Terna: authorized Workbench, local demo or explicitly private shared host."""
+    current = profile()
+    if current == PRIVATE:
+        return private_access()
+    if current != PRIVATE_DEMO:
+        return False
+    # The operator must enforce privacy at the network/hosting boundary.
+    # This flag is a deployment assertion, not an authentication mechanism.
+    if os.getenv("GASOPS_PRIVATE_NETWORK_CONFIRMED", "").strip() == "1":
+        return True
+    import streamlit as st
+    try:
+        return st.get_option("server.address") in ("127.0.0.1", "::1")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def login_configured():
     from importlib.util import find_spec
     if not (os.getenv("GASOPS_AUTH_ISSUER", "").strip()
