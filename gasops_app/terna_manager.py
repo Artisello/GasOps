@@ -58,7 +58,10 @@ class TernaManager:
                                             retry_after_seconds=ceil(self._blocked_until-self.clock()))
                 with self.ledger.transport_lock():
                     self.ledger.reserve(self.limit,MIN_SPACING)
-                    yield
+                    try:
+                        yield
+                    finally:
+                        self.ledger.finish(MIN_SPACING)
                 return
             now = self.clock()
             self._trim(now)
