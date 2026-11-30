@@ -76,6 +76,15 @@ def verify(state,client,secret,now):
         services[service]={**coverage,"outcome":outcome,"http_status":safe_http_status(raw.get("http_status")),
                            "reason_code":code if code in DIAGNOSTIC_CODES else None,
                            "business_id":_uuid(raw.get("business_id"))}
+        detail=raw.get("timestamp_diagnostic")
+        if isinstance(detail,dict) and detail.get("expected_minutes") in (15,60):
+            counts=detail.get("rejected_by_reason")
+            if isinstance(counts,dict):
+                services[service]["timestamp_diagnostic"]={
+                    "expected_minutes":detail["expected_minutes"],
+                    "rejected_by_reason":{k:counts[k] for k in power.TIMESTAMP_REASONS
+                        if type(counts.get(k)) is int and 0<counts[k]<=12000}}
+
     auth=diagnostics.get("OAuth",{})
     oauth={"status":"failed" if auth.get("outcome")=="failed" else "deferred" if auth else
                     "acquired" if any(r["outcome"] in ("acquired","partial","failed") for r in services.values()) else "not_recorded",
