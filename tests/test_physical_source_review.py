@@ -68,3 +68,34 @@ def test_no_native_or_candidate_not_zero():
     r=review({},DAY,NOW)
     assert r["production"]["value_gwh_d"] is None and not r["native"]["rows"]
     assert r["native"]["physical_delta_gwh"] is None
+
+
+def test_separate_national_monthly_and_daily_srg_evidence():
+    r=review({CANDIDATE:candidate(),NATIVE:{"frame":native()}},DAY,NOW)
+    national=r["national_reference"]
+    assert national["state"]=="documentary" and national["period"]=="2026-03"
+    assert national["values"]["IT"]=="237191211" and national["unit"]=="Sm3"
+    assert national["reported_total_gap_sm3"]=="0"
+    assert not national["national_daily_qualified"] and not r["production"]["national_qualified"]
+    assert r["srg_perimeter_check_ready"]
+    boundary=r["linepack_boundary_evidence"]
+    assert boundary["reported_stock_rows"]==1
+    assert boundary["opening_gwh"] is None and boundary["closing_gwh"] is None and boundary["delta_gwh"] is None
+
+
+def test_new_edition_not_used_before_publication():
+    from gasops_app.physical_source_review import national_reference
+    earlier=date(2026,6,1)
+    _,end=gas_day_bounds(earlier)
+    assert national_reference(earlier,end+timedelta(days=1))["state"]=="edition_not_verified_as_of"
+
+
+def test_monthly_reference_never_selects_incomplete_month_or_open_day():
+    from gasops_app.physical_source_review import national_reference
+    assert national_reference(date(2026,3,15),NOW)["period"]=="2026-02"
+    assert national_reference(DAY+timedelta(days=2),NOW)["state"]=="open_day"
+
+
+def test_provisional_srg_does_not_pass_documentary_readiness():
+    c=candidate();c["rows"][0]["publication_class"]="provisional"
+    assert not review({CANDIDATE:c},DAY,NOW)["srg_perimeter_check_ready"]
