@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
+import re
 
 import pandas as pd
 
@@ -87,30 +88,28 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
     meta=payload.get("meta") or {}
     if not isinstance(meta,dict):
         raise SourceSchemaError("Metadati ENTSOG non validi")
-    metadata_warning=False
-    try:
-        count=int(meta["count"]) if meta.get("count") is not None else None
-        total=int(meta["total"]) if meta.get("total") is not None else None
-        offset=int(meta.get("offset",0))
-    except (ValueError,TypeError,OverflowError) as exc:
-        raise SourceSchemaError("Conteggi ENTSOG non validi") from exc
+    def meta_int(field,default=None,*,allow_unlimited=False):
+        value=meta.get(field,default)
+        if value is None:return None
+        if allow_unlimited and str(value)=="-1":return -1
+        if isinstance(value,bool) or not re.fullmatch(r"\d{1,9}",str(value)):
+            raise SourceSchemaError("Conteggi ENTSOG non validi",code="pagination_invalid")
+        return int(value)
+    count=meta_int("count")
+    total=meta_int("total")
+    offset=meta_int("offset",0)
+    limit=meta_int("limit",500,allow_unlimited=True)
     if offset!=0 or (count is not None and count!=len(items)):
-        raise SourceSchemaError("Conteggio o offset di pagina incoerente")
-    if total is not None and total!=len(items):
-        # Live probe (2026-11-18): count=21, total=24, offset=0, limit=500
-        # for seven gas days and three points. The total is not sufficient
-        # to establish whether this particular requested grid is incomplete.
-        # Do not accept a saturated page, a smaller total or a mismatched
-        # page count. Historical windows require a fully validated grid;
-        # the most recent window may explicitly retain validated partial data.
-        try:
-            limit=int(meta["limit"]) if meta.get("limit") is not None else 500
-        except (ValueError,TypeError,OverflowError) as exc:
-            raise SourceSchemaError("Limite pagina ENTSOG non valido") from exc
-        if (total<len(items) or count!=len(items) or
-                (limit!=-1 and limit<=len(items))):
-            raise SourceSchemaError("Risposta ENTSOG incompleta: conteggio o limite di pagina incoerente")
-        metadata_warning=True
+        raise SourceSchemaError("Conteggio o offset di pagina incoerente",code="record_count_mismatch")
+    if (total is not None and total<len(items)) or (limit is not None and limit!=-1 and limit<=len(items)):
+        raise SourceSchemaError("Risposta ENTSOG incompleta: conteggio o limite di pagina incoerente",code="pagination_incomplete")
+    # Missing metadata cannot establish revision completeness, even if the
+    # requested day/sector grid is numerically complete.
+    metadata_warning=count is None or total is None or total!=len(items)
+    if total is not None and total!=len(items) and count!=len(items):
+        raise SourceSchemaError("Risposta ENTSOG incompleta: conteggio o limite di pagina incoerente",code="pagination_incomplete")
+    fingerprints={json.dumps(item,sort_keys=True,separators=(",",":"),ensure_ascii=False) for item in items}
+    metadata_warning=metadata_warning or len(fingerprints)!=len(items)
     grouped, notes = {}, {}
     for item in items:
         required={"operatorKey","pointKey","directionKey","indicator","periodType","unit","periodFrom","periodTo"}
