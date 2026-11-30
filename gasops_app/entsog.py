@@ -45,6 +45,7 @@ class Month:
     publications: dict = field(default_factory=dict)
     refresh_reason_code: str | None = None
     refresh_http_status: int | None = None
+    refresh_retry_after_seconds: int | None = None
 
 
 def _start(day):

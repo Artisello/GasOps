@@ -215,7 +215,7 @@ def applicable(observations, point_direction, day, indicator):
 
 
 def merge_observations(snapshots):
-    """A newer successful response replaces its window, including new N/A or holes.
+    """A complete response replaces its window. A partial copy replaces explicit cells.
 
     A failed refresh has the original acquisition timestamp and never makes old
     records appear fresh. Revisions from one response stay in the observation.
@@ -246,8 +246,13 @@ def merge_observations(snapshots):
             incoming = tuple(combined)
         releases[release] = incoming
         start, stop = _start(snapshot.first), _start(snapshot.last + timedelta(days=1))
+        # An explicit N/A still replaces an older observation of its interval.
+        # Absence from an incomplete response is not a revision.
+        cells={(row.indicator,row.period_from,row.period_to) for row in incoming}
+        preserved=snapshot.partial or snapshot.failed
         records = [o for o in records if not (o.point_direction == snapshot.point_direction
-                   and o.period_from < stop and o.period_to > start)]
+                   and o.period_from < stop and o.period_to > start
+                   and (not preserved or (o.indicator,o.period_from,o.period_to) in cells))]
         records.extend(incoming)
     return tuple(records)
 

@@ -218,6 +218,132 @@ def gas_health(frame,first,last,now,*,state=None):
     return rows
 
 
+def network_health(network,frame,snapshots,state,first,last,now,event_points=()):
+    """Expected series come from verified bindings, even with an empty cache."""
+    from collections import defaultdict
+    from .entsog_network import INDICATORS
+    from .entsog_publication import APPLICABLE,classify
+    from .event_recovery import scoped_attempt
+    from .gas_calendar import gas_day_bounds
+    from .gas_data import LABELS,_stamp
+    from .indicator_qualification import covering_copies,scope_blockers
+    from .italian_network import verified_bindings
+
+    groups=defaultdict(list)
+    for obs in frame.itertuples(index=False):
+        groups[obs.point_direction,obs.indicator].append(obs)
+    copies=defaultdict(list)
+    for copy in snapshots:
+        if copy.acquired<=now and copy.page_manifest:copies[copy.point_direction].append(copy)
+    event_by_point={r["point_direction"]:r for r in event_points}
+    labels={item.id:item.name for item in network.infrastructure}
+    journal=state.get("operational_acquisition",{})
+    days=dates(last,(last-first).days+1)
+    bounds={day:gas_day_bounds(day) for day in (*days,first-timedelta(days=1))}
+    start,stop=bounds[last]
+    rows=[]
+    for binding in sorted(verified_bindings(network),key=lambda b:b.point_direction):
+        point=binding.point_direction
+        direction="Ingresso" if binding.direction=="entry" else "Uscita"
+        history=journal.get("attempts",{}).get(point,{})
+        latest_task=journal.get("request_attempts",{}).get(point,{})
+        requested={day for day in days if
+            (str(day) in history and (at:=_stamp(history[str(day)][0])) is not None and at<=now) or
+            any(s.first<=day<=s.last for s in copies[point])}
+        edition={day:covering_copies(copies[point],point,day,now) for day in days}
+        for indicator in (*INDICATORS,"Interruptions"):
+            capacity=indicator in INDICATORS[4:]
+            events=indicator=="Interruptions"
+            daily=not(capacity or events)
+            slots=days if daily else [last]
+            eligible={}
+            capacity_values=set()
+            received,published,qualified,comparable=set(),set(),set(),set()
+            reasons=set()
+            for obs in groups[point,indicator]:
+                if daily:
+                    day=obs.gas_day
+                    if day not in bounds or day<first:continue
+                else:
+                    day=last
+                    a,z=_stamp(obs.period_from),_stamp(obs.period_to)
+                    if a is None or z is None or a>=stop or z<=start:continue
+                at=_stamp(obs.retrieved_at)
+                if at is None or at>now:continue
+                received.add(day)
+                release=_stamp(obs.observed_at)
+                confirmed=classify(indicator,obs.publication_status)
+                dated=release is not None and release<=at
+                begin,end=bounds[day]
+                if dated and (indicator not in APPLICABLE or end<=release):published.add(day)
+                if confirmed in ("provisional","missing","mixed","unknown"):reasons.add("publication_"+confirmed)
+                if not obs.usable or obs.unit!="GWh/d":
+                    reasons.add("value_or_interval_unverified")
+                    continue
+                if capacity and not (a<=start and z>=stop):
+                    reasons.add("capacity_does_not_cover_full_gas_day")
+                    continue
+                if capacity:capacity_values.add(obs.value)
+                if day not in eligible or at>eligible[day][0]:
+                    eligible[day]=(at,release if dated else None,bool(obs.cached))
+                fresh=now-at<=timedelta(hours=12)
+                if obs.failed or obs.partial or not fresh:
+                    reasons.add("copy_stale_or_partial")
+                elif dated and confirmed in ("confirmed","not_applicable") and (
+                        indicator not in APPLICABLE or day in published) and not events:
+                    blockers=scope_blockers(edition[day],day,(indicator,))
+                    if blockers:reasons.update(blockers)
+                    else:qualified.add(day)
+                else:
+                    reasons.add("publication_chronology_unverified")
+                if daily and obs.delta_d1 is not None:
+                    a,z=bounds[day-timedelta(days=1)]
+                    if z-a==end-begin:comparable.add(day)
+
+            if len(capacity_values)>1:
+                eligible.clear()
+                qualified.clear()
+                reasons.add("ambiguous_capacity_intervals")
+            if events:
+                event=event_by_point.get(point,{})
+                attempt=scoped_attempt(journal,"interruptions:"+point,last,now)
+                copied=bool(event.get("acquired"))
+                received={last} if copied else received
+                at=_stamp(event.get("acquired"))
+                eligible={last:(at,None,True)} if at and event.get("state")=="complete" else {}
+                qualified=set(eligible)
+                reasons.update(event.get("reasons",()))
+                if attempt or copied:tried={last}
+                else:tried=set()
+                diagnostic=acquisition_diagnostic(now,("point_interruptions",attempt))
+            else:
+                tried=requested.intersection(slots)
+                diagnostic=point_attempt(state,point,last,now)
+                if latest_task.get("first","")<=str(last)<=latest_task.get("last",""):
+                    diagnostic=acquisition_diagnostic(now,("point_multi_indicator",latest_task))
+            count=len(eligible)
+            if len(tried)<len(slots):reasons.add("request_not_recorded")
+            if len(received)<len(slots):reasons.add("observation_not_returned")
+            name=labels.get(binding.infrastructure_id,binding.expected_label)
+            label=f"ENTSOG · {name} · {direction} · {LABELS.get(indicator,indicator)}"
+            latest=max(eligible,default=None)
+            acquired,released,cached=eligible.get(latest,(None,None,False))
+            item=row(label,point,"Osservato" if daily else "Intervalli fonte",{},slots,now,
+                     counts=(count,len(slots)),latest_override=latest,acquired=acquired,cached=cached,
+                     failed=diagnostic["attempt_outcome"]=="failed",review=bool(reasons or len(qualified)<len(slots)),
+                     note=("Giorni gas distinti" if daily else "Copertura del giorno gas nella finestra della fonte"))
+            rows.append({**item,**diagnostic,"series_id":f"ENTSOG:{point}:{indicator}",
+                         "point_direction":point,"indicator":indicator,"gas_day":str(last),
+                         "state":item["data_status"],"published_at":released.isoformat() if released else None,
+                         "coverage_basis":"giorni gas" if daily else "copertura giorno gas selezionato",
+                         "requested":len(tried),"received":len(received),"validated":count,
+                         "published":len(published) if not events else None,"qualified":len(qualified),
+                         "comparable":len(comparable) if daily else None,
+                         "not_applicable":["flowStatus"] if indicator not in APPLICABLE else [],
+                         "exclusion_reasons":sorted(reasons)})
+    return rows
+
+
 def _values(frame,field):
     # Reject ambiguous duplicates; dates normalized only from parsed data.
     grouped={}
@@ -454,7 +580,8 @@ def _acer(state,now):
                period_limit=now.astimezone(ROME).date(),note="Ultime 14 righe ricevute, non calendario atteso della fonte")
 
 
-def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_rows=None,interruptions=(),store=None):
+def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_rows=None,interruptions=(),store=None,
+                   gas_day=None,event_points=()):
     if inspections is None:inspections={}
     if store is not None:
         from .source_hydration import hydrate
@@ -530,6 +657,7 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             secondary_key="acer" if key=="acer" else "era5" if name.endswith("ERA5") else "forecast"
             records.append(("secondary_background",state.get("secondary_recovery",{}).get(secondary_key)))
         rows[-1].update(acquisition_diagnostic(now,*records))
+        rows[-1]["series_id"]="core:"+name
         if name=="GIE · AGSI+":
             from .agsi_revisions import review as agsi_revision_review
             rows[-1]["flow_revision_review"]=agsi_revision_review(state.get("operational_acquisition",{}))
@@ -544,10 +672,15 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             rows[-1]["note"]+=" · Nessun giorno valido nella finestra attesa; consuntivi non persistiti."
     if network is not None or gas_rows is not None:
         from .gas_data import collect
-        first,last=dates(closed_gas_day(now))[0],closed_gas_day(now)
+        last=gas_day or closed_gas_day(now)
+        first=dates(last)[0]
         try:
             frame=gas_rows if gas_rows is not None else collect(network,snapshots,state,now,first=first,last=last,interruptions=interruptions)
-            rows.extend(gas_health(frame.loc[frame.provider=="ENTSOG"],first,last,now,state=state))
+            entsog=frame.loc[frame.provider=="ENTSOG"]
+            if network is not None:
+                rows.extend(network_health(network,entsog,snapshots,state,first,last,now,event_points))
+            else:
+                rows.extend(gas_health(entsog,first,last,now,state=state))
             gie=frame.loc[(frame.provider!="ENTSOG")&~((frame.scope=="IT")&frame.infrastructure_id.isna())]
             end=now.astimezone(ROME).date()-timedelta(days=1)
             rows.extend(gas_health(gie,dates(end)[0],end,now,state=state))

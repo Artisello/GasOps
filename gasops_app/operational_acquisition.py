@@ -1,11 +1,13 @@
 """Background acquisition of national gas-day evidence using the existing SQLite cache."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, timedelta
+from functools import partial
 from itertools import groupby
 import json
 import sqlite3
 from threading import Lock
 from time import monotonic, sleep
+from uuid import uuid4
 
 from .entsog import FIELDS, load_range
 from .freshness import timestamp
@@ -29,11 +31,52 @@ MANUAL_LIMIT = timedelta(minutes=1)
 AGSI_RECOVERY_DAYS = 7
 AGSI_RECOVERY_REQUESTS = 2
 AGSI_TRANSIENT = frozenset(("timeout","connection"))
+_CHECKPOINT_LOCK = Lock()
+_OWNER = uuid4().hex
 
 
 def journal(store):
     saved = store.cached(JOURNAL)
     return json.loads(saved[1]) if saved else {}
+
+
+def checkpoint(store, at, *, replace=None, tally=None, **sections):
+    """Merge disjoint lanes atomically within this Streamlit process."""
+    with _CHECKPOINT_LOCK:
+        saved=journal(store)
+        saved.update(replace or {})
+        for name,values in sections.items():
+            saved.setdefault(name,{}).update(values)
+        if tally is not None:
+            lane,failed=tally
+            entry=saved.get("cycle",{}).get(lane,{})
+            if entry.get("state")=="running" and saved.get("cycle_owner")==_OWNER:
+                entry["attempted"]=entry.get("attempted",0)+1
+                entry["failed"]=entry.get("failed",0)+int(failed)
+        # A concurrent lane may have reached the journal with a later clock.
+        stamp=max(at,saved.get("checkpoint_at",""))
+        saved["checkpoint_at"]=stamp
+        store.cache(JOURNAL,stamp,json.dumps(saved,separators=(",",":")))
+
+
+def acquisition_progress(saved,now):
+    lanes={}
+    for name,entry in saved.get("cycle",{}).items():
+        queued=timestamp(entry.get("queued_at"))
+        if queued is None or queued>now:continue
+        lanes[name]=item=dict(entry)
+        start,end=timestamp(entry.get("started_at")),timestamp(entry.get("finished_at"))
+        if end and end>now:
+            item["state"]="running"
+            item.pop("finished_at",None)
+            item.pop("duration_seconds",None)
+        if start and start>now:
+            item["state"]="queued"
+            item.pop("started_at",None)
+        if saved.get("cycle_owner")!=_OWNER and item["state"] in ("queued","running"):
+            lanes[name]["state"]="interrupted"
+    return {"in_progress":any(item["state"] in ("queued","running") for item in lanes.values()),
+            "lanes":lanes}
 
 
 def _days(first, last):
@@ -58,7 +101,7 @@ def _inventory_recovery(saved,source):
     return {}
 
 
-def plan(network, saved, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL)):
+def plan(network, saved, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), excluded=()):
     """Prefer the newest gas days; refresh only the tail and unacquired dates."""
     closed = closed_gas_day(now)
     automatic = first is None and last is None
@@ -71,7 +114,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     work = []
     from .entsog_confirmation import priority_keys
     confirmation_keys=priority_keys(saved,now,closed,TTL["srg"]) if automatic and not force else frozenset()
-    from .event_recovery import provider_paused
+    from .event_recovery import provider_paused,retry_delay
     from .agsi_revisions import due as agsi_due,TARGETED
     agsi_days=agsi_due(saved,now,max(first,cutoff),last) if automatic and not force else ()
     for source in sources:
@@ -85,6 +128,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
             recovering=source_recovery.get("active") is True
             needed = []
             for day in _days(first,last):
+                if (key,day) in excluded:continue
                 status = history.get(day.isoformat())
                 at = timestamp(status[0]) if status else None
                 if at is None:
@@ -105,11 +149,14 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                          TTL[source] if targeted else
                          RETRY if (not ok or not observed) and (not automatic or day>=cutoff or recovering and not ok) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)
+                request=saved.get("request_attempts",{}).get(key,{})
+                if not ok and request.get("at")==status[0]:
+                    delay=max(delay,retry_delay(request,force=force))
                 if now-at>=delay or (source in ("srg","network") and day==closed and key in confirmation_keys):
                     needed.append(day)
             if source=="agsi" and not recovering:
                 for day in agsi_days:
-                    if day not in needed:work.append((source,key,binding,day,day,True))
+                    if day not in needed and (key,day) not in excluded:work.append((source,key,binding,day,day,True))
             if not needed:
                 continue
             if automatic and source in ("srg","network"):
@@ -133,16 +180,17 @@ def _verified(binding, catalog):
         and r["hasData"] is True and r["isInvalid"] is False for r in catalog["rows"]) == 1
 
 
-def _map_detail(store, network, detail, catalog, api_key, now):
+def _map_detail(store, network, detail, catalog, api_key, now, family):
     identifier, direction, first, last = detail
     output = {}
-    for binding in verified_bindings(network,identifier):
-        if binding.direction == direction and _verified(binding,catalog):
-            try:
-                output["interruptions"] = {binding.point_direction:load_interruptions(store,binding,first,last,refresh=True)}
-            except FAILURES:
-                pass
-    if api_key:
+    if family=="entsog":
+        for binding in verified_bindings(network,identifier):
+            if binding.direction == direction and _verified(binding,catalog):
+                try:
+                    output["interruptions"] = {binding.point_direction:load_interruptions(store,binding,first,last)}
+                except FAILURES:
+                    pass
+    elif api_key:
         facilities = {}
         for binding in network.bindings_for(identifier):
             if binding.provider in ("AGSI+","ALSI") and binding.mapping_confidence=="confirmed":
@@ -163,52 +211,42 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), monthly_work=(), monthly_force=False, secondary_work=()):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
-    if monthly_work:
-        from .monthly_recovery import recover
-        recover(store,monthly_work,force=monthly_force,clock=clock)
-    if secondary_work:
-        from .secondary_recovery import recover as secondary_recover
-        secondary_recover(store,secondary_work,force=monthly_force,clock=clock)
     saved = journal(store)
-    from .event_recovery import provider_paused
-    event_throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
-    if event_tasks:
-        from .event_recovery import execute
-        # Same verified catalogue as the regular network acquisition; no new lookup.
-        event_throttled|=execute(store,event_tasks,saved,api_key=api_key,clock=clock,verify=lambda b:_verified(b,network.sources["opd"]),pause=pause)
+    from .event_recovery import execute,provider_paused,throttle
     attempts = saved.setdefault("attempts", {})
     publication_attempts=saved.setdefault("publication_attempts",{})
     from .entsog_confirmation import sector_state,point_state
     health = saved.setdefault("connections", {})
     catalog = None
     next_request = 0.
-    throttled = set(event_throttled)
+    throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
     deferred_inventory=set()
+    latest=work[0][4] if work else None
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
+        if event_tasks and last!=latest:
+            throttled.update(execute(store,event_tasks,saved,api_key=api_key,clock=clock,
+                                     verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
+            event_tasks=()
         family = "entsog" if source in ("network","srg") else "gie"
         # A provider throttled by the event cycle is deferred, not falsely recorded as queried.
         if family in throttled or source in deferred_inventory:continue
         if source=="network" and catalog is None and family not in throttled:
             try:
                 catalog = load_catalog(store)
-                if catalog.get("failed") and refresh_diagnostic_fields(catalog)["reason_code"]=="rate_limit":
-                    raise SourceUnavailable("Limite richieste",code="rate_limit",http_status=429)
+                if catalog.get("failed") and throttle(store,saved,family,clock(),refresh_diagnostic_fields(catalog)):
+                    throttled.add(family)
+                    continue
             except FAILURES as error:
                 catalog = network.sources["opd"]
-                if acquisition_error_code(error)=="rate_limit":
+                if throttle(store,saved,family,clock(),acquisition_diagnostic_fields(error)):
                     throttled.add(family)
-                    at=clock().isoformat()
-                    saved.setdefault("provider_throttle",{})[family]=at
-                    store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
                     continue
+        batch=tuple(batch)
         good = count = 0
         started = monotonic()
         partial = False
-        reason_code = None
-        http_status = None
-        no_observation = False
         for _,key,binding,_,_,refresh in batch:
             if family in throttled:break
             count += 1
@@ -218,27 +256,33 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             next_request = monotonic()+pause
             observed = set()
             publication={}
+            fields={"reason_code":None,"http_status":None}
+            no_observation=cached=response_partial=False
             try:
                 if binding is not None:
                     if not _verified(binding,catalog):
                         raise ValueError("Associazione ENTSOG non verificata")
                     result = load_point(store,binding,first,last,now=now,refresh=refresh)
                     ok = not result.failed
-                    partial |= result.partial
+                    cached=result.cached
+                    no_observation=result.no_observation
+                    response_partial=result.partial
                     if not ok:
-                        reason_code=result.refresh_reason_code or acquisition_error_code(" ".join(result.warnings))
-                        http_status=result.refresh_http_status
-                        if reason_code=="rate_limit":throttled.add(family)
-                    observed = {row.gas_day for row in result.records
+                        fields=refresh_diagnostic_fields({"refresh_reason_code":result.refresh_reason_code,
+                            "refresh_http_status":result.refresh_http_status,"refresh_error":" ".join(result.warnings),
+                            "refresh_retry_after_seconds":result.refresh_retry_after_seconds})
+                    observed = set() if no_observation else {row.gas_day for row in result.records
                                 if row.indicator=="Physical Flow" and row.value is not None}
-                    publication={day.isoformat():point_state(result,day) for day in _days(first,last)}
+                    publication={day.isoformat():"no_observation" if no_observation else point_state(result,day)
+                                 for day in _days(first,last)}
                 elif source=="srg":
                     result = load_range(store,first,last,now=now,refresh=refresh)
                     ok = not result.failed
+                    cached=result.cached
                     if not ok:
-                        reason_code=result.refresh_reason_code or "unknown"
-                        http_status=result.refresh_http_status
-                        if reason_code=="rate_limit":throttled.add(family)
+                        fields=refresh_diagnostic_fields({"refresh_reason_code":result.refresh_reason_code,
+                            "refresh_http_status":result.refresh_http_status,
+                            "refresh_retry_after_seconds":result.refresh_retry_after_seconds})
                     observed = {day for day,_ in result.values if all(
                         result.values.get((day,field)) is not None
                         for field in FIELDS)}
@@ -247,18 +291,14 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                     loader = load_agsi if source=="agsi" else load_alsi
                     result = loader(store,api_key,"IT",first=first,last=last,now=now,refresh=refresh)
                     ok = not result["failed"]
+                    cached=bool(result.get("cached"))
                     no_observation = bool(result.get("no_observation"))
                     if not ok:
-                        detail_fields=refresh_diagnostic_fields(result)
-                        reason_code,http_status=detail_fields["reason_code"],detail_fields["http_status"]
-                    if reason_code=="rate_limit":
-                        throttled.add(family)
+                        fields=refresh_diagnostic_fields(result)
                     columns = ("stock_twh","withdrawal_gwh_d","injection_gwh_d") if source=="agsi" else ("sendout_gwh_d",)
                     frame=result["frame"]
                     # A published stock alone does not complete the daily storage-flow acquisition.
                     valid=frame.reindex(columns=columns).notna().all(axis=1)
-                    if source=="agsi" and "flow_review" in frame:
-                        valid &= ~frame["flow_review"].fillna(True)
                     observed = set() if no_observation else set(frame.loc[valid,"gas_day"])
                     if source=="agsi":
                         from .agsi_revisions import record
@@ -267,15 +307,25 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                 ok = True
                 no_observation = True
             except FAILURES as error:
-                detail_fields=acquisition_diagnostic_fields(error)
-                reason_code,http_status=detail_fields["reason_code"],detail_fields["http_status"]
+                fields=acquisition_diagnostic_fields(error)
                 ok = False
-                if reason_code=="rate_limit":
-                    throttled.add(family)
             good += ok
-            partial |= ok and not all(day in observed for day in _days(first,last))
-            at = clock().isoformat()
-            if family in throttled:saved.setdefault("provider_throttle",{})[family]=at
+            response_partial |= ok and len(observed)<=(last-first).days
+            partial |= response_partial
+            finished=clock()
+            at=finished.isoformat()
+            reason_code=fields["reason_code"]
+            if throttle(store,saved,family,finished,fields):
+                throttled.add(family)
+            saved_requests=saved.setdefault("request_attempts",{})
+            previous=saved_requests.get(key,{})
+            streak=min(8,previous.get("failure_streak",0)+1) if previous.get("reason_code")==reason_code else 1
+            task={"first":str(first),"last":str(last),"at":at,"received":ok and (not cached or no_observation),
+                  "observed_days":len(observed),"response_partial":response_partial,
+                  "failure_streak":streak if not ok else 0,**fields,
+                  "outcome":"failed" if not ok else "no_observation" if no_observation else "cached" if cached else
+                            "partial" if response_partial else "acquired"}
+            if task["last"]>=previous.get("last",""):saved_requests[key]=task
             if source in ("srg","network"):
                 states=publication_attempts.setdefault(key,{})
                 states.update(publication if ok else {day.isoformat():"refresh_failed" for day in _days(first,last)})
@@ -303,21 +353,29 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                     unresolved=sum(d>=str(horizon) and not v[1] for d,v in prior.items())
                     saved[recovery_key]={**recovery,"active":bool(unresolved),
                                             "unresolved_failed_days":unresolved,"last_success":at}
-        if not count:continue
-        if last.isoformat()>=health.get(source,{}).get("last",""):
-            health[source] = {"first":str(first),"last":str(last),"at":at,"valid":good,"expected":count,"failed":good<count,"partial":partial}
-            if source in ("srg","network"):
-                from collections import Counter
-                health[source]["publication_counts"]=dict(Counter(
-                    publication_attempts.get(k,{}).get(str(day),"unverified")
-                    for k in (["srg"] if source=="srg" else [b.point_direction for b in verified_bindings(network)])
-                    for day in _days(first,last)))
-            health[source].update(reason_code=reason_code,http_status=http_status,no_observation=no_observation,
-                duration_seconds=round(monotonic()-started,2),
-                outcome="failed" if good<count else "no_observation" if no_observation else "partial" if partial else "acquired")
-        store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
-    if detail and not throttled:
-        return _map_detail(store,network,detail,catalog or network.sources["opd"],api_key,now)
+            if last.isoformat()>=health.get(source,{}).get("last",""):
+                health[source] = {"first":str(first),"last":str(last),"at":at,"valid":good,"expected":len(batch),
+                                  "attempted":count,"failed":good<count,"partial":partial or count<len(batch),**fields}
+                if source in ("srg","network"):
+                    from collections import Counter
+                    health[source]["publication_counts"]=dict(Counter(
+                        publication_attempts.get(k,{}).get(str(day),"unverified")
+                        for k in (["srg"] if source=="srg" else [b.point_direction for b in verified_bindings(network)])
+                        for day in _days(first,last)))
+                health[source].update(no_observation=no_observation,duration_seconds=round(monotonic()-started,2),
+                    outcome="failed" if good<count else "no_observation" if no_observation else
+                            "partial" if health[source]["partial"] else "acquired")
+            extra={k:saved[k] for k in ("agsi_recovery","agsi_flow_revisions","agsi_revision_targets")
+                   if source=="agsi" and k in saved}
+            if source=="alsi" and "alsi_recovery" in saved:extra["alsi_recovery"]=saved["alsi_recovery"]
+            checkpoint(store,at,replace=extra,attempts={key:attempts[key]},request_attempts={key:saved_requests[key]},
+                       publication_attempts={key:publication_attempts[key]} if key in publication_attempts else {},
+                       connections={source:health[source]},tally=(family,not ok))
+    if event_tasks:
+        throttled.update(execute(store,event_tasks,saved,api_key=api_key,clock=clock,
+                                 verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
+    if detail and family_name not in throttled:
+        return _map_detail(store,network,detail,catalog or network.sources["opd"],api_key,now,family_name)
 
 
 def failures(saved, day):
@@ -327,12 +385,58 @@ def failures(saved, day):
 
 
 _LOCK = Lock()
-_EXECUTOR = ThreadPoolExecutor(max_workers=2,thread_name_prefix="gasops-sources")
+_EXECUTOR = ThreadPoolExecutor(max_workers=4,thread_name_prefix="gasops-sources")
 _RUNNING = {}
 
 
+def _run_lane(store, name, entry, run):
+    from .event_recovery import provider_paused
+    at=utc_now()
+    checkpoint(store,at.isoformat(),cycle={name:{**entry,"state":"running","started_at":at.isoformat()}})
+    state="failed"
+    try:
+        result=run()
+        saved=journal(store)
+        entry=saved["cycle"][name]
+        if name in ("entsog","gie"):
+            if provider_paused(saved,name,utc_now()) or entry.get("attempted",0)<entry["planned"]:
+                state="deferred"
+            else:state="failed" if entry.get("failed") else "completed"
+        else:
+            state="completed"
+        return result
+    finally:
+        end=utc_now()
+        checkpoint(store,end.isoformat(),cycle={name:{**entry,"state":state,"started_at":at.isoformat(),
+            "finished_at":end.isoformat(),"duration_seconds":round((end-at).total_seconds(),2)}})
+
+
+def _submit_lanes(store, now, lanes, scope):
+    queued={name:{"state":"queued","planned":size,"queued_at":now.isoformat()} for name,(size,_) in lanes.items()}
+    checkpoint(store,now.isoformat(),replace={"cycle_owner":_OWNER,"cycle":queued,"cycle_scope":scope})
+    jobs={name:_EXECUTOR.submit(_run_lane,store,name,queued[name],run) for name,(_,run) in lanes.items()}
+    combined=Future()
+    lock=Lock()
+
+    def finished(_):
+        with lock:
+            if combined.done() or not all(job.done() for job in jobs.values()):return
+            for job in jobs.values():
+                if error:=job.exception():
+                    combined.set_exception(error)
+                    return
+            results={}
+            for name in ("entsog","gie"):
+                if name in jobs:results.update(jobs[name].result() or {})
+            combined.set_result(results or None)
+
+    for job in jobs.values():job.add_done_callback(finished)
+    return combined
+
+
 def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False,
-             event_day=None, include_current_iip=False, monthly=False, secondary=False, weather=False):
+             event_day=None, include_current_iip=False, monthly=False, secondary=False, weather=False,
+             maintain_current=False):
     if not network_allowed():
         return None
     key = store.path.resolve()
@@ -341,24 +445,54 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         if running is not None and not running.done():
             return running
         saved=journal(store)
+        old_scope=saved.get("cycle_scope",{}) if interrupted(saved) else {}
+        if first is None and last is None and old_scope.get("first") and old_scope.get("last"):
+            first,last=date.fromisoformat(old_scope["first"]),date.fromisoformat(old_scope["last"])
+            maintain_current=True
         from .event_recovery import plan as event_plan,cached_interruptions
         work = plan(network,saved,now,api_key=api_key,first=first,last=last,force=force,sources=sources)
-        event_tasks=()
+        if maintain_current and (first is not None or last is not None):
+            excluded={(key,day) for _,key,_,a,b,_ in work for day in _days(a,b)}
+            routine=plan(network,saved,now,api_key=api_key,sources=sources,excluded=excluded)
+            work=tuple(sorted((*work,*routine),key=lambda task:(-task[4].toordinal(),list(TTL).index(task[0]),task[3])))
+        closed=closed_gas_day(now)
+        event_tasks=[]
+        days={}
         if events and network is not None:
-            target=event_day if event_day is not None else min(last or closed_gas_day(now),closed_gas_day(now))
-            if closed_gas_day(now)-timedelta(days=HISTORY_DAYS-1)<=target<=closed_gas_day(now):
-                copies={r["point_direction"]:r for r in cached_interruptions(store,network,target,now)}
-                event_tasks=event_plan(network,saved,now,api_key=api_key,force=force,day=target,copies=copies,
-                                       include_current_iip=include_current_iip)
-        from .monthly_recovery import plan as monthly_plan
-        monthly_work=monthly_plan(store,now,force=force) if monthly else ()
-        from .secondary_recovery import plan as secondary_plan
-        secondary_work=secondary_plan(store,now,weather=weather,force=force) if secondary else ()
-        if not work and not event_tasks and not monthly_work and not secondary_work:
+            target=event_day if event_day is not None else min(last or closed,closed)
+            prior_days=(date.fromisoformat(day) for day in old_scope.get("event_days",()))
+            days=dict.fromkeys((*((closed,target) if maintain_current else (target,)),*prior_days))
+            for day in days:
+                if not closed-timedelta(days=HISTORY_DAYS-1)<=day<=closed:continue
+                copies={r["point_direction"]:r for r in cached_interruptions(store,network,day,now)}
+                tasks=event_plan(network,saved,now,api_key=api_key,force=force and day==target,
+                    day=day,copies=copies,include_current_iip=include_current_iip,max_points=None)
+                event_tasks.extend(task for task in tasks if task not in event_tasks)
+        lanes={}
+        for name in ("entsog","gie"):
+            requests=tuple(task for task in work if (task[0] in ("srg","network"))==(name=="entsog"))
+            notices=tuple(task for task in event_tasks if (task[1] is not None)==(name=="entsog"))
+            if requests or notices or (detail and name=="gie" and api_key):
+                lanes[name]=(len(requests)+len(notices),partial(synchronize,store,network,requests,now,
+                    api_key=api_key,detail=detail,event_tasks=notices,family_name=name))
+        if monthly:
+            from . import monthly_recovery
+            if tasks:=monthly_recovery.plan(store,now,force=force):
+                lanes["monthly"]=(len(tasks),partial(monthly_recovery.recover,store,tasks,force=force))
+        if secondary:
+            from . import secondary_recovery
+            if tasks:=secondary_recovery.plan(store,now,weather=weather,force=force):
+                lanes["secondary"]=(len(tasks),partial(secondary_recovery.recover,store,tasks,force=force))
+        if not lanes:
             _RUNNING.pop(key,None)
             return None
-        extras={"monthly_work":monthly_work,"monthly_force":force} if monthly_work or secondary_work else {}
-        if secondary_work:extras["secondary_work"]=secondary_work
-        job = _EXECUTOR.submit(synchronize,store,network,work,now,api_key=api_key,detail=detail,event_tasks=event_tasks,**extras)
+        scope={"first":str(first) if first else None,"last":str(last) if last else None,
+               "event_days":[str(day) for day in days if closed-timedelta(days=HISTORY_DAYS-1)<=day<=closed]}
+        job = _submit_lanes(store,now,lanes,scope)
         _RUNNING[key] = job
         return job
+
+
+def interrupted(saved):
+    return saved.get("cycle_owner")!=_OWNER and any(
+        lane.get("state") in ("queued","running") for lane in saved.get("cycle",{}).values())

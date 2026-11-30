@@ -84,6 +84,8 @@ class Snapshot:
     partial_reasons: tuple[str, ...] = ()
     page_manifest: tuple[dict, ...] = ()
     acquisition_mode: str = "legacy"
+    refresh_retry_after_seconds: int | None = None
+    no_observation: bool = False
 
 
 def parse_observations(items, binding, first, last, acquired):
@@ -185,6 +187,9 @@ def parse_point_page(text, binding, first, last, acquired, *, offset=0, cached=F
     if total is not None and total<offset+len(items):
         raise SourceSchemaError("Totale ENTSOG incoerente")
     if not items and offset==0:
+        if total==0 and meta.get("count")==0:
+            from .public_data import NoObservation
+            raise NoObservation("Nessuna osservazione ENTSOG pubblicata nella risposta")
         raise SourceSchemaError("Nessuna pubblicazione restituita")
     return {"records":parse_observations(items,binding,first,last,acquired),"count":len(items),
             "total":total,"acquired":acquired,"cached":cached,"failed":failed,
@@ -226,18 +231,21 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
     if last > _last_completed(now):
         raise SourceSchemaError("Seleziona solo giorni gas conclusi")
     records, warnings, times = [], [], []
-    cached = failed = partial = False
-    pages={}
+    cached = failed = partial = no_observation = False
+    pages, staged = {}, {}
     diagnostics={"reason_code":None,"http_status":None}
+    prefix=f"italian-map-ops-v1:{binding.point_direction}:{first}:{last}:"
+    review=f"italian-map-ops-review-v1:{binding.point_direction}:{first}:{last}:"
     for page in range(3):
         offset = page * 200
         def parse(text, when, *, cached=False, failed=False):
             return parse_point_page(text,binding,first,last,when,offset=offset,cached=cached,failed=failed)
         try:
-            result = retrieve(store, key=f"italian-map-ops-v1:{binding.point_direction}:{first}:{last}:{offset}",
+            result = retrieve(store, key=prefix+str(offset),
                 name="ENTSOG · infrastruttura selezionata", url=URL, parse=parse,
                 params={**params, "offset": offset, "limit": 200}, ttl=timedelta(hours=12),
-                attempts=1, timeout=(5, 20), refresh=refresh, diagnostics=True, max_bytes=2_000_000)
+                attempts=1, timeout=(5, 20), refresh=refresh, diagnostics=True, max_bytes=2_000_000,
+                cache_result=lambda key,at,payload:staged.update({key:(at,payload)}))
         except SourceUnavailable as error:
             if not records:
                 raise
@@ -250,6 +258,7 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
         times.append(result["acquired"])
         cached |= result["cached"]
         failed |= result["failed"]
+        no_observation |= bool(result.get("no_observation"))
         if result.get("refresh_error"):
             warnings.append(result["refresh_error"])
         if result["failed"]:
@@ -271,12 +280,24 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
         warnings.append("Le capacità mantengono gli intervalli originali della fonte")
     assembled_fresh=not cached and not failed and complete_point_pages(pages)
     reasons=list(point_partial_reasons(pages,records))
+    if no_observation:reasons.append("source_no_observation")
     partial=partial or bool(reasons)
     if failed and "page_refresh_failed" not in reasons:reasons.append("page_refresh_failed")
     if partial and not reasons:reasons.append("partial_reason_unverified")
     snapshot=Snapshot(binding.point_direction, tuple(records), first, last, min(times), cached, failed, partial, tuple(warnings),
                     diagnostics["reason_code"],diagnostics["http_status"],tuple(reasons),
-                    page_manifest(pages),"fresh_sequence" if assembled_fresh else "cache_or_incomplete")
+                    page_manifest(pages),"fresh_sequence" if assembled_fresh else "cache_or_incomplete",
+                    diagnostics.get("retry_after_seconds"),no_observation)
+    if staged:
+        # A failed or incomplete refresh belongs to a separate edition.
+        # Commit only pages fetched in this request, with original timestamps.
+        preserve=(not assembled_fresh or partial) and store.cached_bounded(prefix+"0",max_bytes=2_000_000)
+        destination=review if preserve else prefix
+        entries=[(destination+key[len(prefix):],at,payload) for key,(at,payload) in staged.items()]
+        acquired=min(at for _,at,_ in entries)
+        superseded=[destination+str(offset) for offset in (0,200,400)
+                    if prefix+str(offset) not in staged]
+        store.cache_batch(entries,superseded=superseded,edition_key=destination+"0",acquired=acquired)
     # Sequential pages are documentary history, not an atomic publication.
     if assembled_fresh:
         from .revision_history import retain

@@ -143,6 +143,7 @@ class OverviewStatus:
     cross_source_reconciliation: dict = field(default_factory=dict)
     indicator_qualifications: dict = field(default_factory=dict)
     qualification_schema: int | None = None
+    acquisition_progress: dict = field(default_factory=dict)
 
 
 def _stamp(value):
@@ -678,10 +679,13 @@ def build_status(network, snapshots, state, now, *, gas_day=None, interruptions=
     retrieved = [m.retrieved_at for m in used if m.retrieved_at]
     observed = [m.observed_at for m in used]
     start, stop = gas_day_bounds(day)
+    from .operational_acquisition import acquisition_progress
     return OverviewStatus(day, "active" if day == active else "last_completed" if day == closed else "historical",
         active, closed, latest_day, min(observed) if observed and all(observed) else None, min(retrieved) if retrieved else None,
         tuple(sorted({m.source_id for m in used})), "unavailable" if not used else "stale" if any(m.freshness == "stale" for m in used) else
         "partial" if balance_diagnostics["qualified"] < coverage.expected else "observed", coverage, imports, storage, lng, demand, forecast,
         events, tuple(sorted(set(flags))), components, tuple(sorted(findings, key=lambda f: (f.category == "quality", f.id))),
-        tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,interruptions=interruptions,store=health_store)),
-        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual,revision_reconciliation=revision_reconciliation,storage_intelligence=storage_intelligence,cross_source_reconciliation=cross_source_reconciliation)
+        tuple(session_health(state,now,inspections=inspections,network=network,snapshots=snapshots,
+                             interruptions=interruptions,store=health_store,gas_day=day,event_points=monitoring["entsog_points"])),
+        event_coverage,int((stop-start).total_seconds()/3600),event_monitoring=monitoring,balance_diagnostics=balance_diagnostics,early_warning=early_warning,programmed_actual=programmed_actual,revision_reconciliation=revision_reconciliation,storage_intelligence=storage_intelligence,cross_source_reconciliation=cross_source_reconciliation,
+        acquisition_progress=acquisition_progress(state.get("operational_acquisition",{}),now))

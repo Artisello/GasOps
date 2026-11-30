@@ -50,6 +50,8 @@ def attributed_csv(result, *, per_row_source=False, max_rows=10000, max_bytes=5_
     if not per_row_source:
         frame = frame.assign(**attribution(result["platform"]),retrieved_at=result["acquired"].isoformat())
     def safe(value):
+        if isinstance(value,(list,tuple,dict)):
+            return json.dumps(value,ensure_ascii=False,default=str,allow_nan=False)
         if pd.isna(value):return None
         if isinstance(value,str) and value.lstrip().startswith(("=","+","-","@")):
             return "'"+value
@@ -312,10 +314,10 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
         data = parser(text, acquired, scope=scope, first=first if ranged else None,
                       last=last if ranged else None, **kwargs)
         return {**data,"first":first,"last":last} if ranged else data
-    # Retain one prior exact-range ALSI response if a successful newer
-    # response omits days. Never overwrite the original provenance.
+    # Retain one prior exact-range response when the new edition omits days.
     prior_raw=None
-    if not storage and scope=="IT" and ranged and store is not None:
+    staged=[]
+    if scope=="IT" and ranged and store is not None:
         prior_raw=store.cached_bounded(key,max_bytes=1_000_000)
     previous = None
     if store is not None and scope=="IT" and not ranged:
@@ -328,7 +330,8 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
         result = retrieve(store,key=key,name=GIE_CREDIT[platform],url=AGSI_URL if storage else ALSI_SOURCE+"api",
             parse=parse,ttl=timedelta(hours=24),params=params,attempts=1,
             headers={"x-key":api_key.strip(),"Accept":"application/json"},timeout=(5,20),
-            diagnostics=True,refresh=refresh)
+            diagnostics=True,refresh=refresh,
+            cache_result=(lambda *entry:staged.append(entry)) if prior_raw else None)
     except SourceNoObservation:
         if previous:
             return {**previous,"failed":False,"no_observation":True,"attempted_at":now.isoformat()}
@@ -337,7 +340,8 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
         if previous:
             detail=acquisition_diagnostic_fields(error)
             return {**previous,"failed":True,"refresh_error":str(error),
-                    "refresh_reason_code":detail["reason_code"],"refresh_http_status":detail["http_status"]}
+                    "refresh_reason_code":detail["reason_code"],"refresh_http_status":detail["http_status"],
+                    "refresh_retry_after_seconds":detail.get("retry_after_seconds")}
         raise
     if prior_raw and not result.get("cached") and not result.get("failed"):
         try:
@@ -346,19 +350,22 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
                 old=parse(prior_raw[1],at,cached=True)
                 def usable_days(item):
                     frame=item["frame"]
-                    return set(frame.loc[frame["sendout_gwh_d"].notna(),"gas_day"])
+                    fields=("stock_twh","withdrawal_gwh_d","injection_gwh_d") if storage else ("sendout_gwh_d",)
+                    return set(frame.loc[frame.reindex(columns=fields).notna().any(axis=1),"gas_day"])
                 new_days=set(result["frame"].gas_day)
                 if usable_days(old)-new_days:
-                    backup=f"alsi-public-range-backup-v1:IT:{first}:{last}"
+                    backup=f"{kind}-public-range-backup-v1:IT:{first}:{last}"
                     retained=store.cached_bounded(backup,max_bytes=1_000_000)
                     if retained:
                         rt=datetime.fromisoformat(retained[0])
                         kept=parse(retained[1],rt,cached=True)
                     else:kept=None
                     if kept is None or usable_days(kept)<=usable_days(old):
-                        store.cache(backup,at.isoformat(),prior_raw[1])
+                        staged.append((backup,at.isoformat(),prior_raw[1]))
         except (ValueError,TypeError,KeyError,AttributeError):
             pass
+    if staged:
+        store.cache_batch(staged,edition_key=key,acquired=result["acquired"].isoformat())
     return result if result.get("cached") or result.get("failed") else {**result,"first":first,"last":last}
 
 
@@ -525,7 +532,8 @@ def load_iip(store,api_key,*,now=None,refresh=False,query_day=None):
                 if part.get("failed"):break
             except (ValueError,SourceUnavailable) as error:
                 detail=acquisition_diagnostic_fields(error)
-                failure_fields={"refresh_reason_code":detail["reason_code"],"refresh_http_status":detail["http_status"]}
+                failure_fields={"refresh_reason_code":detail["reason_code"],"refresh_http_status":detail["http_status"],
+                                "refresh_retry_after_seconds":detail.get("retry_after_seconds")}
                 failure=True
                 break
     messages=[]
@@ -538,7 +546,8 @@ def load_iip(store,api_key,*,now=None,refresh=False,query_day=None):
                 seen.add(identity)
     for part in parts:
         if part.get("failed"):
-            failure_fields.update(refresh_reason_code=part.get("refresh_reason_code"),refresh_http_status=part.get("refresh_http_status"))
+            failure_fields.update(refresh_reason_code=part.get("refresh_reason_code"),refresh_http_status=part.get("refresh_http_status"),
+                                  refresh_retry_after_seconds=part.get("refresh_retry_after_seconds"))
     complete=verified and len(parts)==max(1,result["pages"]) and len(messages)==result["reported_total"]
     return {**result,**failure_fields,"messages":messages,"record_keys":result["record_keys"] if len(parts)==1 else None,
         "acquired":min(p["acquired"] for p in parts),"cached":any(p.get("cached") for p in parts),

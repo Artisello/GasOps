@@ -45,7 +45,10 @@ def render_rows(rows,*,key="source_health",filterable=True,kpis=True,download=Tr
                         "Anomalie timestamp":r.get("timestamp_issues"),
                         "Codice errore":r.get("attempt_reason_code"),"HTTP":r.get("attempt_http_status"),"Durata (s)":r.get("attempt_duration_seconds"),
                         "Ambito tentativo":r.get("attempt_basis"),"Errore aggiornamento":r.get("refresh_error"),"Righe con revisioni":r.get("revision_rows"),
-                        "Base copertura":r.get("coverage_basis")} if enriched else {})} for r in visible],hide_index=True,width="stretch",
+                        "Base copertura":r.get("coverage_basis"),"Richiesti":r.get("requested"),
+                        "Ricevuti":r.get("received"),"Validati":r.get("validated"),"Pubblicati con data":r.get("published"),
+                        "Qualificati":r.get("qualified"),"Confrontabili":r.get("comparable"),
+                        "Motivi":", ".join(r.get("exclusion_reasons",()))} if enriched else {})} for r in visible],hide_index=True,width="stretch",
                      column_order=None if technical else COMPACT_COLUMNS,
                      column_config={"Serie":st.column_config.TextColumn(width="medium"),
                                     "Qualità":st.column_config.TextColumn(width="medium")})
@@ -62,15 +65,26 @@ def panel():
     inspections={}
     try:
         from .italian_network_page import assets,bundled_interruptions
-        from .gas_data import collect
+        from .gas_data import collect,source_context
+        from .gas_calendar import closed_gas_day
+        from .source_health import dates
+        from .system_status import _event_records,StatusPolicy
         from .session import database
         from .operational_acquisition import journal
         store=database()
         from .source_hydration import hydrate
         state=hydrate(dict(st.session_state,operational_acquisition=journal(store)),store,now,inspections=inspections)
         network,_,snapshots=assets()
-        frame=collect(network,snapshots,state,now,store=store,interruptions=(bundled_interruptions(),))
-        rows=session_health(state,now,gas_rows=frame,inspections=inspections)
+        day=closed_gas_day(now)
+        first=dates(day)[0]
+        context=source_context(network,snapshots,state,now,store=store,first=first,last=day,
+                               interruptions=(bundled_interruptions(),))
+        frame=collect(network,snapshots,state,now,first=first,last=day,context=context)
+        event_state=dict(state)
+        if context["iip"]:event_state["gie_iip"]={"result":context["iip"]}
+        _,_,_,monitoring=_event_records(network,event_state,context["interruptions"],day,now,StatusPolicy())
+        rows=session_health(state,now,gas_rows=frame,network=network,snapshots=context["snapshots"],
+                            event_points=monitoring["entsog_points"],inspections=inspections)
     except (OSError,ValueError,KeyError):
         rows=session_health(state,now,inspections=inspections)
         st.caption("Dati della mappa non disponibili per il controllo.")

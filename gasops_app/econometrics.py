@@ -36,6 +36,7 @@ class State:
     model: str
     order: tuple
     seasonal: tuple
+    optimizer: str = "lbfgs"
 
     def exog(self, dates):
         return calendar(dates, self.daily) if self.model == "SARIMAX" else None
@@ -72,16 +73,21 @@ def fit_state(history, daily, model):
         candidates = [((1, 0, 0), (1, 0, 0, season), "c"),
                       ((1, 0, 0), (0, 1, 0, season), "n")]
         exog = calendar(train.index, daily)
-    for order, seasonal, trend in candidates:
+    attempts=[(*candidate,"lbfgs") for candidate in candidates]
+    if model=="SARIMAX":
+        # Retry the same likelihood on the same prefix if line search fails.
+        attempts.append((*candidates[0],"powell"))
+    for order, seasonal, trend, optimizer in attempts:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", ConvergenceWarning)
                 with threadpool_limits(limits=1):
                     fit = SARIMAX(values/scale, exog=exog, order=order,
                                   seasonal_order=seasonal, trend=trend,
-                                  enforce_stationarity=True, enforce_invertibility=True).fit(disp=False, maxiter=80)
-            if fit.mle_retvals.get("converged", False) and np.isfinite(fit.params).all():
-                return State(fit, scale, daily, model, order, seasonal)
+                                  enforce_stationarity=True, enforce_invertibility=True).fit(
+                                      method=optimizer,disp=False,maxiter=80)
+            if fit.mle_retvals.get("converged", False) and np.isfinite(fit.params).all() and np.isfinite(fit.llf):
+                return State(fit, scale, daily, model, order, seasonal, optimizer)
         except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
             continue
     return None
@@ -123,7 +129,7 @@ def econometric_forecast(series, grain, model, *, include_horizons=False):
         result.details += " Backtest non disponibile: stima iniziale non convergente o storico breve."
         if include_horizons:result.horizon_diagnostics["historical_status"]="initial_fit_unavailable"
         return result
-    result.details += f" Backtest: parametri fissi {state.order}/{state.seasonal}, stato aggiornato dopo ogni osservazione."
+    result.details += f" Backtest: parametri fissi {state.order}/{state.seasonal} stimati con {state.optimizer}, stato aggiornato dopo ogni osservazione."
     covered = []
     if include_horizons:result.horizon_diagnostics["historical_status"]="completed"
     try:
