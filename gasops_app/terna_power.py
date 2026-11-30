@@ -2,7 +2,7 @@
 All joined series use an explicit [06:00,06:00) gas-day label convention.
 """
 from datetime import date, datetime, timedelta, timezone
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from time import monotonic
 from decimal import Decimal, InvalidOperation
@@ -15,6 +15,7 @@ import math
 import requests
 from uuid import UUID, uuid4
 
+from . import terna_manager
 from .data import ROME
 from .models import utc_now
 from .entsog import _start, query_params as gas_query, parse_month, URL as GAS_URL
@@ -33,6 +34,7 @@ LOAD="https://api.terna.it/load/v2.0/total-load"
 SOURCES=("Thermal","Wind","Photovoltaic","Hydro","Geothermal")
 _TOKEN_BATCH=ContextVar("terna_token_batch",default=None)
 _BATCH_RATE_LIMIT=object()
+_FRESH_OAUTH=ContextVar("terna_fresh_oauth",default=False)
 POWER_DIAGNOSTICS="terna_power_diagnostics_v1"
 _SERVICES={
     TOKEN:"autenticazione OAuth",
@@ -224,21 +226,26 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
         headers["businessID"]=business_id
     else:
         headers["Content-Type"]="application/x-www-form-urlencoded"
+    managed=terna_manager.enabled()
     try:
-        with requests.request(method,url,data=data,params=params,headers=headers,
-                              timeout=(5,25),allow_redirects=False,stream=True) as response:
-            if response.status_code!=200:
-                if response.status_code==401 and batch is not None:
-                    batch.clear()
-                if response.status_code==429 and batch is not None:
-                    batch[_BATCH_RATE_LIMIT]=True
-                raise TernaHTTPError(response.status_code,_SERVICES[url],business_id)
-            body=bytearray()
-            for c in response.iter_content(16384):
-                body.extend(c)
-                if len(body)>MAX_BYTES:
-                    raise SourceUnavailable("Terna: risposta superiore a 2 MB.",code="response_too_large")
-            payload=json.loads(body.decode("utf-8-sig"))
+        with terna_manager.MANAGER.request() if managed else nullcontext():
+            with requests.request(method,url,data=data,params=params,headers=headers,
+                                  timeout=(5,25),allow_redirects=False,stream=True) as response:
+                if managed:
+                    terna_manager.MANAGER.observe(response.status_code,headers.get("Authorization"),
+                        getattr(response,"headers",{}).get("Retry-After"))
+                if response.status_code!=200:
+                    if response.status_code==401 and batch is not None:
+                        batch.clear()
+                    if response.status_code==429 and batch is not None:
+                        batch[_BATCH_RATE_LIMIT]=True
+                    raise TernaHTTPError(response.status_code,_SERVICES[url],business_id)
+                body=bytearray()
+                for c in response.iter_content(16384):
+                    body.extend(c)
+                    if len(body)>MAX_BYTES:
+                        raise SourceUnavailable("Terna: risposta superiore a 2 MB.",code="response_too_large")
+                payload=json.loads(body.decode("utf-8-sig"))
     except requests.RequestException as error:
         raise SourceUnavailable(f"Terna · {_SERVICES[url]}: connessione non riuscita.",code=acquisition_diagnostic_fields(error)["reason_code"]) from None
     except (UnicodeError,ValueError) as error:
@@ -248,22 +255,48 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
     return payload
 
 
+@contextmanager
+def fresh_oauth():
+    """Explicit diagnostic must test OAuth, not merely an existing token."""
+    marker=_FRESH_OAUTH.set(True)
+    try:
+        yield
+    finally:
+        _FRESH_OAUTH.reset(marker)
+
+
 def get_token(client,secret):
+    # A shared reentrant lock coalesces concurrent OAuth exchanges. The
+    # network and credential checks still run before accessing cached tokens.
+    managed=terna_manager.enabled()
+    with terna_manager.MANAGER.lock if managed else nullcontext():
+        return _get_token(client,secret,managed)
+
+
+def _get_token(client,secret,managed):
     if not network_allowed():
         raise SourceUnavailable("Terna: accesso rete disattivato.",code="deferred")
     if not client or not secret:
         raise SourceUnavailable("Credenziali Terna non configurate.",code="credentials_missing")
     cache=_TOKEN_BATCH.get()
     key=(client,secret)
+    manager=terna_manager.MANAGER
+    shared_key=terna_manager.credential_key(client,secret) if managed else None
     if cache is not None and cache.get(_BATCH_RATE_LIMIT):
         raise SourceUnavailable("Terna: altre richieste sospese in questo ciclo dopo un limite quota.",code="deferred")
+    if managed:
+        denied=manager.denial(shared_key)
+        if denied is not None:
+            raise SourceUnavailable("Terna: recente rifiuto OAuth; nuova richiesta sospesa.",code="deferred",http_status=None)
+        shared=manager.token(shared_key)
+        if shared is not None and not _FRESH_OAUTH.get():return shared
     if cache is not None and key in cache:
         cached,expiry=cache[key]
         if isinstance(cached,TernaHTTPError):
             raise TernaHTTPError(cached.status,cached.service)
-        if expiry>monotonic():
+        if not managed and not _FRESH_OAUTH.get() and expiry>monotonic():
             return cached
-    started=monotonic()
+    started=manager.clock() if managed else monotonic()
     try:
         payload=_json_request("POST",TOKEN,data={"client_id":client,"client_secret":secret,
                               "grant_type":"client_credentials"},headers={"Accept":"application/json"})
@@ -271,12 +304,16 @@ def get_token(client,secret):
         # Do not repeat rejected authentication for each service in one batch.
         if cache is not None and error.status in (400,401,403,429):
             cache[key]=(TernaHTTPError(error.status,error.service),0)
+        if managed and error.status in (400,401,403,429):
+            manager.deny(shared_key,error.status)
         raise
     token=payload.get("access_token")
     if not isinstance(token,str) or not token or len(token)>4096 or any(c.isspace() for c in token):
         raise SourceUnavailable("Terna: token non valido.",code="schema_invalid_shape",http_status=200)
     lifetime=payload.get("expires_in")
-    if cache is not None and isinstance(lifetime,(int,float)) and not isinstance(lifetime,bool) and math.isfinite(lifetime) and lifetime>15:
+    if managed:
+        manager.save_token(shared_key,token,lifetime,started)
+    if not managed and cache is not None and isinstance(lifetime,(int,float)) and not isinstance(lifetime,bool) and math.isfinite(lifetime) and lifetime>15:
         cache[key]=(token,started+min(lifetime,300)-15)
     return token
 

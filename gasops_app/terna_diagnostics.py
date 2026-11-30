@@ -11,6 +11,9 @@ SERVICES = ("OAuth", "Actual Generation", "Total Load", "Load Forecast", "Wind P
 
 
 def probe(client, secret, service, *, now=None):
+    if service == "OAuth":
+        with power.fresh_oauth():
+            return _probe(client, secret, service, now=now)
     return _probe(client, secret, service, now=now)
 
 
@@ -106,7 +109,8 @@ def probe_all(client, secret, *, now=None):
         return report
     with power.token_batch():
         try:
-            token = power.get_token(client, secret)
+            with power.fresh_oauth():
+                token = power.get_token(client, secret)
         except SourceUnavailable as error:
             status = "HTTP " + str(error.status) if isinstance(error, power.TernaHTTPError) else "Non disponibile"
             results["OAuth"] = {**deferred("OAuth", "Autenticazione non riuscita.", status),

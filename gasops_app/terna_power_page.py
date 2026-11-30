@@ -102,6 +102,12 @@ def _daily():
     now=utc_now()
     with st.expander("Diagnostica accesso Terna"):
         from .terna_diagnostics import SERVICES,probe
+        from .terna_manager import MANAGER,enabled as manager_enabled
+        if client and secret and manager_enabled():
+            budget=MANAGER.status()
+            st.caption(f"Budget locale 24h: {budget['used']}/{budget['limit']} richieste · {budget['remaining']} residue stimate (solo questo processo).")
+            if budget["cooldown_seconds"]:
+                st.caption("Terna: cooldown quota attivo.")
         from datetime import datetime
         service=st.selectbox("Servizio",SERVICES,key="terna_probe_service")
         if st.button("Verifica accesso",key="terna_probe",disabled=not bool(client and secret)):
