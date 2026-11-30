@@ -132,7 +132,7 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None,wi
                     ev["native_wind_diagnostic"]=native.inspect(candidate,first,last,acquired,ZONES,reference=wind_reference,civil_preview=civil_preview)
                     if civil_preview:
                         ev["native_wind_diagnostic"]["civil_preview_available"]=True
-                    raise SourceSchemaError("Eolico: giorno civile consultabile se validato; giorno gas ed emissione da verificare",code="schema_missing_field")
+                    raise SourceSchemaError("Eolico: giorno gas ed emissione da verificare",code="no_observation")
                 if all(isinstance(r,dict) and set(required)<=set(r) for r in candidate):
                     raw=candidate
                     schema="alternate_array_documented_records"
@@ -384,6 +384,10 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
             notes.append(kind+": "+str(error))
             diagnostics[service]=service_diagnostic(service,now,error=error,outcome="deferred" if getattr(error,"diagnostic_code",None)=="deferred" else "failed")
             if response_ok:diagnostics[service]["http_status"]=200
+            if evidence.get("native_wind_diagnostic",{}).get("civil_preview_available"):
+                diagnostics[service]=service_diagnostic(service,now,outcome="partial")
+                diagnostics[service]["civil_preview_available"]=True
+                diagnostics[service]["reason_code"]="no_observation"
             if evidence:diagnostics[service]["forecast_diagnostic"]=evidence
             if isinstance(error,TernaHTTPError) and error.status in (401,429):
                 if kind=="load":diagnostics["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
