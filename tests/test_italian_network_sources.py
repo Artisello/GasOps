@@ -309,7 +309,7 @@ def test_repeated_full_page_cannot_certify_total(monkeypatch,binding):
     assert result.acquisition_mode=="cache_or_incomplete"
     assert "ENTSOG · paginazione: record ripetuti" in result.warnings
     assert result.records[0].value==2
-    assert calls==[0,200,400] or calls==[0,200]
+    assert calls==[0,200]
 
 
 def test_short_page_total_discrepancy_keeps_documentary_value(binding):
