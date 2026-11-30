@@ -4,7 +4,9 @@ No conversion, archive, model feature, or publication-time inference.
 """
 from datetime import datetime,date,timedelta,time,timezone
 from decimal import Decimal,InvalidOperation
-import re
+import re,csv
+from io import StringIO
+from hashlib import sha256
 from .data import ROME
 from .terna_power import _timestamp
 
@@ -33,7 +35,7 @@ def publication(value,acquired,target):
     return "offset_datetime",d<=acquired and d<=target
 
 
-def inspect(rows,first,last,acquired,zones):
+def inspect(rows,first,last,acquired,zones,*,reference=None):
     if not matches(rows):raise ValueError("Schema eolico nativo non riconosciuto.")
     required=set(zones.values())
     counts={}
@@ -86,7 +88,67 @@ def inspect(rows,first,last,acquired,zones):
             "valid_slots_by_zone":counts,"seven_zone_grid_complete":all(counts[z]==n for z in required),
             "national_grid_complete":counts["NATIONAL"]==n,"comparable_slots":len(comparable),
             "exact_national_sum_matches":exact})
-    return {"schema":"native_forecast_2026_11","received":len(rows),"publication_formats":pub_formats,
+    report={"schema":"native_forecast_2026_11","received":len(rows),"publication_formats":pub_formats,
             "rejected_by_reason":rejected,"duplicate_slots":len(conflicts),"civil_days":days,
             "quantity_unit":"unverified","issue_timestamp_verified":False,
             "operational_eligible":False,"national_label_summed_into_zones":False}
+
+
+    if reference is not None:
+        try:
+            report["mw_reference_comparison"]=compare_reference(reference,values,first,last,zones)
+        except (ValueError,TypeError,KeyError,ArithmeticError,csv.Error,UnicodeError):
+            report["mw_reference_comparison"]={"outcome":"invalid_reference","operational_eligible":False}
+    return report
+
+
+def compare_reference(raw,values,first,last,zones):
+    """Exact numerical comparison with a normalized operator-supplied MW CSV.
+
+    One civil day, MSD1, all eight labels, explicit ISO offsets.
+    The upload is not authenticated and does not prove issue-time semantics.
+    """
+    if not isinstance(raw,bytes) or not 0<len(raw)<=250000:
+        raise ValueError("Riferimento non valido.")
+    reader=csv.DictReader(StringIO(raw.decode("utf-8-sig")),strict=True)
+    if reader.fieldnames!=["reference_date","session","zone","forecast_MW"]:
+        raise ValueError("Intestazione non valida.")
+    ref={}
+    day=None
+    required=set(zones.values())|{"NATIONAL"}
+    for row in reader:
+        if None in row or any(v is None for v in row.values()) or row["session"]!="MSD1":
+            raise ValueError("Record non valido.")
+        t=datetime.fromisoformat(row["reference_date"])
+        if t.utcoffset() is None:raise ValueError("Offset mancante.")
+        local=t.astimezone(ROME)
+        if t.utcoffset()!=local.utcoffset() or local.minute%15 or local.second or local.microsecond:
+            raise ValueError("Intervallo non valido.")
+        if day is None:day=local.date()
+        if day!=local.date() or not first<=day<=last:
+            raise ValueError("Giorno civile non allineato.")
+        label=re.sub(r"[^a-z]","",row["zone"].lower())
+        zone=zones.get(label,"NATIONAL" if label in NATIONAL else None)
+        v=Decimal(row["forecast_MW"])
+        key=(t.astimezone(timezone.utc),zone)
+        if zone not in required or key in ref or not v.is_finite() or not 0<=v<=Decimal("1000000000"):
+            raise ValueError("Valore, zona o duplicato non valido.")
+        ref[key]=v
+    if day is None:raise ValueError("Riferimento vuoto.")
+    a=datetime.combine(day,time.min,ROME).astimezone(timezone.utc)
+    b=datetime.combine(day+timedelta(days=1),time.min,ROME).astimezone(timezone.utc)
+    grid={a+timedelta(minutes=15*i) for i in range(int((b-a).total_seconds()/900))}
+    expected={(t,z) for t in grid for z in required}
+    if set(ref)!=expected:raise ValueError("Griglia riferimento incompleta.")
+    # Check the documented national reference without adding it to zones.
+    if any(sum((ref[t,z] for z in required-{"NATIONAL"}),Decimal(0))!=ref[t,"NATIONAL"] for t in grid):
+        raise ValueError("Riferimento nazionale non riconciliato esattamente.")
+    matched_keys=expected.intersection(values)
+    exact=sum(values[k]==ref[k] for k in matched_keys)
+    # No tolerance or scaling inferred, no source values in export.
+    return {"civil_day":str(day),"session":"MSD1","reference_unit":"MW",
+            "reference_sha256":sha256(raw).hexdigest(),"expected":len(expected),
+            "compared":len(matched_keys),"exact_matches":exact,
+            "outcome":"exact_match" if exact==len(expected) else "incomplete_or_mismatch",
+            "reference_provenance":"operator_supplied_normalized_csv_not_authenticated",
+            "operational_eligible":False}

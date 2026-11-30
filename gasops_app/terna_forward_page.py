@@ -36,12 +36,14 @@ def panel():
         last=b.date_input("Al giorno gas",value=today,min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
         st.caption("Seleziona fino a 7 giorni, orizzonte massimo D+2.")
         extend=st.checkbox("Recupera le ore 00–06 mancanti se disponibile",value=True,help="Al massimo una richiesta aggiuntiva al Load Forecast, solo se è verificata una giornata civile completa e manca l’intera coda del giorno gas.")
+        wind_file=st.file_uploader("Riferimento eolico MSD1 in MW (CSV facoltativo)",type=["csv"],help="Un giorno civile completo, 7 zone e Italia; colonne reference_date,session,zone,forecast_MW. Confronto locale, senza promozione nei modelli.")
         clicked=st.form_submit_button("Aggiorna previsioni Terna",disabled=not bool(client and secret))
     if not client or not secret:st.caption("Configura le credenziali Terna sul server; puoi comunque ripristinare un archivio.")
     if clicked:
         previous=st.session_state.get(ATTEMPT)
         if not 0<=(last-first).days<7:
             st.warning("Seleziona un intervallo valido di massimo 7 giorni.")
+        elif wind_file is not None and wind_file.size>250000:st.warning("Riferimento eolico troppo grande (massimo 250 kB).")
         elif previous and now-previous<timedelta(minutes=1):st.caption("Riprova dopo 60 secondi.")
         else:
             st.session_state[ATTEMPT]=now
@@ -50,7 +52,8 @@ def panel():
             st.session_state.pop(CIVIL_PREVIEW,None)
             try:
                 with st.spinner("Terna · acquisizione delle previsioni…"):
-                    batch,notes=acquire(client,secret,first,last,now,service_records=records,extend_boundary=extend,civil_preview=preview)
+                    batch,notes=acquire(client,secret,first,last,now,service_records=records,extend_boundary=extend,civil_preview=preview,
+                                        wind_reference=wind_file.getvalue() if wind_file is not None else None)
                     st.session_state[STATE]=merge(st.session_state.get(STATE,[]),[batch],utc_now())
                 if notes:st.caption(" · ".join(notes))
             except (SourceUnavailable,SourceSchemaError) as error:
@@ -75,6 +78,11 @@ def panel():
                 if evidence.get("civil_days"):
                     dates=[r["day"] for r in evidence["civil_days"] if r["complete"]]
                     if dates:st.caption(service+" · giorni civili completi (00–24): "+", ".join(dates)+". Non equivalgono a giorni gas completi.")
+                if comparison:=evidence.get("native_wind_diagnostic",{}).get("mw_reference_comparison"):
+                    if comparison["outcome"]=="invalid_reference":
+                        st.caption("Riferimento MW non valido o non allineato al giorno selezionato.")
+                    else:
+                        st.caption("Confronto eolico MW: "+str(comparison["exact_matches"])+"/"+str(comparison["expected"])+" valori esattamente coincidenti · "+comparison["civil_day"]+". Nessuna promozione automatica nei modelli.")
                 if retry:=evidence.get("boundary_retry"):
                     st.caption("Recupero confine giorno gas: "+{"complete":"completo","incomplete":"ancora incompleto","failed":"non riuscito","not_attempted":"non avviato"}.get(retry["outcome"],"non verificato"))
                     if retry.get("reason")=="horizon_limit":st.caption("Orizzonte del recupero superato.")
