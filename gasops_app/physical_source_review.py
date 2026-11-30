@@ -91,8 +91,53 @@ def native_review(frame,day):
             "rows":[rows[k] for k in sorted(rows)[:24]],"truncated":len(rows)>24}
 
 
+def national_reference(day,now):
+    """Latest archived complete civil month before the selected gas day.
+
+    This is documentary context, never a daily estimate or conversion.
+    Keep the reporting edition and all three published national totals.
+    """
+    from .mase_archive import observations,MASE_SOURCE,NATIONAL
+    result={"state":"missing","source_url":MASE_SOURCE,"period":None,
+            "unit":"Sm3","values":{},"national_daily_qualified":False}
+    if day>closed_gas_day(now):return {**result,"state":"open_day"}
+    try:
+        # The report covering March was published on 13 July 2026. A
+        # historical as-of check must not use a later edition.
+        from datetime import date
+        if now.date()<date(2026,7,13):
+            return {**result,"state":"edition_not_verified_as_of"}
+        rows=[r for r in observations() if r["grain"]=="month" and
+              r["period"]<day.strftime("%Y-%m") and r["geography"] in NATIONAL]
+        if not rows:return result
+        period=max(r["period"] for r in rows)
+        selected=[r for r in rows if r["period"]==period]
+        if (len(selected)!=3 or {r["geography"] for r in selected}!=set(NATIONAL)
+                or len({r["source_id"] for r in selected})!=1
+                or any(r["unit"]!="Sm3" for r in selected)):
+            return {**result,"state":"edition_unverified"}
+        values={r["geography"]:r["value"] for r in selected}
+        gap=Decimal(values["IT"])-Decimal(values["IT:onshore"])-Decimal(values["IT:offshore"])
+        return {**result,"state":"documentary","period":period,"values":values,
+                "source_url":selected[0]["source_url"],"source_id":selected[0]["source_id"],
+                "edition":selected[0]["edition"],"reported_total_gap_sm3":str(gap),
+                "limitation":"Mese civile; produzione nazionale alla concessione, non immissioni SRG. Nessuna conversione energetica o ripartizione giornaliera."}
+    except (ValueError,OSError,KeyError,TypeError,InvalidOperation):
+        return {**result,"state":"edition_unverified"}
+
+
 def review(state,day,now):
+    production=production_review(state.get(CANDIDATE),day,now)
+    native=native_review((state.get(NATIVE) or {}).get("frame"),day)
     return {"version":1,"gas_day":str(day),"reviewed_at":now.isoformat(),
-            "production":production_review(state.get(CANDIDATE),day,now),
-            "native":native_review((state.get(NATIVE) or {}).get("frame"),day),
+            "production":production,"national_reference":national_reference(day,now),
+            "srg_perimeter_check_ready":production["state"]=="documentary" and not production.get("flags"),
+            "native":native,
+            "linepack_boundary_evidence":{"state":"unverified","opening_gwh":None,"closing_gwh":None,
+                "delta_gwh":None,"reported_stock_rows":sum(r["kind"]=="linepack_reported" for r in native["rows"]),
+                "reason":"physical_boundary_stocks_missing",
+                "requirements":["Giacenza fisica di apertura alle 06:00 Europe/Rome",
+                                "Giacenza fisica di chiusura alle 06:00 del giorno successivo",
+                                "Stesso perimetro di rete, unità energetica e provenienza verificata"],
+                "source_url":PUBLIC_REPORTS},
             "limitation":LIMIT}
