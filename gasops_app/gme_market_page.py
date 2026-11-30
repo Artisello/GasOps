@@ -10,7 +10,7 @@ import streamlit as st
 
 from . import gme_market as g
 from .gas_calendar import closed_gas_day
-from .gme_briefing import price_change as _price_change
+from .gme_briefing import price_change as _price_change, previous_price, D1_REASONS
 from .italiano import data_it, numero
 from .models import utc_now
 from .public_data import network_allowed
@@ -333,7 +333,7 @@ def _series(rows, spec, field, item, key):
         plot(figure.update_layout(height=280), key+"_series")
 
 
-def _prices(day, *, include_extremes=False, kinds=("igi","prices")):
+def _prices(day, *, include_extremes=False, kinds=("igi","prices"), diagnostics=None):
     fields = [("igi","Price","IGI · GME"),("prices","WeightedAveragePrice","Prezzo medio di remunerazione · GME")]
     if include_extremes:
         fields.extend(("prices",field,FIELDS[field]) for field in ("MaxPurchaseSRGPrice","MinSaleSRGPrice"))
@@ -351,6 +351,9 @@ def _prices(day, *, include_extremes=False, kinds=("igi","prices")):
         product = row.get("Product")
         metadata = [product,data_it(day),f"Acquisito {local_time(item['acquired'])}"]
         change=_price_change(item,row,field,day,kind)
+        if diagnostics is not None:
+            _,reason=previous_price(item,row,field,day,kind)
+            if reason!="available":diagnostics.append((label,D1_REASONS[reason]))
         cards.append((label,row[field],g.EUR_MWH," · ".join(filter(None,metadata)),3,"",change))
     return cards
 
@@ -365,10 +368,15 @@ def overview_kpis(day):
         return
     st.markdown("**Prezzi gas**")
     _automatic_sources(_headline_windows(day))
-    cards = _prices(day,include_extremes=True)
+    diagnostics=[]
+    cards = _prices(day,include_extremes=True,diagnostics=diagnostics)
     if cards:
         kpi_grid(cards)
         st.caption("Fonte: " + g.SOURCE)
+        if diagnostics:
+            with st.expander("D−1 · dati non confrontabili"):
+                st.caption("Giorno precedente: "+data_it(day-timedelta(days=1))+". Nessuna sostituzione con date diverse.")
+                for label,reason in diagnostics:st.caption(label+" · "+reason+".")
     else:
         st.caption("Nessun prezzo GME disponibile per il giorno gas selezionato.")
 
