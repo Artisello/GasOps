@@ -102,6 +102,10 @@ def hydrate(state,store,now,*,inspections=None):
         from .monthly_recovery import journal as monthly_journal
         out["monthly_recovery"]=monthly_journal(store)
     except ERRORS:pass
+    try:
+        from .secondary_recovery import journal as secondary_journal
+        out["secondary_recovery"]=secondary_journal(store)
+    except ERRORS:pass
     bundles=dict(state.get(BUNDLES,{}))
     out[BUNDLES]=bundles
     out[PRICE_BUNDLE]=bundles.get("monthly")
