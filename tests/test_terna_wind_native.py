@@ -60,3 +60,58 @@ def test_dst_civil_grid_with_explicit_offsets():
     r=n.inspect(fixture(day),day,day,NOW,f.ZONES)
     assert r["civil_days"][0]["expected_slots_per_zone"]==100
     assert r["civil_days"][0]["seven_zone_grid_complete"]
+
+
+def reference_csv(rows):
+    import csv
+    from io import StringIO
+    out=StringIO()
+    w=csv.writer(out)
+    w.writerow(["reference_date","session","zone","forecast_MW"])
+    for row in rows:
+        t=datetime.fromisoformat(row["reference_date"]+row["date_offset"])
+        w.writerow([t.isoformat(),"MSD1",row["zone"],row["forecast"]])
+    return out.getvalue().encode()
+
+
+def test_explicit_mw_reference_matches_all_768_slots_but_does_not_promote():
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    raw=reference_csv(rows)
+    ev={}
+    with pytest.raises(ValueError):
+        f.parse({"result":{"status":"Completed"},"native_unknown_array":rows},"wind",
+                DAY,DAY,NOW,evidence=ev,wind_reference=raw)
+    report=ev["native_wind_diagnostic"]["mw_reference_comparison"]
+    assert report["expected"]==report["compared"]==report["exact_matches"]==768
+    assert report["outcome"]=="exact_match"
+    assert not report["operational_eligible"]
+    assert not ev["native_wind_diagnostic"]["operational_eligible"]
+    assert ev["native_wind_diagnostic"]["quantity_unit"]=="unverified"
+
+
+def test_reference_mismatch_and_missing_native_slot():
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    raw=reference_csv(rows)
+    rows[0]["forecast"]="123"
+    rows.pop(1)
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=raw)["mw_reference_comparison"]
+    assert report["expected"]==768 and report["compared"]==767
+    assert report["exact_matches"]==766
+    assert report["outcome"]=="incomplete_or_mismatch"
+
+
+@pytest.mark.parametrize("defect",["missing","duplicate","wrong_session","wrong_offset","national"])
+def test_reference_rejects_bad_grid_or_scope(defect):
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    ref=[dict(r) for r in rows]
+    if defect=="missing":ref.pop()
+    elif defect=="duplicate":ref.append(dict(ref[0]))
+    elif defect=="wrong_offset":ref[0]["date_offset"]="+03:00"
+    elif defect=="national":ref[-1]["forecast"]="999"
+    raw=reference_csv(ref)
+    if defect=="wrong_session":raw=raw.replace(b",MSD1,",b",MSD2,",1)
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=raw)["mw_reference_comparison"]
+    assert report=={"outcome":"invalid_reference","operational_eligible":False}
