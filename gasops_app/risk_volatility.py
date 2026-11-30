@@ -9,7 +9,7 @@ from math import isfinite,sqrt,log
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import norm
-from .risk_backtest import TailPoint,score,LEVELS,TRAIN_DAYS,MIN_TRAIN
+from .risk_backtest import LEVELS,TRAIN_DAYS,MIN_TRAIN
 
 TEST_DAYS=90
 MIN_TEST=72
@@ -49,6 +49,7 @@ def garch(values):
     scale=float(np.mean(x*x))
     if not isfinite(scale) or scale<=0:raise ValueError("Degenerate volatility.")
     x=x/sqrt(scale)
+    if np.ptp(x*x)<1e-10:raise ValueError("Conditional variance dynamics not identifiable.")
     # Initialization using an earlier prefix; score likelihood only after it.
     initial=max(float(np.mean(x[:20]**2)),FLOOR*10)
     sample=x[20:]
@@ -78,6 +79,27 @@ def _training(changes,day):
         if d not in changes:break
         values.append(changes[d])
     return np.asarray(values[::-1],dtype=float)
+
+
+def next_variances(changes,cutoff):
+    """Separate latest one-step conditional variance candidates, not a live quote."""
+    train=_training(changes,cutoff+timedelta(days=1))
+    result={"origin":cutoff.isoformat(),"target":(cutoff+timedelta(days=1)).isoformat(),
+            "training_n":len(train),"status":"insufficient_history","models":{}}
+    if len(train)<MIN_TRAIN:return result
+    try:
+        v=float(np.mean(train*train))
+        if not isfinite(v) or v<=0:raise ValueError("Degenerate volatility.")
+        result["models"]["historical"]={"volatility_eur_mwh":sqrt(v)}
+        result["models"]["ewma"]={"volatility_eur_mwh":sqrt(ewma(train))}
+        fit=garch(train)
+        result["models"]["garch"]={"volatility_eur_mwh":sqrt(fit["variance"]),
+                                   "alpha":fit["alpha"],"beta":fit["beta"],"persistence":fit["alpha"]+fit["beta"]}
+    except (ValueError,RuntimeError,ArithmeticError,np.linalg.LinAlgError):
+        result["status"]="partial_fit"
+        return result
+    result["status"]="candidates_only"
+    return result
 
 
 def _scores(rows):
@@ -127,7 +149,7 @@ def walk_forward(changes,cutoff):
             "minimum_contiguous_training":MIN_TRAIN,"minimum_common_test":MIN_TEST,
             "observed_targets":observed,"eligible_training_targets":eligible,"fit_failures":failed,
             "degenerate_targets":degenerate,"common_targets":n,"lambda":LAMBDA,
-            "models":None,"prospective_verified":False,"operational_certification":False,
+            "models":None,"next_day":next_variances(changes,cutoff),"prospective_verified":False,"operational_certification":False,
             "limitation":"Fixed zero-mean Gaussian conditional tails; QLIKE on squared changes as noisy variance proxy. Common successful fits only; no model promotion. Latest revised copies, not point-in-time. Tail counts descriptive, not formal VaR/ES inference."}
     if n<MIN_TEST:return result
     metrics={}
