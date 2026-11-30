@@ -55,7 +55,10 @@ def _history_allowed():
 
 
 def _session_cache():
-    if not _history_allowed():
+    # The ordinary GME API/cache remains secrets-only. Revalidate the
+    # separate private history permission only if that feature was activated.
+    active=history.STATE in st.session_state or "gme_backfill_job_v1" in st.session_state
+    if active and not _history_allowed():
         st.session_state.pop(history.STATE,None)
         st.session_state.pop("gme_backfill_job_v1",None)
     cache = st.session_state.setdefault(STATE, {})
@@ -73,7 +76,8 @@ def snapshot(kind, segment=None, *, api_only=False):
 
 def _save(item):
     cache = _session_cache()
-    if _history_allowed():
+    from .access import profile,PRIVATE_DEMO
+    if (profile()==PRIVATE_DEMO or history.STATE in st.session_state) and _history_allowed():
         st.session_state[history.STATE]=history.retain(st.session_state.get(history.STATE,{}),item,utc_now())
     key = item["kind"], item["segment"]
     cache.pop(key, None)
@@ -207,6 +211,10 @@ def _history_panel(kind,segment):
             st.rerun()
     now=utc_now();cutoff=closed_gas_day(now)
     archive=st.session_state.get(history.STATE,{})
+    # Seed with the current validated window upon explicit history activation.
+    current=st.session_state.get(STATE,{}).get((kind,segment))
+    if current is not None:archive=history.retain(archive,current,now)
+    st.session_state[history.STATE]=archive
     e=history.evidence(archive,kind,segment,cutoff)
     st.caption(f"Storico privato di sessione · {e['requested']}/{e['expected']} giorni richiesti · {e['windows']} finestre. Non equivale a giorni osservati.")
     if e["coverage"]:st.dataframe(e["coverage"],hide_index=True,width="stretch")
