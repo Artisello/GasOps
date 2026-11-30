@@ -20,10 +20,8 @@ def _coverage(item,metric,first,last):
         try:
             day=date.fromisoformat(row["gas_day"])
             value=row["gwh"]
-            from .entsog import _start
-            step=60 if metric=="Thermal" else 15
-            slots=int((_start(day+timedelta(days=1))-_start(day)).total_seconds()/(step*60))
-            if (first<=day<=last and row["valid_slots"]==row["expected_slots"]==slots
+            slots=power.expected_slot_counts(day,metric)
+            if (first<=day<=last and row["valid_slots"]==row["expected_slots"] and row["expected_slots"] in slots
                 and value is not None and not isinstance(value,bool) and isfinite(value) and value>=0):
                 valid.setdefault(day,set()).add(value)
         except (ValueError,TypeError,KeyError,OverflowError,ArithmeticError):
