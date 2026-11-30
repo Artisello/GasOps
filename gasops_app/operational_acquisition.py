@@ -141,8 +141,11 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=()):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), monthly_work=(), monthly_force=False):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
+    if monthly_work:
+        from .monthly_recovery import recover
+        recover(store,monthly_work,force=monthly_force,clock=clock)
     saved = journal(store)
     from .event_recovery import provider_paused
     event_throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
@@ -300,7 +303,7 @@ _RUNNING = {}
 
 
 def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False,
-             event_day=None, include_current_iip=False):
+             event_day=None, include_current_iip=False, monthly=False):
     if not network_allowed():
         return None
     key = store.path.resolve()
@@ -318,9 +321,12 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
                 copies={r["point_direction"]:r for r in cached_interruptions(store,network,target,now)}
                 event_tasks=event_plan(network,saved,now,api_key=api_key,force=force,day=target,copies=copies,
                                        include_current_iip=include_current_iip)
-        if not work and not event_tasks:
+        from .monthly_recovery import plan as monthly_plan
+        monthly_work=monthly_plan(store,now,force=force) if monthly else ()
+        if not work and not event_tasks and not monthly_work:
             _RUNNING.pop(key,None)
             return None
-        job = _EXECUTOR.submit(synchronize,store,network,work,now,api_key=api_key,detail=detail,event_tasks=event_tasks)
+        extras={"monthly_work":monthly_work,"monthly_force":force} if monthly_work else {}
+        job = _EXECUTOR.submit(synchronize,store,network,work,now,api_key=api_key,detail=detail,event_tasks=event_tasks,**extras)
         _RUNNING[key] = job
         return job

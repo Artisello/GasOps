@@ -114,6 +114,6 @@ def load(store: Store, *, refresh: bool = False, geo: str = "IT") -> Bundle:
         return _parse_text(text,fetched_at,geo=geo,**kwargs)
     return retrieve(
         store, key=f"eurostat-nrg_cb_gasm-{geo}-bilancio-TJ_GCV", name="Eurostat", url=URL, parse=parse_country,
-        ttl=timedelta(hours=8), refresh=refresh, publication="eurostat",
+        ttl=timedelta(hours=8), refresh=refresh, publication="eurostat", diagnostics=True,
         params={**parameters, "nrg_bal": tuple(SERIES), "lang": "EN", "sinceTimePeriod": "2018-01"},
     )

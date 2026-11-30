@@ -474,7 +474,8 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
                  ("operational_source_window",journal.get(operational_key))]
         if key=="monthly":
             provider="arera" if name.startswith("ARERA") else "eurostat"
-            records=[("monthly_provider",attempts.get(provider))]
+            records=[("monthly_provider",attempts.get(provider)),
+                     ("monthly_background",state.get("monthly_recovery",{}).get(provider))]
         if key in ("agsi","alsi"):
             platform="AGSI+" if key=="agsi" else "ALSI"
             saved=state.get(platform+"_IT",{})

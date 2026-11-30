@@ -573,7 +573,7 @@ def overview_panel():
         requested = (dict(first=anchor,last=anchor) if chosen else
                      dict(first=completed-timedelta(days=6),last=completed) if refresh else {})
         job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,
-                                   event_day=status.gas_day,include_current_iip=chosen is None,**requested)
+                                   event_day=status.gas_day,include_current_iip=chosen is None,monthly=chosen is None,**requested)
     watch(store,job,connections)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)

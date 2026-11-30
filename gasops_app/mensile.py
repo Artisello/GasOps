@@ -108,7 +108,7 @@ def parse_arera(html: str, retrieved_at: datetime, *, cached: bool = False, fail
 def load_arera(store: Store, *, refresh: bool = False) -> Prices:
     return retrieve(
         store, key=ARERA_CACHE, name="ARERA", url=ARERA_URL, parse=parse_arera,
-        ttl=timedelta(hours=12), refresh=refresh, publication="arera",
+        ttl=timedelta(hours=12), refresh=refresh, publication="arera", diagnostics=True,
     )
 
 
@@ -116,7 +116,8 @@ def combine(balance: Bundle, prices: Prices) -> Bundle:
     frame = balance.rows.copy()
     frame["price_eur_mwh"] = frame["period"].map({period: float(value) for period, value in prices.rows.items()})
     frame["price_unit"] = frame["price_eur_mwh"].notna().map({True: "EUR/MWh", False: ""})
-    fields = (*balance.origin.fields, "price_eur_mwh") if frame["price_eur_mwh"].notna().any() else balance.origin.fields
+    volume_fields=tuple(f for f in balance.origin.fields if f!="price_eur_mwh")
+    fields = (*volume_fields, "price_eur_mwh") if frame["price_eur_mwh"].notna().any() else volume_fields
     return frame_bundle(frame, balance.origin.model_copy(update={
         "fields": fields, "companions": (prices.source,),
     }))
