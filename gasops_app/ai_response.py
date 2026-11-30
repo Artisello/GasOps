@@ -253,15 +253,46 @@ def _price_family(sentence):
     return families[0] if families else None
 
 
+def _known_source(ref):
+    from .assistant_sources import SOURCE_CATALOG
+    if not isinstance(ref,str) or not ref.startswith("src:"):return None
+    key=ref[4:]
+    if key in SOURCE_CATALOG:return key
+    if key.startswith("AGSI+ ·") or key=="AGSI+ Germania":return "AGSI+"
+    return None
+
+
+def _rejection_detail(reason,section,match,*,candidates=(),days=(),months=(),observations=()):
+    """Bounded diagnostic derived from recognized fields, not free model prose."""
+    from .assistant_sources import METRIC_CATALOG
+    unit=_unit(match["unit"])
+    grain=_grain(match["unit"])
+    known=[{"source":source,"metric":metric.field,"label":metric.label,"unit":metric.unit}
+           for source,metric in candidates if metric in METRIC_CATALOG.get(source,())]
+    return {"reason":reason,
+            "section":section.get("id") if section.get("id") in SECTION_TITLES else "unsectioned",
+            "claim_unit":unit,"claim_grain":grain,
+            "claim_days":[d.isoformat() for d in (days or ())[:3]],
+            "claim_months":[d.isoformat()[:7] for d in (months or ())[:3]],
+            "cited_sources":sorted({s for ref in section["references"] if (s:=_known_source(ref))})[:12],
+            "candidate_metrics":known[:12],
+            "observation_checks":list(observations)[:12]}
+
+
+def _observation_check(source,metric,raw_period,status):
+    # Dates only: do not copy any arbitrary upstream field or raw text.
+    try:period=date.fromisoformat(raw_period).isoformat()
+    except (ValueError,TypeError):period=None
+    return {"source":source,"metric":metric.field,"period":period,"status":status}
+
+
 def _verify_labeled_price(sentence,section,public,match):
     from .assistant_sources import PRICE,ACER,METRIC_CATALOG,metric_value,query_days,query_months
     family=_price_family(sentence)
     if family in ("local","psv","ttf","ambiguous"):
-        raise InvalidSynthesis("Indicatore prezzo non verificabile: quotazione diretta PSV/TTF e prezzi GME non sono disponibili nelle evidenze AI; separa gli indicatori.")
+        raise InvalidSynthesis("Indicatore prezzo non verificabile: quotazione diretta PSV/TTF e prezzi GME non sono disponibili nelle evidenze AI; separa gli indicatori.",detail=_rejection_detail("unsupported_price_family_"+family,section,match,days=query_days(sentence),months=query_months(sentence)))
     if not family:return
     source=PRICE if family=="cmem" else ACER
-    if "src:"+source not in section["references"]:
-        raise InvalidSynthesis("Valore non coerente con l’indicatore esplicitamente citato.")
     item=public.get(source,{})
     metrics=METRIC_CATALOG[source]
     if family=="spread":
@@ -270,24 +301,33 @@ def _verify_labeled_price(sentence,section,public,match):
         scope=("nwe" if re.search(r"nord[- ]ovest|\bnwe\b",sentence,re.I) else
                "south" if re.search(r"\bsud\b|\bsouth\b",sentence,re.I) else "eu")
         metrics=tuple(m for m in metrics if m.field==scope)
-    if family=="cmem" and re.search(r"\bcmem(?:\s*,\s*m)?\s+(?:spot|intraday|giornalier\w*|orar\w*)\b",sentence,re.I):
-        raise InvalidSynthesis("Indicatore prezzo: CMEM,m è mensile, non una quotazione spot o giornaliera.")
-    forms=_decimal_forms(match["number"])
+    candidates=[(source,m) for m in metrics]
     days=query_days(sentence)
     months=query_months(sentence)
+    def reject(reason,message,checks=()):
+        raise InvalidSynthesis(message,detail=_rejection_detail(reason,section,match,
+                               candidates=candidates,days=days,months=months,observations=checks))
+    if "src:"+source not in section["references"]:
+        reject("source_not_cited","Valore non coerente con l’indicatore esplicitamente citato.")
+    if family=="cmem" and re.search(r"\bcmem(?:\s*,\s*m)?\s+(?:spot|intraday|giornalier\w*|orar\w*)\b",sentence,re.I):
+        reject("period_grain_mismatch","Indicatore prezzo: CMEM,m è mensile, non una quotazione spot o giornaliera.")
+    forms=_decimal_forms(match["number"])
+    checks=[]
     for metric in metrics:
         value=metric_value(source,item,metric)
-        if value is None:continue
         obs=item if source==PRICE else item.get("values",{}).get(metric.field,{})
         period=obs.get("period") or obs.get("gas_day")
-        if days or months:
+        status="value_unavailable" if value is None else "value_mismatch"
+        if value is not None and (days or months):
             try:actual=date.fromisoformat(period)
-            except (TypeError,ValueError):continue
-            if days and (len(days)!=1 or actual!=days[0] or source==PRICE and days[0].day!=1):continue
-            if months and (len(months)!=1 or source!=PRICE or actual!=months[0]):continue
-        if any(abs(amount-Decimal(str(value)))<=Decimal("0.5").scaleb(-places) for amount,places in forms):
+            except (TypeError,ValueError):status="period_mismatch"
+            else:
+                if days and (len(days)!=1 or actual!=days[0] or source==PRICE and days[0].day!=1):status="period_mismatch"
+                if months and (len(months)!=1 or source!=PRICE or actual!=months[0]):status="period_mismatch"
+        if status=="value_mismatch" and any(abs(amount-Decimal(str(value)))<=Decimal("0.5").scaleb(-places) for amount,places in forms):
             return
-    raise InvalidSynthesis("Valore non coerente con l’indicatore esplicitamente citato.")
+        checks.append(_observation_check(source,metric,period,status))
+    reject("price_binding_mismatch","Valore non coerente con l’indicatore esplicitamente citato.",checks)
 
 
 def verify_price_semantics(sections, public):
@@ -308,7 +348,7 @@ def verify_price_semantics(sections, public):
                 # A gas quote and a missing electrical quote must be
                 # stated separately, regardless of which comes first.
                 if electricity_price_question(sentence):
-                    raise InvalidSynthesis("Prezzo elettrico non verificabile: le fonti gas non sono quotazioni elettriche.")
+                    raise InvalidSynthesis("Prezzo elettrico non verificabile: le fonti gas non sono quotazioni elettriche.",detail=_rejection_detail("electricity_price_unavailable",section,match))
                 _verify_labeled_price(sentence,section,public,match)
             # A recommendation to use PSV/TTF as an electricity spot
             # price is erroneous even without a numerical claim.
@@ -364,6 +404,7 @@ def verify_metric_bindings(sections, public):
             period=days[0] if single and days and len(days)==1 and not months else None
             month=months[0] if single and not days and len(months)==1 else None
             values=[]
+            checks=[]
             for source,metric in candidates:
                 for ref in refs:
                     key=ref[4:]
@@ -371,25 +412,29 @@ def verify_metric_bindings(sections, public):
                         item=public.get(key,{})
                         # Bind the explicit Italian storage label to a known Italian scope.
                         if source=="AGSI+" and re.search(r"\briempimento degli stoccaggi italiani\s*(?:(?:è|sono)\s*(?:pari\s+a\s*)?|[:=])?\s*$",prefix,re.I):
-                            if str(item.get("scope","")).casefold() not in ("it","italia","italy"):continue
+                            if str(item.get("scope","")).casefold() not in ("it","italia","italy"):
+                                checks.append(_observation_check(source,metric,None,"scope_mismatch"))
+                                continue
                         observation=item.get("values",{}).get(metric.field,{}) if source==ACER else item
+                        raw=observation.get("period") or observation.get("gas_day")
                         if period or month:
-                            raw=observation.get("period") or observation.get("gas_day")
                             try:
                                 actual=date.fromisoformat(raw)
                             except (ValueError,TypeError):
+                                checks.append(_observation_check(source,metric,raw,"period_mismatch"))
                                 continue
                             # CMEM,m and Eurostat monthly values are not daily quotes.
                             monthly=source==PRICE or _grain(metric.unit)=="mese" or _grain(item.get("grain"))=="mese"
-                            if period and actual!=period:continue
-                            if period and monthly and period.day!=1:continue
-                            if month and (not monthly or actual!=month):continue
+                            if (period and actual!=period or period and monthly and period.day!=1 or month and (not monthly or actual!=month)):
+                                checks.append(_observation_check(source,metric,raw,"period_mismatch"))
+                                continue
                         value=metric_value(source,item,metric)
                         if value is not None:
                             values.append(Decimal(str(value)))
+                        checks.append(_observation_check(source,metric,raw,"value_unavailable" if value is None else "value_mismatch"))
             if not any(abs(amount-value)<=Decimal("0.5").scaleb(-places)
                        for value in values for amount,places in forms):
-                raise InvalidSynthesis("Valore non associabile all’indicatore esplicitamente citato.")
+                raise InvalidSynthesis("Valore non associabile all’indicatore esplicitamente citato.",detail=_rejection_detail("metric_binding_mismatch" if checks else "source_not_cited",section,match,candidates=candidates,days=days,months=months,observations=checks))
 
 
 def verify_event_semantics(sections, public):
@@ -457,13 +502,16 @@ def verify_measurements(sections, tools, public):
                 matching={(u,value,g) for u,value,g in allowed if u==unit and
                           any(abs(amount-value)<=Decimal("0.5").scaleb(-places) for amount,places in forms)}
                 if not matching:
-                    raise InvalidSynthesis("La sintesi riporta un valore o un’unità non riscontrabili nelle fonti citate.")
+                    raise InvalidSynthesis("La sintesi riporta un valore o un’unità non riscontrabili nelle fonti citate.",detail=_rejection_detail("value_or_unit_mismatch",section,match))
                 if unit in ("gwh","gwh_electric") and grain and not any(g==grain for _,_,g in matching):
-                    raise InvalidSynthesis("La sintesi confonde una quantità giornaliera e mensile.")
+                    raise InvalidSynthesis("La sintesi confonde una quantità giornaliera e mensile.",detail=_rejection_detail("period_grain_mismatch",section,match))
 
 
 class InvalidSynthesis(ModelUnavailable):
     """Recoverable format failure; never include raw model output."""
+    def __init__(self,message,*,detail=None):
+        super().__init__(message)
+        self.detail=detail
 
 
 def reference_index(agents, public):
