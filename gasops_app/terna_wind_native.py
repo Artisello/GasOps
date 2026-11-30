@@ -1,6 +1,6 @@
 """Native wind response observed 30 Nov 2026; documentary evidence only.
 
-No conversion, archive, model feature, or publication-time inference.
+Civil preview only with empirical MW basis; no archive, model feature, or publication-time inference.
 """
 from datetime import datetime,date,timedelta,time,timezone
 from decimal import Decimal,InvalidOperation
@@ -80,7 +80,10 @@ def native_timestamp(row):
     return _timestamp({"date":stamp,"date_tz":row["date_tz"],"date_offset":offset},15)
 
 
-def inspect(rows,first,last,acquired,zones,*,reference=None):
+WIND_MW_BASIS_V1="terna_native_wind_mw_2026_11_v1"
+
+
+def inspect(rows,first,last,acquired,zones,*,reference=None,civil_preview=None):
     if not matches(rows):raise ValueError("Schema eolico nativo non riconosciuto.")
     required=set(zones.values())
     pub_formats={}
@@ -151,6 +154,24 @@ def inspect(rows,first,last,acquired,zones,*,reference=None):
             report["mw_reference_comparison"]=compare_reference(reference,values,first,last,zones)
         except (ValueError,TypeError,KeyError,ArithmeticError,csv.Error,UnicodeError):
             report["mw_reference_comparison"]={"outcome":"invalid_reference","operational_eligible":False}
+    if civil_preview is not None and not rejected and not conflicts:
+        comparison=report.get("mw_reference_comparison",{})
+        for item in days:
+            d=date.fromisoformat(item["civil_day"])
+            if not first<=d<=last:continue
+            if not (item["seven_zone_grid_complete"] and item["national_grid_complete"]
+                    and item["exact_national_sum_matches"]==item["expected_slots_per_zone"]):continue
+            # A supplied but mismatching reference must not be bypassed.
+            if reference is not None and (comparison.get("outcome")!="exact_match"
+                    or comparison.get("civil_day")!=str(d)):continue
+            if d<date(2026,11,30):continue
+            total=sum((v for (t,z),v in values.items()
+                       if z=="NATIONAL" and t.astimezone(ROME).date()==d),Decimal(0))
+            civil_preview.append({"civil_day":str(d),"wind_gwh":float(total/Decimal(4000)),
+                "slots_per_zone":item["expected_slots_per_zone"],"zones":len(required),
+                "quantity_basis":WIND_MW_BASIS_V1,
+                "reference_exact_match":comparison.get("outcome")=="exact_match" and comparison.get("civil_day")==str(d),
+                "issue_timestamp_verified":False})
     return report
 
 
