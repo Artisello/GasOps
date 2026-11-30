@@ -8,13 +8,14 @@ from .visuals import plot, kpi_grid, info
 from .data import ROME
 from .models import utc_now
 from .terna_power import session_credentials as credentials,CATALOG
-from .terna_forward import STATE,ATTEMPT,MAX_BYTES,DOCS,SESSION,acquire,merge,outlook
+from .terna_forward import STATE,ATTEMPT,MAX_BYTES,DOCS,SESSION,acquire,merge,outlook,probe_next_civil
 from .public_data import SourceUnavailable, SourceSchemaError
 
 
 REPORT="terna_forward_manual_report_v1"
 CIVIL_PREVIEW="terna_civil_load_preview_v1"
 WIND_PREVIEW="terna_civil_wind_preview_v1"
+NEXT_CIVIL="terna_next_civil_probe_v1"
 
 
 def manual_report(first,last,now,records):
@@ -110,6 +111,38 @@ def panel():
                        "Intervalli per zona":r["slots_per_zone"],
                        "Verifica MW":"Confronto esatto corrente" if r["reference_exact_match"] else "Metodo empirico"}
                        for r in wind_preview["rows"]],hide_index=True,width="stretch")
+    if client and secret:
+        with st.expander("Verifica giorno civile successivo"):
+            target=last+timedelta(days=1)
+            st.caption("Richiesta separata MSD1 per "+str(target)+" · data iniziale e finale uguali. Non modifica l’archivio giorno gas.")
+            if st.button("Verifica disponibilità del giorno successivo",key="terna_next_civil",
+                         disabled=not today<=target<=today+timedelta(days=2)):
+                previous=st.session_state.get(ATTEMPT)
+                if previous and now-previous<timedelta(minutes=1):
+                    st.caption("Riprova dopo 60 secondi.")
+                else:
+                    st.session_state[ATTEMPT]=now
+                    st.session_state.pop(NEXT_CIVIL,None)
+                    try:
+                        with st.spinner("Terna · verifica giorno civile…"):
+                            diagnostic,previews=probe_next_civil(client,secret,last,now)
+                        st.session_state[NEXT_CIVIL]={"diagnostic":diagnostic,"previews":previews}
+                    except (ValueError,TypeError,KeyError,SourceUnavailable,SourceSchemaError):
+                        st.warning("Verifica non completata; archivio invariato.")
+            saved=st.session_state.get(NEXT_CIVIL)
+            if saved:
+                diagnostic=saved["diagnostic"]
+                st.caption("Giorno richiesto: "+diagnostic["requested_civil_day"]+" · "+acquisition_label(diagnostic["checked_at"]))
+                for service,record in diagnostic["services"].items():
+                    st.caption(service+" · HTTP "+str(record.get("http_status") or "N/D")+
+                               " · "+("giorno civile consultabile" if record.get("civil_preview_available") else "anteprima non disponibile"))
+                for kind,preview in saved["previews"].items():
+                    for row in preview["rows"]:
+                        st.write(("Carico" if kind=="load" else "Eolico")+" · "+row["civil_day"]+
+                                 " · "+str(round(row[kind+"_gwh"],3))+" GWh")
+                    st.caption("Acquisizione "+acquisition_label(preview["acquired"])+" · consultazione locale, non unita al giorno gas.")
+                st.download_button("Scarica verifica giorno successivo",json.dumps(diagnostic,ensure_ascii=False,indent=2,allow_nan=False),
+                    "igor-terna-next-civil.json","application/json",key="terna_next_civil_export",on_click="ignore")
     with st.expander("Archivio versionato"):
         f=st.file_uploader("Ripristina JSON dello storico previsionale",type=["json"],key="terna_forward_file")
         st.caption("Archivio locale autorizzato · timestamp dichiarati, non autenticati. Non redistribuire senza verificare i termini della fonte.")
