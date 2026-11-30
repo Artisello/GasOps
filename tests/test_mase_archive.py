@@ -9,12 +9,13 @@ from gasops_app.warehouse import Warehouse
 def test_archive_coverage_and_units():
     rows = observations()
     national = {(r["period"], r["grain"]): r for r in rows if r["geography"] == "IT"}
-    assert len(rows) == 123
+    assert len(rows) == 126
     assert len([r for r in national.values() if r["grain"] == "year"]) == 22
     assert national[("2004","year")]["value"] == "12.92"
     assert national[("2025","year")]["value"] == "3233083852"
-    assert national[("2026-02","month")]["value"] == "218708141"
-    assert ("2026-03","month") not in national
+    assert national[("2026-02","month")]["value"] == "219274031"
+    assert national[("2026-03","month")]["value"] == "237191211"
+    assert ("2026-04","month") not in national
     assert as_bcm("3233083852", "Sm3") == Decimal("3.233083852")
     assert as_bcm("12.92", "bcm") == Decimal("12.92")
 
