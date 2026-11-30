@@ -33,7 +33,7 @@ def panel():
     st.subheader("Produzione mensile")
     monthly = month.pivot(index="period", columns="geography", values="bcm").rename(columns=labels)
     st.line_chart(monthly[["Italia","Terra","Mare"]] * 1000, y_label="milioni Sm³")
-    st.caption("2025 completo; gennaio–febbraio 2026 (edizione 22/05/2026). Mesi successivi assenti dall'archivio, non zero.")
+    st.caption("2025 completo; gennaio–marzo 2026 (edizione 13/07/2026 verificata). Mesi successivi assenti dall’archivio, non zero. L’edizione precedente resta conservata.")
     st.subheader("Ripartizione 2025")
     kind = st.radio("Area", ["Regioni", "Zone marine"], horizontal=True, key="mase_area_kind")
     prefix = "region:" if kind == "Regioni" else "zone:"
