@@ -39,3 +39,8 @@ def connection_status(connections, *, gie):
                           "Risposta parziale" if good else "Aggiornamento non riuscito")
             detail = f"{connection} · {good}/{expected} richieste · {local_time(timestamp(status['at']))}"
         st.caption(label+" · "+detail)
+        if status and source in ("srg","network") and status.get("publication_counts"):
+            counts=status["publication_counts"]
+            confirmed=counts.get("confirmed",0)
+            total=sum(counts.values())
+            st.caption(f"Pubblicazioni confermate con cronologia verificata: {confirmed}/{total} · finestra {status['first']} – {status['last']} · diagnostica acquisizione, non qualifica del bilancio.")
