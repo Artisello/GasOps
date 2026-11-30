@@ -160,7 +160,30 @@ def test_schedule_explicit_event_target_independent_of_flow_window(tmp_path,monk
     job=ops.schedule(store,network,NOW,first=DAY,last=DAY,sources=(),events=True,event_day=historical)
     job.result(timeout=3)
     assert len(calls)==1 and calls[0][0]==()
-    assert len(calls[0][1])==r.MAX_POINTS and all(t[2]==historical for t in calls[0][1])
+    assert len(calls[0][1])==len(verified_bindings(network)) and all(t[2]==historical for t in calls[0][1])
+
+
+def test_restart_resumes_interrupted_historical_event_scope(tmp_path,monkeypatch):
+    store=Store(tmp_path/"events.sqlite3")
+    network=load_network_assets()
+    historical=DAY-timedelta(days=2)
+    completed=r.plan(network,{},NOW,day=historical)[0]
+    monkeypatch.setattr(r,"load_interruptions",lambda *a,**kw:{
+        "acquired":NOW,"partial":False,"records":[]})
+    r.execute(store,(completed,),{},clock=lambda:NOW,pause=0)
+    ops.checkpoint(store,NOW.isoformat(),replace={"cycle_owner":"other-process",
+        "cycle_scope":{"event_days":[str(historical)]},
+        "cycle":{"entsog":{"state":"running","queued_at":NOW.isoformat()}}})
+    calls=[]
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    monkeypatch.setattr(ops,"synchronize",lambda *a,**kw:calls.extend(kw["event_tasks"]))
+    store=Store(store.path)
+    assert ops.interrupted(ops.journal(store))
+    assert ops.acquisition_progress(ops.journal(store),NOW)["lanes"]["entsog"]["state"]=="interrupted"
+    ops.schedule(store,network,NOW,sources=(),events=True).result(timeout=3)
+    assert completed not in calls
+    assert sum(t[2]==DAY for t in calls)==len(verified_bindings(network))
+    assert sum(t[2]==historical for t in calls)==len(verified_bindings(network))-1
 
 
 def test_retarget_exact_day_cache_and_historical_iip_without_network(tmp_path,monkeypatch):

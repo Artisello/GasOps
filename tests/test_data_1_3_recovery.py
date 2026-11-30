@@ -123,3 +123,14 @@ def test_terna_launch_records_actual_gate_at_snapshot_clock(monkeypatch):
     page.launch(current=True,now=NOW)
     assert state[tr.GATE]=={"state":"credentials_missing","at":NOW.isoformat()}
     assert tr.ATTEMPTS not in state
+
+
+def test_terna_local_demo_requires_loopback(monkeypatch):
+    monkeypatch.setattr(page,"private_access",lambda:False)
+    monkeypatch.setenv("GASOPS_PROFILE","private_demo")
+    monkeypatch.setattr(page.st,"get_option",lambda key:"0.0.0.0")
+    assert not page.permitted()
+    monkeypatch.setattr(page.st,"get_option",lambda key:"127.0.0.1")
+    assert page.permitted()
+    monkeypatch.setenv("GASOPS_PROFILE","public_demo")
+    assert not page.permitted()

@@ -541,7 +541,7 @@ def overview_panel():
         st.caption("Snapshot storico incluso · dati statici.")
     if not archive:
         from .terna_recovery_page import launch as recover_terna
-        recover_terna(force=refresh,current=chosen is None or chosen>=completed,now=now)
+        recover_terna(force=refresh,now=now)
     from .operational_snapshot import read_view,freeze,remember,KEY
     from .operational_reporting import project
     policy = system.policy()
@@ -577,8 +577,8 @@ def overview_panel():
                      dict(first=completed-timedelta(days=6),last=completed) if refresh else {})
         from .weather_source import enabled as weather_enabled
         job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,
-                                   event_day=status.gas_day,include_current_iip=chosen is None,monthly=chosen is None,
-                                   secondary=chosen is None,weather=weather_enabled(st.session_state),**requested)
+                                   event_day=status.gas_day,include_current_iip=True,monthly=True,
+                                   secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,**requested)
     watch(store,job,connections)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
@@ -1079,7 +1079,8 @@ def panel(mode="full"):
     job = None
     if not archive and not refresh_clicked:
         requested = dict(first=first,last=last) if last<completed else {}
-        job = acquisition.schedule(store,network,now,api_key=api_key,events=True,**requested)
+        job = acquisition.schedule(store,network,now,api_key=api_key,events=True,include_current_iip=True,
+                                   maintain_current=True,**requested)
     policy = status_policy()
     context = _window_context(network,bundled,st.session_state,now,store,min(first,last-timedelta(days=policy.baseline_days)),last,archive)
     snapshots = context["snapshots"]
@@ -1125,7 +1126,8 @@ def panel(mode="full"):
                 format_func=arrow_text)
     if refresh_clicked and not archive:
         detail = (identifier,direction,first,last) if identifier else None
-        job = acquisition.schedule(store,network,now,api_key=api_key,first=first,last=last,force=True,detail=detail,events=True)
+        job = acquisition.schedule(store,network,now,api_key=api_key,first=first,last=last,force=True,detail=detail,
+                                   events=True,include_current_iip=True,maintain_current=True)
     watch(store,job,connections,on_done=_publish_details)
     metrics = map_kpis(network, visible, observations, last)
     status = kpi_status(metrics,snapshots,last,now,current_day=_last_completed(now),failures=saved.get("failures",()))

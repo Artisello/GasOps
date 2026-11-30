@@ -6,6 +6,7 @@ and parsed GIE frames remain authoritative. The returned frame drives every view
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import zip_longest
 import json
 
 import pandas as pd
@@ -78,8 +79,8 @@ def _window(first,last,now):
     return first,last
 
 
-def _covering_entries(store,prefix,first,last):
-    """Retain all pages for the newest requests covering each requested day."""
+def _covering_entries(store,prefix,first,last,*,editions=2):
+    """Allow a bounded older overlapping copy when the latest has holes."""
     grouped = {}
     for item in store.cached_entries(prefix,window=(first,last),limit=100):
         fields = item[0][len(prefix):].split(":")
@@ -89,12 +90,17 @@ def _covering_entries(store,prefix,first,last):
             continue
         if len(bounds)==2:
             grouped.setdefault(bounds,[]).append(item)
-    remaining = set(first+timedelta(days=i) for i in range((last-first).days+1))
+    remaining = {first+timedelta(days=i):editions for i in range((last-first).days+1)}
     for (a,b),entries in grouped.items():
-        covered = {d for d in remaining if a<=d<=b}
+        covered = [d for d in remaining if a<=d<=b and remaining[d]>0]
         if covered:
-            remaining.difference_update(covered)
-            yield from entries
+            for day in covered:remaining[day]-=1
+            yield from sorted(entries,key=lambda item:item[0].rsplit(":",1)[-1])
+
+
+def _fair_entries(groups):
+    for turn in zip_longest(*groups):
+        yield from (part for part in turn if part is not None)
 
 
 def _alsi_national_copies(store,now,first,last):
@@ -136,47 +142,60 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
     if store is None:return snapshots,inventories,interruptions,notices
     bindings={} if inventory_platform else {b.point_direction:b for b in verified_bindings(network)}
     pages, desks={},{}
-    budget=0
     platforms = ("agsi",) if inventory_platform=="AGSI+" else ("alsi",) if inventory_platform=="ALSI" else ("agsi","alsi")
     prefixes=tuple(f"{platform}-public-v2-" for platform in platforms)
     if not inventory_platform:
         prefixes+=("entsog-network-v1:","italian-map-interruptions-v1:","italian-map-gie-v1:")
     if "alsi" in platforms:
         inventories.extend(_alsi_national_copies(store,now,first,last))
-    entries=[]
-    for prefix in prefixes:entries.extend(r for r in store.cached_entries(prefix,limit=MAX_CACHE_ENTRIES) if r[0]!="alsi-public-v2-IT")
+    groups=[]
+    for prefix in prefixes:
+        groups.append([r for r in store.cached_entries(prefix,limit=MAX_CACHE_ENTRIES) if r[0]!="alsi-public-v2-IT"])
+    if "agsi" in platforms:
+        for series in ("agsi-public-range-v1","agsi-public-range-backup-v1"):
+            groups.insert(0,list(_covering_entries(store,f"{series}:IT:",first,last)))
+    points=[]
     for point in bindings:
-        prefix=f"italian-map-ops-v1:{point}:"
-        entries.extend(_covering_entries(store,prefix,first,last))
-    for platform in platforms:
-        if platform!="alsi":entries.extend(_covering_entries(store,f"{platform}-public-range-v1:IT:",first,last))
-    if len(entries)>MAX_CACHE_ENTRIES:
-        notices.append(f"Lettura limitata alle {MAX_CACHE_ENTRIES} estrazioni più recenti; lo storico completo resta nelle viste originali.")
-    for key,at,size in sorted(entries,key=lambda r:r[1],reverse=True)[:MAX_CACHE_ENTRIES]:
+        primary=list(_covering_entries(store,f"italian-map-ops-v1:{point}:",first,last))
+        review=list(_covering_entries(store,f"italian-map-ops-review-v1:{point}:",first,last,editions=1))
+        points.append([*primary,*review] if not primary else [primary[0],*review,*primary[1:]])
+    network_entries=3*MAX_CACHE_ENTRIES//4 if points else 0
+    batches=(("network",list(_fair_entries(points)),network_entries,3*MAX_CACHE_BYTES//4),
+             ("other",list(_fair_entries(groups)),MAX_CACHE_ENTRIES-network_entries,
+              MAX_CACHE_BYTES//4 if points else MAX_CACHE_BYTES))
+    remaining={family:budget for family,_,_,budget in batches}
+    point_budget=remaining["network"]//max(1,len(points))
+    per_point=dict.fromkeys(bindings,point_budget)
+    if any(len(entries)>limit for _,entries,limit,_ in batches):
+        notices.append("Lettura cache limitata per fonte e punto. Lo storico resta disponibile nelle viste della fonte.")
+    ranged_ops=("italian-map-ops-v1","italian-map-ops-review-v1")
+    for family,(key,at,size) in ((family,item) for family,entries,limit,_ in batches for item in entries[:limit]):
         acquired=_stamp(at)
         if acquired is None or acquired>now:continue
-        if size>2_000_000 or budget+size>MAX_CACHE_BYTES:
+        parts=key.split(":")
+        available=min(2_000_000,remaining[family],per_point.get(parts[1],2_000_000) if family=="network" else 2_000_000)
+        if size>available:
             notices.append("Cache oltre il limite di lettura: sono disponibili altre estrazioni nelle viste della fonte.")
             continue
-        parts=key.split(":")
         try:
-            if parts[0] in ("italian-map-ops-v1","entsog-network-v1","italian-map-interruptions-v1"):
+            if parts[0] in (*ranged_ops,"entsog-network-v1","italian-map-interruptions-v1"):
                 a,z=date.fromisoformat(parts[2]),date.fromisoformat(parts[3])
                 if z<first or a>last:continue
             elif parts[0]=="italian-map-gie-v1":
                 a,z=date.fromisoformat(parts[4]),date.fromisoformat(parts[5])
                 if z<first or a>last:continue
-            cached=store.cached_bounded(key,max_bytes=min(2_000_000,MAX_CACHE_BYTES-budget),fetched_at=at)
+            cached=store.cached_bounded(key,max_bytes=available,fetched_at=at)
             if cached is None:continue
             text=cached[1]
-            budget+=len(text.encode("utf-8"))
-            if parts[0]=="italian-map-ops-v1":
+            remaining[family]-=size
+            if parts[0] in ranged_ops:
+                per_point[parts[1]]-=size
                 b=bindings.get(parts[1])
                 if b is None:continue
                 offset=int(parts[4])
                 if offset not in (0,200,400):continue
                 page=parse_point_page(text,b,a,z,acquired,offset=offset,cached=True)
-                pages.setdefault((b.point_direction,a,z),{})[offset]=page
+                pages.setdefault((parts[0],b.point_direction,a,z),{})[offset]=page
             elif parts[0]=="entsog-network-v1":
                 names=INDICATORS[:4] if parts[4:]==["flows"] else INDICATORS[4:] if parts[4:]==["capacity"] else INDICATORS
                 result=parse_network(json.loads(text),parts[1],a,z,acquired,cached=True,requested=names)
@@ -192,7 +211,7 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
                 parser=parse_agsi if b.provider=="AGSI+" else parse_alsi
                 result=parser(text,acquired,scope=b.external_id,first=a,last=z,cached=True)
                 inventories.append((b.provider,b.infrastructure_id,b.external_id,{**result,"first":a,"last":z},False))
-            elif parts[0] in ("agsi-public-range-v1", "alsi-public-range-v1"):
+            elif parts[0] in ("agsi-public-range-v1","agsi-public-range-backup-v1","alsi-public-range-v1"):
                 storage=parts[0].startswith("agsi")
                 a,z=map(date.fromisoformat,parts[2:4])
                 result=(parse_agsi if storage else parse_alsi)(text,acquired,scope=parts[1],first=a,last=z,cached=True)
@@ -205,9 +224,10 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
                 inventories.append(("AGSI+" if storage else "ALSI",None,scope,result,False))
         except (ValueError,TypeError,KeyError,IndexError):
             notices.append("Un’estrazione in cache non ha superato la validazione ed è stata esclusa.")
-    for (point,a,z),group in pages.items():
+    for (edition,point,a,z),group in pages.items():
         records=coalesce_records([r for p in group.values() for r in p["records"]])
         reasons=point_partial_reasons(group,records)
+        if edition=="italian-map-ops-review-v1" and not reasons:reasons=("response_under_review",)
         snapshots.append(Snapshot(point,tuple(records),a,z,min(p["acquired"] for p in group.values()),
                                   True,False,bool(reasons),partial_reasons=reasons,
                                   page_manifest=page_manifest(group),acquisition_mode="cache_or_incomplete"))

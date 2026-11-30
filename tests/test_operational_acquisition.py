@@ -225,6 +225,102 @@ def test_concurrent_sessions_share_one_work_item(monkeypatch,tmp_path):
         job.result(timeout=4)
 
 
+def test_slow_monthly_provider_does_not_delay_current_checkpoint(monkeypatch,tmp_path):
+    from gasops_app import monthly_recovery
+    store=Store(tmp_path/"shared.sqlite3")
+    network=load_network_assets()
+    release,attempted=Event(),Event()
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    monkeypatch.setattr(monthly_recovery,"plan",lambda *a,**kw:("eurostat",))
+    monkeypatch.setattr(monthly_recovery,"recover",lambda *a,**kw:release.wait(3))
+    def read(*args,**kwargs):
+        attempted.set()
+        return parse_month({"operationalData":[]},DAY,DAY,NOW)
+    monkeypatch.setattr(ops,"load_range",read)
+    job=ops.schedule(store,network,NOW,first=DAY,last=DAY,monthly=True,sources=("srg",))
+    try:
+        assert attempted.wait(2) and not job.done()
+    finally:
+        release.set()
+        job.result(timeout=4)
+    lanes=ops.journal(store)["cycle"]
+    assert lanes["entsog"]["attempted"]==1 and lanes["monthly"]["state"]=="completed"
+
+
+def test_agsi_arithmetic_review_still_records_received_measure(provider,monkeypatch):
+    network,store,run=provider
+    body={"last_page":1,"data":[{"code":"IT","gasDayStart":str(DAY),"status":"C",
+        "gasInStorage":"30","withdrawal":"688","injection":"103.76","netWithdrawal":"584.3"}]}
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Response(body))
+    acquire(network,store,run,first=DAY,last=DAY,sources=("agsi",))
+    saved=ops.journal(store)
+    assert saved["attempts"]["agsi"][str(DAY)][1:]==[True,True]
+    assert saved["agsi_flow_revisions"][str(DAY)][-1]["consistency"]=="discrepancy"
+
+
+def test_partial_point_refresh_preserves_original_cells_after_reopen(provider,monkeypatch):
+    from gasops_app.italian_network_sources import load_point
+    from gasops_app.italian_network import merge_observations
+    network,store,run=provider
+    binding=verified_bindings(network)[0]
+    first=DAY-timedelta(days=1)
+    old=load_point(store,binding,first,DAY,now=NOW)
+    later=NOW+timedelta(minutes=2)
+    run["now"]=later
+    updated=flow(binding.point_direction,DAY,2_000_000,later-timedelta(minutes=1))
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Response(
+        {"operationalData":[updated],"meta":{"count":1,"offset":0,"total":2}}))
+    review=load_point(store,binding,first,DAY,now=later,refresh=True)
+    assert review.partial and review.partial_reasons==("pagination_unverified",)
+    context=source_context(network,(),{},later,store=Store(store.path),first=first,last=DAY)
+    restored={o.gas_day:o for o in merge_observations(context["snapshots"])}
+    assert restored[first].retrieved_at==old.acquired and restored[first].value==1
+    assert restored[DAY].retrieved_at==later and restored[DAY].value==2
+
+
+def test_expected_entsog_series_remain_visible_when_empty(provider):
+    network,store,run=provider
+    cold=observed(network,store,NOW,DAY)
+    acquire(network,store,run,first=DAY,last=DAY,sources=("network",))
+    warm=observed(network,store,NOW,DAY)
+    before={r["series_id"]:r for r in cold.source_health if r["series_id"].startswith("ENTSOG:")}
+    after={r["series_id"]:r for r in warm.source_health if r["series_id"].startswith("ENTSOG:")}
+    assert before.keys()==after.keys() and len(before)==8*len(verified_bindings(network))
+    assert all(r["received"]==0 and r["validated"]==0 for r in before.values())
+    assert all(r["gas_day"]==str(DAY) and r["expected"]==before[k]["expected"] for k,r in after.items())
+    flows=[r for r in after.values() if r["indicator"]=="Physical Flow"]
+    assert all(r["requested"]==r["received"]==r["validated"]==1 for r in flows)
+
+
+def test_empty_point_response_keeps_the_original_edition(provider,monkeypatch):
+    from gasops_app.italian_network_sources import load_point
+    network,store,run=provider
+    binding=verified_bindings(network)[0]
+    old=load_point(store,binding,DAY,DAY,now=NOW)
+    later=NOW+timedelta(minutes=2)
+    run["now"]=later
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Response(
+        {"operationalData":[],"meta":{"count":0,"total":0,"offset":0}}))
+    result=load_point(store,binding,DAY,DAY,now=later,refresh=True)
+    assert result.no_observation and result.cached and result.partial and not result.failed
+    assert result.acquired==old.acquired and result.records==old.records
+
+
+def test_retry_after_persists_across_reopen(provider,monkeypatch):
+    network,store,run=provider
+    class Limited(Response):
+        status_code=429
+        headers={"Retry-After":"7200"}
+        def raise_for_status(self):
+            raise requests.HTTPError(response=self)
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Limited({}))
+    acquire(network,store,run,first=DAY,last=DAY,sources=("srg",))
+    saved=ops.journal(Store(store.path))
+    assert saved["provider_retry_at"]["entsog"]==(NOW+timedelta(hours=2)).isoformat()
+    assert not ops.plan(network,saved,NOW+timedelta(hours=1),first=DAY,last=DAY,force=True,sources=("srg",))
+    assert ops.plan(network,saved,NOW+timedelta(hours=2),first=DAY,last=DAY,sources=("srg",))
+
+
 def test_gie_empty_publication_is_not_failed_refresh(provider):
     network,store,run=provider
     run["inventory_gap"]=DAY

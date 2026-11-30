@@ -4,6 +4,8 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+from math import ceil
 import logging
 from dataclasses import is_dataclass, fields, replace
 import json
@@ -29,10 +31,11 @@ class SourceSchemaError(ValueError):
 
 class SourceUnavailable(RuntimeError):
     """La fonte non ha restituito dati validi e la cache non è utilizzabile."""
-    def __init__(self, message="", *, code=None, http_status=None):
+    def __init__(self, message="", *, code=None, http_status=None, retry_after_seconds=None):
         super().__init__(message)
         self.diagnostic_code=code
         self.http_status=http_status
+        self.retry_after_seconds=retry_after_seconds
 
 
 class NoObservation(SourceSchemaError):
@@ -82,17 +85,40 @@ def safe_http_status(value):
     return value if type(value) is int and 100<=value<=599 else None
 
 
+def _retry_seconds(value):
+    return value if type(value) is int and 0 <= value <= 999_999_999 else None
+
+
+def _retry_after(response):
+    raw=getattr(response,"headers",{}).get("Retry-After","").strip()
+    if raw.isascii() and raw.isdecimal() and len(raw)<=9:
+        return int(raw)
+    try:
+        until=parsedate_to_datetime(raw)
+        return _retry_seconds(max(0,ceil((until-utc_now()).total_seconds())))
+    except (TypeError,ValueError,OverflowError):
+        return None
+
+
 def acquisition_diagnostic_fields(error):
     status=getattr(error,"http_status",None) or getattr(error,"status",None)
+    delay=_retry_seconds(getattr(error,"retry_after_seconds",None))
     if isinstance(error,requests.HTTPError) and error.response is not None:
         status=error.response.status_code
-    return {"reason_code":acquisition_error_code(error),"http_status":safe_http_status(status)}
+        if status in (429,503):
+            delay=_retry_after(error.response)
+    result={"reason_code":acquisition_error_code(error),"http_status":safe_http_status(status)}
+    if delay is not None:result["retry_after_seconds"]=delay
+    return result
 
 
 def refresh_diagnostic_fields(result):
     code=result.get("refresh_reason_code")
-    return {"reason_code":code if isinstance(code,str) and code in DIAGNOSTIC_CODES else acquisition_error_code(result.get("refresh_error","")),
+    detail={"reason_code":code if isinstance(code,str) and code in DIAGNOSTIC_CODES else acquisition_error_code(result.get("refresh_error","")),
             "http_status":safe_http_status(result.get("refresh_http_status"))}
+    delay=_retry_seconds(result.get("refresh_retry_after_seconds"))
+    if delay is not None:detail["retry_after_seconds"]=delay
+    return detail
 
 
 def network_allowed():
@@ -125,6 +151,7 @@ def retrieve(
     diagnostics: bool = False,
     max_bytes: int = 1_000_000,
     publication: str | None = None,
+    cache_result=None,
 ) -> T:
     now = utc_now()
     existing = store.cached(key)
@@ -198,12 +225,12 @@ def retrieve(
             else:
                 reason = "dati assenti o schema non valido"
             LOG.warning("%s: tentativo %s fallito (%s)", name, attempt + 1, reason)
-            if isinstance(error,requests.HTTPError) and error.response is not None and error.response.status_code in (400,401,403,404,405,410,422,429):
+            if "retry_after_seconds" in detail or detail["http_status"] in (400,401,403,404,405,410,422,429):
                 # Repeating the same rejected request cannot repair credentials,
                 # parameters or a quota. Keep the valid cache and allow recovery.
                 break
             continue
-        store.cache(key, now.isoformat(), text)
+        (cache_result or store.cache)(key, now.isoformat(), text)
         return result
 
     if existing:
@@ -212,13 +239,16 @@ def retrieve(
             # Diagnostics contain controlled messages only, never response bodies or credentials.
             if diagnostics and isinstance(result, dict):
                 return {**result, "refresh_error": reason, "refresh_reason_code":detail["reason_code"],
-                        "refresh_http_status":detail["http_status"]}
+                        "refresh_http_status":detail["http_status"],
+                        "refresh_retry_after_seconds":detail.get("retry_after_seconds")}
             if diagnostics and is_dataclass(result) and {"refresh_reason_code","refresh_http_status"}<={f.name for f in fields(result)}:
-                return replace(result,refresh_reason_code=detail["reason_code"],refresh_http_status=detail["http_status"])
+                extra={"refresh_retry_after_seconds":detail.get("retry_after_seconds")} if hasattr(result,"refresh_retry_after_seconds") else {}
+                return replace(result,refresh_reason_code=detail["reason_code"],refresh_http_status=detail["http_status"],**extra)
             return result
         except VALIDATION_ERRORS:
             LOG.warning("Nessuna cache verificata per %s", name)
 
     if diagnostics:
-        raise SourceUnavailable(f"{name}: {reason}.",code=detail["reason_code"],http_status=detail["http_status"])
+        raise SourceUnavailable(f"{name}: {reason}.",code=detail["reason_code"],http_status=detail["http_status"],
+                                retry_after_seconds=detail.get("retry_after_seconds"))
     raise SourceUnavailable(f"{name} non disponibile. Puoi riprovare o aprire l’archivio JRC o i dati di esempio.")

@@ -76,6 +76,7 @@ def build(projection,now):
                  "source_url":g["signals"][0].get("source_url")} for g in queue.get("rows",[])[:5]]
     return {"version":1,"gas_day":day,"snapshot_id":identity,"captured_at":captured.isoformat(),
             "snapshot_scope":"live_cache","source_status":projection["source_status"],
+            "acquisition_progress":projection.get("acquisition_progress",{}),
             "qualification_schema":projection.get("qualification_schema"),
             "projection_id":projection.get("projection_id"),
             "previous_snapshot_id":projection.get("comparison_provenance",{}).get("previous_snapshot_id"),
@@ -96,6 +97,8 @@ def markdown(data):
          " · ID "+data["snapshot_id"]+(" · Report "+data["projection_id"] if data.get("projection_id") else ""), "",
          f'Bilancio: {b["available"]}/{b["expected"]} disponibili · {b["qualified"] if b["qualified"] is not None else "N/D"}/{b["expected"]} qualificate nel proprio perimetro. '+b["message"]+".","",
          "## Indicatori",""]
+    if data.get("acquisition_progress",{}).get("in_progress"):
+        out[4:4]=["Fonti in aggiornamento al momento della fotografia.",""]
     for r in data["indicators"]:
         line=f'- {r["label"]}: '+_fmt(r["value"])+" "+r["unit"]+" · "+r["period"]+" · "+r["source"]+" · "+r["status"]+" · "+r["coverage"]
         if r["delta_d1"] is not None:line+=" · D−1 "+_fmt(r["delta_d1"],1,True)+" "+r["unit"]

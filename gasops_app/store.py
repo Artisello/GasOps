@@ -183,10 +183,21 @@ class Store:
         return result
 
     def cache(self, name: str, fetched_at: str, payload: str) -> None:
+        self.cache_batch(((name,fetched_at,payload),))
+
+    def cache_batch(self, entries, *, superseded=(), edition_key=None, acquired=None):
+        """Commit pages of one response edition together."""
         with closing(self._connect()) as db, db:
-            db.execute("""INSERT INTO source_cache VALUES (?, ?, ?)
+            if edition_key is not None:
+                db.execute("BEGIN IMMEDIATE")
+                existing=db.execute("SELECT fetched_at FROM source_cache WHERE name=?",(edition_key,)).fetchone()
+                if existing and existing[0]>acquired:return
+            db.executemany("""INSERT INTO source_cache VALUES (?, ?, ?)
                           ON CONFLICT(name) DO UPDATE SET fetched_at=excluded.fetched_at, payload=excluded.payload
-                          WHERE excluded.fetched_at >= source_cache.fetched_at""", (name, fetched_at, payload))
+                          WHERE excluded.fetched_at >= source_cache.fetched_at""", entries)
+            if superseded:
+                db.executemany("DELETE FROM source_cache WHERE name=? AND fetched_at<?",
+                               ((name,acquired) for name in superseded))
 
     def retain_entsog_edition(self, point, first, last, acquired, payload):
         """Bounded public ENTSOG snapshot history; never used as source_cache."""

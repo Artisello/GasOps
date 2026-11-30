@@ -40,6 +40,8 @@ def header(status, *, include_metrics=True):
                        f"06:00–06:00 (ora italiana) · {status.hours} ore")
             if status.snapshot_id:
                 st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
+            if status.acquisition_progress.get("in_progress"):
+                st.caption("Fotografia acquisita durante l’aggiornamento delle fonti.")
         with date_col:
             if REQUESTED_DAY not in st.session_state and DAY_KEY in st.session_state:
                 st.session_state[DAY_KEY] = status.gas_day

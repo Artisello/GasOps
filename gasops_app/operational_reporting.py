@@ -115,6 +115,7 @@ def project(status,previous,now):
     data={"version":VERSION,"status":"available" if status.source_coverage.valid or any(i["value"] is not None for i in indicators) else "unavailable",
             "captured_at":now.isoformat(),"gas_day":day.isoformat(),"source_status":status.source_status,
             "snapshot_id":current_id,"snapshot_scope":getattr(status,"snapshot_scope",None),
+            "acquisition_progress":getattr(status,"acquisition_progress",{}),
             "qualification_schema":getattr(status,"qualification_schema",None),
             "comparison_provenance":{"binding":"paired_frozen" if paired else "unbound",
                 "policy_id":policy if paired else None,"previous_snapshot_id":prior_id,

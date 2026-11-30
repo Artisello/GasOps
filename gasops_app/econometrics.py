@@ -72,15 +72,20 @@ def fit_state(history, daily, model):
         candidates = [((1, 0, 0), (1, 0, 0, season), "c"),
                       ((1, 0, 0), (0, 1, 0, season), "n")]
         exog = calendar(train.index, daily)
-    for order, seasonal, trend in candidates:
+    attempts=[(*candidate,"lbfgs") for candidate in candidates]
+    if model=="SARIMAX":
+        # Retry the same likelihood on the same prefix if line search fails.
+        attempts.append((*candidates[0],"powell"))
+    for order, seasonal, trend, optimizer in attempts:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", ConvergenceWarning)
                 with threadpool_limits(limits=1):
                     fit = SARIMAX(values/scale, exog=exog, order=order,
                                   seasonal_order=seasonal, trend=trend,
-                                  enforce_stationarity=True, enforce_invertibility=True).fit(disp=False, maxiter=80)
-            if fit.mle_retvals.get("converged", False) and np.isfinite(fit.params).all():
+                                  enforce_stationarity=True, enforce_invertibility=True).fit(
+                                      method=optimizer,disp=False,maxiter=80)
+            if fit.mle_retvals.get("converged", False) and np.isfinite(fit.params).all() and np.isfinite(fit.llf):
                 return State(fit, scale, daily, model, order, seasonal)
         except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
             continue

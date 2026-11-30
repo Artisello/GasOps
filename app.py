@@ -75,6 +75,20 @@ def application(demo=True):
         demo_application.prepare(current.url_path)
     elif current.url_path=="kpi":
         st.session_state.setdefault("bso_view","Registro operativo")
+    if current.url_path and "operational_resume_checked" not in st.session_state:
+        from gasops_app import operational_acquisition as acquisition
+        if acquisition.network_allowed():
+            from gasops_app.store import Store
+            store=Store()
+            if acquisition.interrupted(acquisition.journal(store)):
+                from gasops_app.italian_network import load_network_assets
+                from gasops_app.operational_sources_page import configured_key
+                from gasops_app.models import utc_now
+                from gasops_app.weather_source import enabled
+                acquisition.schedule(store,load_network_assets(),utc_now(),api_key=configured_key(),
+                                     events=True,monthly=True,secondary=True,weather=enabled(st.session_state),
+                                     maintain_current=True,include_current_iip=True)
+            st.session_state["operational_resume_checked"]=True
     current.run()
 
 

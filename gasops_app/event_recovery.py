@@ -1,6 +1,5 @@
 """Bounded event recovery using the existing loaders and acquisition journal."""
 from datetime import timedelta
-import json
 import sqlite3
 from time import monotonic,sleep
 
@@ -23,9 +22,29 @@ PROVIDER_PAUSE=timedelta(minutes=30)
 FAILURES=(SourceUnavailable,ValueError,OSError,sqlite3.Error,TypeError,KeyError)
 
 
-def provider_paused(saved,family,now):
+def provider_retry_at(saved,family):
+    explicit=timestamp(saved.get("provider_retry_at",{}).get(family))
     at=timestamp(saved.get("provider_throttle",{}).get(family))
-    return at is not None and timedelta(0)<=now-at<PROVIDER_PAUSE
+    return explicit or (at+PROVIDER_PAUSE if at is not None else None)
+
+
+def provider_paused(saved,family,now):
+    attempted=timestamp(saved.get("provider_throttle",{}).get(family))
+    until=provider_retry_at(saved,family)
+    return attempted is not None and until is not None and attempted<=now<until
+
+
+def throttle(store,saved,family,now,fields):
+    """Persist the provider embargo without blocking the other lanes."""
+    delay=fields.get("retry_after_seconds")
+    if fields.get("reason_code")!="rate_limit" and delay is None:return False
+    until=max(now+max(PROVIDER_PAUSE,timedelta(seconds=delay or 0)),provider_retry_at(saved,family) or now)
+    at=now.isoformat()
+    saved.setdefault("provider_throttle",{})[family]=at
+    saved.setdefault("provider_retry_at",{})[family]=until.isoformat()
+    from .operational_acquisition import checkpoint
+    checkpoint(store,at,provider_throttle={family:at},provider_retry_at={family:until.isoformat()})
+    return True
 
 
 def retry_delay(item,*,force=False,ttl=timedelta(hours=12)):
@@ -35,6 +54,8 @@ def retry_delay(item,*,force=False,ttl=timedelta(hours=12)):
     if item.get("http_status") in (400,401,403,404,405,410,422) or code=="access_denied":
         return timedelta(hours=6)
     if code=="rate_limit":return PROVIDER_PAUSE
+    if isinstance(code,str) and code.startswith(("schema_","pagination_","period_","scope_")):
+        return timedelta(hours=1)
     streak=item.get("failure_streak",1)
     streak=streak if type(streak) is int and 1<=streak<=8 else 1
     if code in ("timeout","connection") or item.get("http_status") in (500,502,503,504):
@@ -101,7 +122,7 @@ def point_diagnostics(network,saved,day,now,copies,*,ttl=timedelta(hours=12)):
             # normal partial-response interval, not a full successful TTL.
             retry=timestamp(attempt["at"])+RETRY
         if provider_paused(saved,"entsog",now):
-            pause_until=timestamp(saved["provider_throttle"]["entsog"])+PROVIDER_PAUSE
+            pause_until=provider_retry_at(saved,"entsog")
             retry=max(retry,pause_until) if retry else pause_until
         rows.append({"point_direction":point,"label":b.expected_label,"direction":b.direction,
                      "state":state,"reasons":reasons,"diagnosis":" · ".join(POINT_REASONS[r] for r in reasons) or POINT_REASONS["complete"],
@@ -114,7 +135,7 @@ def point_diagnostics(network,saved,day,now,copies,*,ttl=timedelta(hours=12)):
     return rows
 
 
-def plan(network,saved,now,*,api_key=None,force=False,day=None,copies=None,include_current_iip=False):
+def plan(network,saved,now,*,api_key=None,force=False,day=None,copies=None,include_current_iip=False,max_points=MAX_POINTS):
     """Recover one selected closed day; never crawl historical ranges."""
     if network is None:return ()
     closed=closed_gas_day(now)
@@ -147,13 +168,13 @@ def plan(network,saved,now,*,api_key=None,force=False,day=None,copies=None,inclu
         row=diagnostics.get(b.point_direction)
         rank={"missing":0,"partial":1,"stale":2,"complete":3}.get(row["state"],0) if row else 0
         return (rank,at is not None,at or now,b.point_direction)
-    tasks.extend(("interruptions:"+b.point_direction,b,day) for b in sorted(points,key=priority)[:MAX_POINTS])
+    tasks.extend(("interruptions:"+b.point_direction,b,day) for b in sorted(points,key=priority)[:max_points])
     return tuple(tasks)
 
 
 def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4):
     """Persist only scoped safe diagnostics; raw results remain in loader cache."""
-    from .operational_acquisition import JOURNAL
+    from .operational_acquisition import checkpoint
     attempts=saved.setdefault("event_attempts",{})
     throttled=set();next_request=0.
     for key,binding,day in tasks:
@@ -200,10 +221,10 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
                 outcome=("cached_complete" if result.get("cached") else "complete") if complete else "partial"
         except FAILURES as error:
             fields=acquisition_diagnostic_fields(error)
-        at=clock().isoformat()
-        if fields["reason_code"]=="rate_limit":
+        finished=clock()
+        at=finished.isoformat()
+        if throttle(store,saved,family,finished,fields):
             throttled.add(family)
-            saved.setdefault("provider_throttle",{})[family]=at
         old=_attempt(saved,key,day)
         previous=old.get("failure_streak",0)
         previous=previous if type(previous) is int and 0<=previous<=8 else 0
@@ -224,7 +245,8 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
             ranked=sorted(history,key=lambda d:max(v.get("at","") for v in history[d].values()))
             for expired in ranked[:-HISTORY_EDITIONS]:
                 history.pop(expired,None)
-        store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
+        checkpoint(store,at,replace={"event_history":history} if binding is not None else {},
+                   event_attempts={key:attempts[key]} if key in attempts else {},tally=(family,outcome=="failed"))
     return throttled
 
 
@@ -238,7 +260,7 @@ def scoped_attempt(saved,key,period,now):
     family="entsog" if key.startswith("interruptions:") else "gie"
     next_at=at+retry_delay(item,ttl=timedelta(hours=12 if family=="entsog" else 2))
     if provider_paused(saved,family,now):
-        next_at=max(next_at,timestamp(saved["provider_throttle"][family])+PROVIDER_PAUSE)
+        next_at=max(next_at,provider_retry_at(saved,family))
     return {"at":at.isoformat(),"next_retry_at":next_at.isoformat() if next_at else None,"outcome":outcome if outcome in ("failed","partial","complete","cached_complete") else "unknown",
             "reason_code":code if isinstance(code,str) and code in DIAGNOSTIC_CODES else None,
             "http_status":safe_http_status(item.get("http_status"))}

@@ -7,7 +7,9 @@ from .terna_power import credentials
 
 
 def permitted():
-    return profile()==PRIVATE_DEMO or private_access()
+    # The demo layout alone is not permission for a shared deployment.
+    return private_access() or (profile()==PRIVATE_DEMO and
+                                st.get_option("server.address") in ("127.0.0.1","::1"))
 
 
 def _gate(code,at=None):
