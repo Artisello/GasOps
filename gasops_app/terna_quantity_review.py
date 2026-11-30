@@ -82,22 +82,26 @@ def compare(item,raw,first,last,now):
     rows=[]
     hits={str(f):True for f in FACTORS}
     distinguishable=0
+    distinguishing_days=set()
     for key in sorted(expected):
         value,reference=sums[key],ref[key]
         tolerance=max(Decimal("0.1"),reference*Decimal("0.01"))
         matches={str(f):abs(value*f-reference)<=tolerance for f in FACTORS}
-        if sum(matches.values())==1:distinguishable+=1
+        if sum(matches.values())==1:
+            distinguishable+=1
+            distinguishing_days.add(key[0])
         for f,match in matches.items():hits[f]=hits[f] and match
         rows.append({"gas_day":str(key[0]),"metric":key[1],
                      "reference_gwh":str(reference),"api_sum_as_received":str(value),
                      "sum_times_025":str(value*FACTORS[1]),"tolerance_gwh":str(tolerance),
                      "matches":matches})
     winners=[f for f,match in hits.items() if match]
-    conclusion="compatible_"+winners[0] if len(winners)==1 and distinguishable>=len(days) else "inconclusive"
+    conclusion="compatible_"+winners[0] if len(winners)==1 and distinguishing_days==set(days) else "inconclusive"
     return {"schema_version":1,"first":str(first),"last":str(last),
             "reference_sha256":sha256(raw).hexdigest(),"reference_units":sorted(units),
             "reference_provenance":"operator_supplied_normalized_csv_not_authenticated",
             "api_acquired":acquired.isoformat(),"reference_intervals":len(seen),
             "conclusion":conclusion,"distinguishable_pairs":distinguishable,
+            "distinguishable_days":len(distinguishing_days),
             "all_pairs_match":hits,"rows":rows,"factor_applied":False,
             "operational_certification":False}
