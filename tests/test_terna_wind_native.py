@@ -230,3 +230,22 @@ def test_publication_chronology_is_conditional_not_issue_verification():
 def test_publication_chronology_distinguishes_time_ambiguity(value,reason):
     target=datetime(2026,11,29,23,tzinfo=timezone.utc)
     assert n.publication_chronology(value,NOW,target)==reason
+
+
+def test_next_civil_native_wind_preview_without_archive_promotion(monkeypatch):
+    target=DAY+timedelta(days=1)
+    rows=fixture(target)
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    def request(method,url,**kw):
+        assert kw["params"]["dateFrom"]==kw["params"]["dateTo"]=="01/12/2026"
+        if url==f.LOAD:return {"result":{"status":"Completed"},"forecast_load":[]}
+        return {"result":{"status":"Completed"},"native_unknown_array":rows}
+    monkeypatch.setattr(f,"_json_request",request)
+    report,previews=f.probe_next_civil("id","secret",DAY,NOW,lambda:NOW)
+    assert previews["wind"]["rows"][0]["wind_gwh"]==16.8
+    assert report["services"]["Wind Production Forecast"]["civil_preview_available"]
+    assert report["services"]["Wind Production Forecast"]["http_status"]==200
+    assert not report["archive_modified"]
+    assert not report["services"]["Wind Production Forecast"]["forecast_diagnostic"]["native_wind_diagnostic"]["operational_eligible"]
+    assert "wind_gwh" not in json.dumps(report)
