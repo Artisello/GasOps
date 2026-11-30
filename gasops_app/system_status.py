@@ -276,9 +276,10 @@ def _demand(state, day, now, inspections, policy):
     except (ValueError, TypeError, KeyError):
         return tuple(missing(expected) for expected in (3,2,1)), None
     frame, source = checked.usable, bundle.origin
-    from .entsog_publication import srg_class
+    from .entsog_publication import srg_class,srg_chronology_verified
     flags=bundle.rows.loc[bundle.rows.period==day.isoformat(),"source_flag"]
     published=len(flags)==1 and srg_class(flags.iloc[0])=="confirmed"
+    chronology=len(flags)==1 and srg_chronology_verified(flags.iloc[0])
     def measure(fields):
         if pd.Timestamp(day) not in frame.index or not set(fields) <= set(source.fields):
             return missing(len(fields))
@@ -293,11 +294,14 @@ def _demand(state, day, now, inspections, policy):
         stale=bool(failed or source.refresh_failed or now-retrieved > timedelta(hours=policy.network_ttl_hours))
         notes=("Perimetro SRG, non domanda nazionale certificata",)
         if not published:notes+=("Stato pubblicazione aggregati SRG non confermato",)
+        if not chronology:
+            from .measure_qualification import CONSTITUENT_CHRONOLOGY_WARNING
+            notes+=(CONSTITUENT_CHRONOLOGY_WARNING,)
         if stale:notes+=("Ultima copia valida · da aggiornare",)
         if failed or source.refresh_failed:notes+=("Aggiornamento non riuscito",)
         return Measure(sum(values), "GWh/d", day, source_id, label, source.published_at, retrieved,
             "historical" if day < closed_gas_day(now) else "observed",
-            "stale" if stale else "fresh" if published else "partial",
+            "stale" if stale else "fresh" if published and chronology else "partial",
             Coverage(len(fields), len(fields)), "SRG · aggregati settoriali",
             notes, (bundle.fingerprint,))
     conventional = measure(("distribution_gwh", "industry_gwh"))

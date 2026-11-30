@@ -212,23 +212,27 @@ def combine(months: list[Month], first: date, last: date) -> Bundle:
     if not months:
         raise SourceUnavailable("ENTSOG non disponibile; scegli Eurostat o l’archivio locale.")
     data,notes,revisions,publications,acquisitions={},{},{},{},{}
+    candidates={}
     for month in months:
-        notes.update(month.flags)
+        for day,flags in month.flags.items():
+            notes.setdefault(day,set()).update(flags)
         for key,value in month.values.items():
-            edition = month.revisions.get(key)
-            known = revisions.get(key)
-            if known is not None and (edition is None or edition<known):
-                continue
-            state=month.publications.get(key,"unknown")
-            if key in data and edition==known and state!=publications.get(key):
-                state="mixed"
-            if known is not None and edition==known and value!=data[key]:
-                value = None
-                notes.setdefault(key[0],set()).add("versioni_in_conflitto")
-            # Repeated identical editions are new observations of the same
-            # publication; keep the actual acquisition of the selected value.
-            data[key],revisions[key],publications[key] = value,edition,state
-            acquisitions[key]=month.retrieved_at
+            candidates.setdefault(key,[]).append((month.revisions.get(key),value,
+                month.publications.get(key,"unknown"),month.retrieved_at))
+    for key,editions in candidates.items():
+        # A dated provider revision outranks an undated copy. Tied revisions
+        # are evaluated together, never resolved by retrieval or input order.
+        known=[e[0] for e in editions if e[0] is not None]
+        revision=max(known) if known else None
+        selected=[e for e in editions if e[0]==revision]
+        amounts={e[1] for e in selected}
+        states={e[2] for e in selected}
+        data[key]=next(iter(amounts)) if len(amounts)==1 else None
+        if len(amounts)>1:
+            notes.setdefault(key[0],set()).add("versioni_in_conflitto")
+        publications[key]=next(iter(states)) if len(states)==1 else "mixed"
+        revisions[key]=revision
+        acquisitions[key]=max(e[3] for e in selected)
     periods=pd.date_range(first,last,freq="D")
     rows=[]
     latest=None
@@ -242,6 +246,10 @@ def combine(months: list[Month], first: date, last: date) -> Bundle:
         flags.add("publication_"+publication)
         contributing=[acquisitions[(day,field)] for field in FIELDS if row[field] is not None]
         if contributing:flags.add("acquisition_oldest="+min(contributing).isoformat())
+        if complete and publication=="confirmed":
+            from .entsog_confirmation import _chronology
+            verified=all(_chronology(day,acquisitions[(day,field)],revisions[(day,field)]) for field in FIELDS)
+            flags.add("srg_chronology_verified" if verified else "srg_chronology_unverified")
         if not complete:
             flags.add("aggregati_incompleti")
         else:

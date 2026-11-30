@@ -1,7 +1,7 @@
 """Provenance qualification of recorded public-series actuals, not provider attestation."""
 from datetime import datetime, timezone
 
-from .entsog_publication import srg_class
+from .entsog_publication import srg_class,srg_chronology_verified
 
 
 def instant(value):
@@ -40,6 +40,7 @@ def actual_evidence(scope,flags,acquired,published,closed):
         elif closed is None or acquired is None or not closed<=oldest<=acquired:
             reasons.append("constituent_chronology_invalid")
         if publication!="confirmed":reasons.append("publication_"+publication)
+        elif not srg_chronology_verified(flags):reasons.append("constituent_publication_chronology_unverified")
     elif scope=="IT":
         publication="dataset_only"
         if published_at is None:reasons.append("dataset_update_unverified")
