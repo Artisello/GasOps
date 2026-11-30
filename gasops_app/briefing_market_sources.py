@@ -142,8 +142,13 @@ def power_context(result,now,*,day=None):
     acquired=datetime.fromisoformat(result["acquired"])
     limit=latest_day(now).isoformat()
     requested=day.isoformat() if day is not None else None
+    from .terna_power import quantity_usable
     by={}
+    pending=False
     for row in result["rows"]:
+        if not quantity_usable(row):
+            pending=True
+            continue
         day=row["gas_day"]
         metric=row["metric"]
         if (metric not in ("Thermal","Wind","Photovoltaic","Hydro","Geothermal","load")
@@ -164,8 +169,8 @@ def power_context(result,now,*,day=None):
     return {"source":"Terna · consuntivi","source_url":PORTAL,"scope":"Italia elettrica",
             "period":period,"acquired":acquired.isoformat(),"status":"stale" if stale else "available",
             "kind":"observed","unit":"GWh elettrici/giorno gas","values":values,
-            "quality_review":bool(result.get("warning")),
-            "limitation":"Giorni completi; timestamp assunto inizio intervallo; termoelettrico include tutti i combustibili, non consumo gas."}
+            "quality_review":bool(result.get("warning")) or pending,
+            "limitation":"Giorni completi; timestamp assunto inizio intervallo; termoelettrico include tutti i combustibili, non consumo gas."+(" Generazione quartoraria esclusa: base quantitativa non verificata." if pending else "")}
 
 
 def benchmarks():
