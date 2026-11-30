@@ -107,3 +107,31 @@ def test_new_tagged_quarter_hour_all_categories_pass_quantity_gate(monkeypatch):
     assert report["quantity_diagnostic"]["generation_quarter_hour_days_corrected"]==14
     assert not report["generation_coverage"]["provider_definition_confirmed"]
     assert not report["operational_certification"]
+
+
+def test_summary_requires_current_separate_evidence(monkeypatch):
+    end=power.latest_day(NOW)
+    monkeypatch.setattr(power,"load_power",lambda *a,**kw:fixture(end-timedelta(days=13),end,NOW))
+    state={}
+    observed=a.verify(state,"id","secret",NOW)
+    today=NOW.astimezone(power.ROME).date()
+    services={"OAuth":{"status":"OK","oauth":"OK"}}
+    for service in ("Actual Generation","Total Load","Load Forecast","Wind Production Forecast"):
+        n=len(power.SOURCES) if service=="Actual Generation" else 1
+        day=end if service in ("Actual Generation","Total Load") else today
+        services[service]={"status":"HTTP 200","oauth":"OK",
+                           "coverage":{"day":str(day),"valid":n,"expected":n}}
+    state["terna_all_probe_v1"]={"checked_at":NOW.isoformat(),"services":services}
+    report=a.acceptance_summary(state,NOW)
+    assert report["all_selected_gates_passed"]
+    assert not report["operational_certification"]
+    services["Wind Production Forecast"]["coverage"]["valid"]=0
+    report=a.acceptance_summary(state,NOW)
+    assert report["services"][-1]["access_verified"] and not report["services"][-1]["coverage_verified"]
+    assert not report["all_selected_gates_passed"]
+    services["Wind Production Forecast"]["coverage"]["valid"]=1
+    observed["schema_version"]=1
+    assert not a.acceptance_summary(state,NOW)["gates"]["observed_14_days"]
+    observed["schema_version"]=2
+    assert not a.acceptance_summary(state,NOW+timedelta(days=1))["all_selected_gates_passed"]
+    assert not a.acceptance_summary({},NOW)["all_selected_gates_passed"]
