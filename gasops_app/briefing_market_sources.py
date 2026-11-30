@@ -183,7 +183,7 @@ def benchmarks():
             "period":"2024/2025 – 2025","values":rows,"limitation":"Riferimenti annuali storici, non situazione attuale."}
 
 
-def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,only=None,day=None):
+def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,only=None,day=None,operational_day=None):
     """Use bounded alternate market windows and current API snapshots only on launch."""
     if selected is not None and (selected.origin.archive or selected.origin.kind not in (Kind.LIVE,Kind.HISTORICAL)):
         if only is None:
@@ -211,7 +211,8 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
             bundle=selected
         else:
             bundle=(load_monthly(store) if grain=="monthly" else load_daily(store,now=now,months=2))[0]
-        return market_context(bundle,clock(),**options)
+        target=day or (operational_day if grain=="daily" else None)
+        return market_context(bundle,clock(),day=target)
     tasks={
         MONTHLY:lambda:demand("monthly"),
         DAILY:lambda:demand("daily"),
@@ -227,7 +228,8 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
     out={}
     can_call=len(terna)==2 and all(terna)
     def terna_actual():
-        end=day or latest_day(now)
+        observed_day=day or operational_day
+        end=observed_day or latest_day(now)
         if end>latest_day(now):
             raise ValueError("Giorno elettrico non concluso")
         # Prefer the assistant's full current window over a shorter manual
@@ -241,14 +243,14 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
                             or not p.get("first")
                             or str(p["first"])>(end-timedelta(days=13)).isoformat()):
                         continue
-                    return power_context(p,clock(),day=day),p,False
+                    return power_context(p,clock(),day=observed_day),p,False
                 except (ValueError,TypeError,KeyError):
                     pass
         if not can_call:raise ValueError("Terna non configurata")
         # Same two endpoints and the same bounded window used by source health.
         from .terna_cache import OBSERVED
         p,queried=OBSERVED.acquire(load_power,*terna,end if day else end-timedelta(days=13),end,now=now)
-        return power_context(p,clock(),day=day),p,queried
+        return power_context(p,clock(),day=observed_day),p,queried
     def terna_forecast():
         b=prior.get("forward")
         if not b or not fresh(b):
