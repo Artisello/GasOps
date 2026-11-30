@@ -15,9 +15,10 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE INDEX IF NOT EXISTS attempts_at ON attempts(started_at);
 CREATE TABLE IF NOT EXISTS gate (
-    id INTEGER PRIMARY KEY CHECK(id=1), blocked_until REAL NOT NULL
+    id INTEGER PRIMARY KEY CHECK(id=1), blocked_until REAL NOT NULL,
+    next_allowed REAL NOT NULL
 );
-INSERT OR IGNORE INTO gate VALUES (1,0);
+INSERT OR IGNORE INTO gate VALUES (1,0,0);
 """
 
 
@@ -60,23 +61,26 @@ class QuotaLedger:
         try:
             path=self._path().with_suffix(".lock")
             path.parent.mkdir(parents=True,exist_ok=True)
-            with path.open("a+b") as lock:
-                deadline=monotonic()+5
-                while True:
-                    try:
-                        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if monotonic()>=deadline:
-                            raise SourceUnavailable("Terna: altro processo in acquisizione.",
-                                                    code="deferred") from None
-                        sleep(0.05)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock,fcntl.LOCK_UN)
+            lock=path.open("a+b")
         except OSError:
             raise SourceUnavailable("Terna: lock quota non disponibile.",code="deferred") from None
+        with lock:
+            deadline=monotonic()+5
+            while True:
+                try:
+                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if monotonic()>=deadline:
+                        raise SourceUnavailable("Terna: altro processo in acquisizione.",
+                                                code="deferred") from None
+                    sleep(0.05)
+                except OSError:
+                    raise SourceUnavailable("Terna: lock quota non disponibile.",code="deferred") from None
+            try:
+                yield
+            finally:
+                fcntl.flock(lock,fcntl.LOCK_UN)
 
     def reserve(self, limit, spacing):
         """Called under transport_lock; commit the attempt BEFORE any HTTP."""
@@ -87,14 +91,14 @@ class QuotaLedger:
                 db.execute("DELETE FROM attempts WHERE started_at<=?",(now-WINDOW,))
                 count,oldest,latest=db.execute(
                     "SELECT COUNT(*),MIN(started_at),MAX(started_at) FROM attempts").fetchone()
-                blocked=db.execute("SELECT blocked_until FROM gate WHERE id=1").fetchone()[0]
+                blocked,next_allowed=db.execute("SELECT blocked_until,next_allowed FROM gate WHERE id=1").fetchone()
                 if blocked>now:
                     raise SourceUnavailable("Terna: cooldown quota persistente attivo.",code="deferred",
                                             retry_after_seconds=ceil(blocked-now))
                 if count>=limit:
                     raise SourceUnavailable("Terna: budget persistente 24h esaurito.",code="deferred",
                                             retry_after_seconds=ceil(max(1,oldest+WINDOW-now)))
-                delay=0 if latest is None else latest+spacing-now
+                delay=max(next_allowed-now,0 if latest is None else latest+spacing-now)
                 if delay<=1e-8:
                     db.execute("INSERT INTO attempts(started_at) VALUES (?)",(now,))
                     return
@@ -102,6 +106,13 @@ class QuotaLedger:
                     raise SourceUnavailable("Terna: orologio host incoerente con il registro quota.",
                                             code="deferred")
             self.pause(delay)
+
+    def finish(self, spacing):
+        # Even a fast response after delayed dispatch cannot compress spacing.
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE gate SET next_allowed=MAX(next_allowed,?) WHERE id=1",
+                       (self.clock()+spacing,))
 
     def block(self, seconds):
         with self._db() as db:
