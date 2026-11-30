@@ -75,8 +75,10 @@ def quality_export(status):
 
 
 def remember(state,status,projection):
-    """One bounded JSON copy, only the latest closed-day live-cache projection."""
-    if (status.snapshot_scope!="live_cache" or status.gas_day!=status.last_completed_gas_day
+    """One bounded JSON copy of the default or latest closed live day."""
+    from .gas_calendar import briefing_gas_day
+    allowed=(status.last_completed_gas_day,briefing_gas_day(status.captured_at)) if status.captured_at else ()
+    if (status.snapshot_scope!="live_cache" or status.gas_day not in allowed
         or not status.snapshot_id or projection.get("snapshot_id")!=status.snapshot_id
         or not projection_valid(projection) or projection.get("comparison_provenance",{}).get("binding")!="paired_frozen"
         or projection["comparison_provenance"].get("policy_id")!=status.snapshot_policy_id):
