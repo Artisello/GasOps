@@ -27,9 +27,9 @@ def _identity(binding,catalog):
                for r in catalog["rows"])==1 and binding.point_direction not in catalog.get("conflicts",())
 
 
-def probe(store,network,day,*,now=None,pause=sleep):
+def probe(store,network,day,*,now=None,pause=sleep,clock=utc_now):
     from .operational_acquisition import journal
-    now=now or utc_now()
+    now=now or clock()
     if not _last_completed(now)-timedelta(days=89)<=day<=_last_completed(now):
         raise SourceSchemaError("Seleziona un giorno gas concluso negli ultimi 90 giorni.")
     bindings={b.point_direction:b for b in verified_bindings(network)}
@@ -49,16 +49,14 @@ def probe(store,network,day,*,now=None,pause=sleep):
             result=loader()
         except SourceUnavailable as error:
             row.update(acquisition_diagnostic_fields(error),outcome="failed")
-            blocked=(row["http_status"] in (401,403,429) or
-                     throttle(store,saved,"entsog",utc_now(),row))
-            # Persist rate limit even if status already matches the stop rule.
-            if row["http_status"]==429:throttle(store,saved,"entsog",utc_now(),row)
+            embargo=throttle(store,saved,"entsog",clock(),row)
+            blocked=embargo or row["http_status"] in (401,403,429)
             return None
         row.update(acquired_at=result["acquired"].isoformat(),cached=bool(result["cached"]),
                    reason_code=None,outcome="available",http_status=None if result["cached"] else 200)
         if result.get("failed"):
             row.update(refresh_diagnostic_fields(result),outcome="refresh_failed")
-            embargo=throttle(store,saved,"entsog",utc_now(),row)
+            embargo=throttle(store,saved,"entsog",clock(),row)
             blocked=embargo or row["http_status"] in (401,403,429)
         return result
 
@@ -66,7 +64,7 @@ def probe(store,network,day,*,now=None,pause=sleep):
     for point in (PIOMBINO,CONTROL):
         binding=bindings[point]
         report.setdefault("identity",{})[point]=_identity(binding,catalog)
-    if not report["identity"][PIOMBINO]:
+    if not report["identity"][PIOMBINO] or catalog.get("failed") or catalog.get("cached"):
         report["conclusion"]="catalog_identity_unverified"
         return report
     binding=bindings[PIOMBINO]
@@ -106,9 +104,9 @@ def probe(store,network,day,*,now=None,pause=sleep):
     target=rows.get("Piombino · interruzioni",{})
     control=rows.get("Ravenna · interruzioni",{})
     physical_row=rows.get("Piombino · flusso fisico",{})
-    if target.get("http_status")==404 and control.get("http_status")==200 and physical_row.get("http_status")==200:
+    if target.get("http_status")==404 and control.get("outcome")=="available" and control.get("http_status")==200 and physical_row.get("outcome")=="available" and physical_row.get("http_status")==200:
         report["conclusion"]="point_or_endpoint_specific_404"
-    elif target.get("http_status")==200:
+    elif target.get("outcome")=="available" and target.get("http_status")==200:
         report["conclusion"]="target_responded"
     elif target.get("http_status")==404 and control.get("http_status")==404:
         report["conclusion"]="shared_endpoint_404"
