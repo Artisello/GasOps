@@ -87,7 +87,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                         continue
                 editions=saved.get("agsi_flow_revisions",{}).get(str(day),[]) if source=="agsi" else []
                 revision_review=bool(editions and editions[-1]["consistency"] in UNRESOLVED)
-                if automatic and not force and revision_review and ok:
+                if automatic and not force and revision_review and ok and not recovering and day>=closed-timedelta(days=13):
                     # Exact-day review is handled separately, not by broad repeated requests.
                     continue
                 delay = (MANUAL_LIMIT if force else
