@@ -17,7 +17,7 @@ def test_forward_partial_success_preserves_service_failure_and_cooldown(monkeypa
             raise TernaHTTPError(status, "Wind Production Forecast")
         return {"fixture": True}
 
-    def parse(payload, kind, first, last, acquired):
+    def parse(payload, kind, first, last, acquired, *, evidence=None):
         assert kind == "load"
         return [{"day": str(first), "metric": "load", "gwh": 12.0,
                  "slots": 96, "minutes": 15}]
@@ -40,7 +40,7 @@ def test_forward_partial_success_preserves_service_failure_and_cooldown(monkeypa
 def test_forward_diagnostics_argument_is_optional(monkeypatch):
     monkeypatch.setattr(terna_forward, "get_token", lambda *args: "fixture")
     monkeypatch.setattr(terna_forward, "_json_request", lambda *a, **k: {})
-    def parse(payload, kind, first, last, acquired):
+    def parse(payload, kind, first, last, acquired, *, evidence=None):
         return [{"day": str(first), "metric": kind, "gwh": 12.0,
                  "slots": 96, "minutes": 15}]
     monkeypatch.setattr(terna_forward, "parse", parse)
