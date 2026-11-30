@@ -249,3 +249,20 @@ def test_next_civil_native_wind_preview_without_archive_promotion(monkeypatch):
     assert not report["archive_modified"]
     assert not report["services"]["Wind Production Forecast"]["forecast_diagnostic"]["native_wind_diagnostic"]["operational_eligible"]
     assert "wind_gwh" not in json.dumps(report)
+
+
+def test_native_civil_preview_is_partial_not_missing_schema(monkeypatch):
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    def request(method,url,**kw):
+        if url==f.LOAD:return {"result":{"status":"Completed"},"forecast_load":[]}
+        return {"result":{"status":"Completed"},"native_unknown_array":rows}
+    monkeypatch.setattr(f,"_json_request",request)
+    diagnostics={};preview={}
+    with pytest.raises(f.TernaBatchError):
+        f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW,service_records=diagnostics,wind_preview=preview)
+    record=diagnostics["Wind Production Forecast"]
+    assert record["outcome"]=="partial" and record["http_status"]==200
+    assert record["reason_code"]=="no_observation"
+    assert record["civil_preview_available"] and preview["rows"][0]["wind_gwh"]==16.8
