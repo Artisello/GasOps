@@ -26,7 +26,7 @@ def test_one_token_and_independent_service_outcomes(monkeypatch, failure):
                  "valid_slots": slots, "expected_slots": slots}
                 for metric, slots in ([(m, 24) for m in power.SOURCES]
                                       if kind == "generation" else [("load", 96)])]
-    def forecast(payload, kind, day, last, now):
+    def forecast(payload, kind, day, last, now, *, evidence=None):
         return [{"day": str(day), "metric": kind, "gwh": 10, "minutes": 15, "slots": 96}]
     monkeypatch.setattr(power, "get_token", token)
     monkeypatch.setattr(power, "_json_request", request)

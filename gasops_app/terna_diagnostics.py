@@ -51,8 +51,9 @@ def _probe(client, secret, service, *, now=None, token=None):
         payload = power._json_request("GET", url, params=params,
             headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
         result["status"] = "HTTP 200"
+        evidence={}
         try:
-            rows = power.parse_power(payload, kind, day, day) if observed else forward.parse(payload, kind, day, day, now)
+            rows = power.parse_power(payload, kind, day, day) if observed else forward.parse(payload, kind, day, day, now,evidence=evidence)
             from .entsog import _start
             hours = (_start(day + timedelta(days=1)) - _start(day)).total_seconds() / 3600
             if observed:
@@ -82,6 +83,8 @@ def _probe(client, secret, service, *, now=None, token=None):
             result["detail"] = "Accesso riuscito; schema o copertura non validabile."
             if detail:=power.timestamp_diagnostic(error):
                 result["timestamp_diagnostic"]=detail
+        finally:
+            if evidence:result["forecast_diagnostic"]=evidence
     except power.TernaHTTPError as error:
         if result["oauth"] != "OK":
             result["oauth"] = "HTTP " + str(error.status)
