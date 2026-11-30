@@ -81,6 +81,8 @@ def _probe(client, secret, service, *, now=None, token=None):
             if observed and kind=="generation":
                 result["quantity_diagnostic"]=power.quantity_diagnostic(rows)
             result["detail"] = "Copertura validata." if valid == total else "Accesso riuscito; copertura incompleta."
+            if not observed and valid!=total and forward.missing_next_civil_tail(evidence,day):
+                result["detail"]="Giorno civile completo; mancano le ore 00–06 del giorno successivo per il giorno gas."
         except (ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
             result["detail"] = "Accesso riuscito; schema o copertura non validabile."
             if detail:=power.timestamp_diagnostic(error):
