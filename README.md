@@ -37,7 +37,7 @@ Verifica del 30 novembre 2026, su export del [Download Center Terna](https://dat
 | Risultato | Valore |
 | --- | ---: |
 | Giorni gas confrontati | 28/28 |
-| Generazione: osservazioni coincidenti fra Actual Generation ed Energy Balance, autoconsumo incluso | 16.704/16.704 |
+| Generazione: osservazioni coincidenti nei due export civili 1–29 novembre, autoconsumo incluso | 16.704/16.704 |
 | Errore assoluto ponderato vs fabbisogno, con saldo Energy Balance | 0,01748% |
 | Errore assoluto ponderato vs fabbisogno, con scambi fisici | 0,08153% |
 
