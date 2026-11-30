@@ -282,6 +282,10 @@ def _report(report:Run,selection,*,fresh=False):
                 detail=attempt.get("validation_detail")
                 if not isinstance(detail,dict):continue
                 st.text("Controllo: "+str(detail.get("reason","non specificato")))
+                if detail.get("claim_unit"):
+                    st.text("Unità dichiarata: "+str(detail["claim_unit"])+( " · "+detail["claim_grain"] if detail.get("claim_grain") else ""))
+                if detail.get("cited_sources"):
+                    st.text("Fonti citate: "+", ".join(detail["cited_sources"]))
                 metrics=detail.get("candidate_metrics",[])
                 if metrics:
                     st.text("Indicatore: "+"; ".join(m["label"]+" · "+m["source"]+" · "+m["unit"] for m in metrics))
