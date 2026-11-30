@@ -241,8 +241,9 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
                     pass
         if not can_call:raise ValueError("Terna non configurata")
         # Same two endpoints and the same bounded window used by source health.
-        p=load_power(*terna,end if day else end-timedelta(days=13),end,now=now)
-        return power_context(p,clock(),day=day),p,True
+        from .terna_cache import OBSERVED
+        p,queried=OBSERVED.acquire(load_power,*terna,end if day else end-timedelta(days=13),end,now=now)
+        return power_context(p,clock(),day=day),p,queried
     def terna_forecast():
         b=prior.get("forward")
         if not b or not fresh(b):

@@ -1,10 +1,11 @@
-"""Authenticated Terna retrieval, isolated to the initiating private session."""
+"""Authenticated Terna retrieval with scoped reuse of complete observations."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Lock
 from time import monotonic
 
 from . import terna_power,terna_forward
+from .terna_cache import OBSERVED
 from .data import ROME
 from .freshness import timestamp
 from .models import utc_now
@@ -35,7 +36,7 @@ def plan(state,now,*,force=False):
     return tuple(work)
 
 
-def acquire(client,secret,work,*,clock=utc_now):
+def acquire(client,secret,work,*,clock=utc_now,reuse=True):
     """Reuse token within this batch; never return secrets or raw errors."""
     records={};items={};service_records={}
     with terna_power.token_batch():
@@ -45,10 +46,11 @@ def acquire(client,secret,work,*,clock=utc_now):
             now=clock()
             row={"at":now.isoformat(),"outcome":"failed","reason_code":None,"http_status":None}
             diagnostics={}
+            queried=True
             try:
                 if kind=="power":
                     end=terna_power.latest_day(now)
-                    item=terna_power.load_power(client,secret,end-timedelta(days=13),end,now=now)
+                    item,queried=OBSERVED.acquire(terna_power.load_power,client,secret,end-timedelta(days=13),end,now=now,reuse=reuse)
                     diagnostics=item.get("service_diagnostics",{})
                     partial=bool(item.get("warning")) or any(x.get("outcome")!="acquired" for x in diagnostics.values())
                 else:
@@ -64,33 +66,37 @@ def acquire(client,secret,work,*,clock=utc_now):
             if kind=="forward" and diagnostics:
                 row["service_diagnostics"]=diagnostics
             for service,d in diagnostics.items():
-                if kind=="power":service_records[service]=d
+                if kind=="power" and queried:service_records[service]=d
                 if d.get("outcome")=="failed":
                     row["reason_code"]=d.get("reason_code") or row["reason_code"]
                     row["http_status"]=d.get("http_status") or row["http_status"]
                     if service=="OAuth" or d.get("http_status") in (401,429):blocked=True
             if row["http_status"] in (401,429):blocked=True
-            row["at"]=clock().isoformat()
+            if queried:
+                row["at"]=clock().isoformat()
+            else:
+                row["at"]=item["acquired"]
+                row["cache_reused"]=True
             records[kind]=row
     return {"items":items,"attempts":records,"services":service_records}
 
 
-def _run(client,secret,work):
+def _run(client,secret,work,reuse=True):
     global _BUSY
-    try:return acquire(client,secret,work)
+    try:return acquire(client,secret,work,reuse=reuse)
     finally:
         with _LOCK:_BUSY=False
 
 
-def submit(client,secret,work):
-    # Global concurrency/rate guard only. Do not retain any result globally.
+def submit(client,secret,work,*,reuse=True):
+    # Global concurrency guard; only complete scoped observations may be reused.
     global _BUSY,_LAST
     with _LOCK:
         now=monotonic()
         if _BUSY or (_LAST is not None and now-_LAST<60):return None
         _LAST=now
         _BUSY=True
-        try:return _POOL.submit(_run,client,secret,work)
+        try:return _POOL.submit(_run,client,secret,work,reuse)
         except RuntimeError:
             _BUSY=False
             return None

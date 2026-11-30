@@ -1,4 +1,4 @@
-"""Private session acquisition UI; no background shared cache for Terna."""
+"""Private session acquisition UI; scoped observed cache for Terna."""
 import streamlit as st
 from . import terna_recovery as recovery
 from .access import terna_session_allowed
@@ -40,7 +40,7 @@ def launch(*,force=False,current=True,now=None):
     work=recovery.plan(state,now,force=force)
     if not work:
         _gate("cooldown",now);return
-    job=recovery.submit(client,secret,work)
+    job=recovery.submit(client,secret,work,reuse=False) if force else recovery.submit(client,secret,work)
     if job is None:
         _gate("worker_busy",now);return
     state[recovery.JOB]=job
