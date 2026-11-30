@@ -61,3 +61,45 @@ def test_paid_primary_is_blocked_even_if_paid_flag_true():
     with pytest.raises(ValueError,match="Free Only"):
         llm.configuration({"GASOPS_LLM_FREE_ONLY":"true","GASOPS_ALLOW_PAID_LLM":"true",
                            "GASOPS_LLM_URL":"https://example.com/v1","GASOPS_LLM_MODEL":"paid","GASOPS_LLM_API_KEY":"test"})
+
+
+@pytest.mark.parametrize("profile,settings,provider,reason",[
+    ("private_demo",{"GASOPS_LLM_FREE_ONLY":"false"},"Gemini","free_only_disabled"),
+    ("public_demo",{},"Gemini","profile_not_eligible"),
+    ("private_demo",{"OPENROUTER_API_KEY":""},"OpenRouter","missing_key"),
+    ("private_demo",{"GASOPS_OPENROUTER_NO_CREDITS":"false"},"OpenRouter","operator_confirmation_missing"),
+    ("private_demo",{"OPENROUTER_API_KEY":GEMINI.api_key},"OpenRouter","duplicate_key"),
+    ("private_demo",{"GEMINI_API_KEY":"gsk_fixture"},"Gemini","incompatible_key"),
+])
+def test_readiness_uses_same_eligibility_without_requests(monkeypatch,profile,settings,provider,reason):
+    monkeypatch.setenv("GASOPS_PROFILE",profile)
+    monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:pytest.fail("Unexpected API call"))
+    config={**SETTINGS,**settings}
+    allowed,report=llm.free_only_readiness(PRIMARY,config)
+    assert allowed==llm.free_only_configuration(PRIMARY,config)
+    row=next(x for x in report["providers"] if x["provider"]==provider)
+    assert reason in row["reasons"] and not row["eligible"]
+    assert report["network_test_performed"] is False
+    assert PRIMARY.api_key not in str(report) and GEMINI.api_key not in str(report)
+    assert ROUTER.api_key not in str(report) and "gsk_fixture" not in str(report)
+
+
+@pytest.mark.parametrize("status",[401,403,404])
+def test_denied_alternate_does_not_block_next_free_provider(monkeypatch,status):
+    calls=[]
+    def post(url,**kw):
+        calls.append(url)
+        return Response(429 if url==PRIMARY.endpoint else status if url==GEMINI.endpoint else 200)
+    monkeypatch.setattr(llm.requests,"post",post)
+    reasoner=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True,fallback=(GEMINI,ROUTER),free_only=True)
+    assert "100 GWh" in reasoner.interpret("Consumo?",{Agent.MARKET:RESULT})[0]
+    assert calls==[PRIMARY.endpoint,GEMINI.endpoint,ROUTER.endpoint]
+    assert reasoner.calls==3
+
+
+def test_primary_auth_denial_not_bypassed(monkeypatch):
+    calls=[]
+    monkeypatch.setattr(llm.requests,"post",lambda url,**kw:calls.append(url) or Response(401))
+    reasoner=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True,fallback=(GEMINI,ROUTER),free_only=True)
+    with pytest.raises(ModelUnavailable):reasoner.interpret("Consumo?",{Agent.MARKET:RESULT})
+    assert calls==[PRIMARY.endpoint]
