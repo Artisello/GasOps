@@ -9,6 +9,7 @@ from gasops_app.mensile import Prices,combine
 from gasops_app.public_data import SourceUnavailable
 from gasops_app.store import Store
 from gasops_app.source_health import session_health
+from gasops_app.quality import inspect
 
 NOW=datetime(2026,11,30,12,tzinfo=timezone.utc)
 
@@ -66,7 +67,8 @@ def test_rejoin_new_price_without_duplicate_fields_or_volume_loss(monkeypatch):
     assert ls.refresh(state,None,NOW,["monthly"],clock=lambda:NOW)
     b=state[ls.BUNDLES]["monthly"]
     assert b.origin.fields.count("price_eur_mwh")==1
-    assert b.rows.iloc[-1].price_eur_mwh==88.36
+    assert Decimal(b.rows.iloc[-1].price_eur_mwh)==Decimal('88.36')
+    assert inspect(b,NOW).usable.loc[pd.Timestamp('2026-10-01'),'price_eur_mwh']==88.36
     assert b.rows.demand_gwh.tolist()==original.rows.demand_gwh.tolist()
     assert b.origin.retrieved_at==original.origin.retrieved_at
     assert b.origin.companions==(updated.source,)
