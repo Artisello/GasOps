@@ -8,14 +8,14 @@ from . import terna_power,terna_forward
 from .data import ROME
 from .freshness import timestamp
 from .models import utc_now
-from .public_data import acquisition_diagnostic_fields,network_allowed
+from .public_data import acquisition_diagnostic_fields
 
 ATTEMPTS="terna_recovery_attempts_v1"
 JOB="terna_recovery_job_v1"
 TTL={"power":timedelta(hours=12),"forward":timedelta(hours=6)}
 _LOCK=Lock()
 _POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix="gasops-terna-session")
-_ACTIVE=None
+_BUSY=False
 _LAST=None
 
 
@@ -69,16 +69,25 @@ def acquire(client,secret,work,*,clock=utc_now):
     return {"items":items,"attempts":records,"services":service_records}
 
 
+def _run(client,secret,work):
+    global _BUSY
+    try:return acquire(client,secret,work)
+    finally:
+        with _LOCK:_BUSY=False
+
+
 def submit(client,secret,work):
-    # Global concurrency/rate guard only. No session may receive another's job.
-    global _ACTIVE,_LAST
+    # Global concurrency/rate guard only. Do not retain any result globally.
+    global _BUSY,_LAST
     with _LOCK:
         now=monotonic()
-        if (_ACTIVE is not None and not _ACTIVE.done()) or (_LAST is not None and now-_LAST<60):
-            return None
+        if _BUSY or (_LAST is not None and now-_LAST<60):return None
         _LAST=now
-        _ACTIVE=_POOL.submit(acquire,client,secret,work)
-        return _ACTIVE
+        _BUSY=True
+        try:return _POOL.submit(_run,client,secret,work)
+        except RuntimeError:
+            _BUSY=False
+            return None
 
 
 def apply(state,result,now):
