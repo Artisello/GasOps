@@ -730,8 +730,8 @@ def risk():
                         st.dataframe([{"Modello":m,"QLIKE":r["qlike"],
                             "MSE varianza":r["variance_mse"],"Volatilità media (€/MWh)":r["mean_forecast_volatility"]}
                             for m,r in v["models"].items()],hide_index=True,width="stretch")
-                        with st.expander("Diagnostica di coda"):
-                            st.dataframe([{"Modello":m,"Direzione":side,"Confidenza":level+"%",
+                        st.caption("Diagnostica di coda · descrittiva")
+                        st.dataframe([{"Modello":m,"Direzione":side,"Confidenza":level+"%",
                                 "Violazioni":r["exceptions"],"Attese":r["expected_exceptions"],
                                 "Pinball":r["mean_pinball"],"Residuo ES":r["mean_es_excess_residual"]}
                                 for m,metrics in v["models"].items()
