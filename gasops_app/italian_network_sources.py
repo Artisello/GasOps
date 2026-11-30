@@ -299,7 +299,10 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
             diagnostics=refresh_diagnostic_fields(result)
             partial=True
             break  # Do not request further pages after a failed provider refresh.
-        if result["count"] < 200 or complete_point_pages(pages):
+        # Stop at the agreed declared total even if repeated records prevent
+        # qualification: fetching past that boundary cannot certify this edition.
+        reached_total=({p["total"] for p in pages.values()}=={sum(p["count"] for p in pages.values())})
+        if result["count"] < 200 or reached_total:
             break
     else:
         partial = True
