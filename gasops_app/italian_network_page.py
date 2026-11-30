@@ -577,6 +577,9 @@ def overview_panel():
                                    event_day=status.gas_day,include_current_iip=chosen is None,monthly=chosen is None,
                                    secondary=chosen is None,weather=weather_enabled(st.session_state),**requested)
     watch(store,job,connections)
+    if not archive and chosen is None:
+        from .terna_recovery_page import launch as recover_terna
+        recover_terna(force=refresh)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations
