@@ -30,7 +30,7 @@ def context(b,now,targets):
 def evidence_bundle(end,at,*,value=100.,state="confirmed",oldest=None,grain="daily",published=None):
     b=bundle(end,at,value=value,grain=grain)
     rows=b.rows.copy()
-    rows["source_flag"]=(f"publication_{state} acquisition_oldest={(oldest or at).isoformat()}"
+    rows["source_flag"]=(f"publication_{state} acquisition_oldest={(oldest or at).isoformat()} srg_chronology_verified"
                          if grain=="daily" else "")
     return frame_bundle(rows,b.origin.model_copy(update={"published_at":published}))
 
@@ -143,3 +143,10 @@ def test_legacy_rows_never_count_as_qualified(tmp_path):
     data=report(store,at)
     assert score(data,"scores","first")["n"]==1
     assert score(data)["n"]==0
+
+
+def test_legacy_confirmed_label_does_not_prove_constituent_publication_chronology():
+    flags=f"publication_confirmed acquisition_oldest={NOW.isoformat()}"
+    evidence=actual_evidence("SRG",flags,NOW,None,NOW-timedelta(days=1))
+    assert evidence["state"]=="review"
+    assert "constituent_publication_chronology_unverified" in evidence["reasons"]
