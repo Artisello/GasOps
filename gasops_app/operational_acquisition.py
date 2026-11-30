@@ -62,8 +62,8 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     from .entsog_confirmation import priority_keys
     confirmation_keys=priority_keys(saved,now,closed,TTL["srg"]) if automatic and not force else frozenset()
     from .event_recovery import provider_paused
-    from .agsi_revisions import due as agsi_due,UNRESOLVED
-    agsi_days=agsi_due(saved,now,first,last) if automatic and not force else ()
+    from .agsi_revisions import due as agsi_due,TARGETED
+    agsi_days=agsi_due(saved,now,max(first,cutoff),last) if automatic and not force else ()
     for source in sources:
         if provider_paused(saved,"entsog" if source in ("srg","network") else "gie",now):continue
         if source in ("agsi","alsi") and not api_key:
@@ -86,11 +86,12 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     if now < gie_publication_check(day):
                         continue
                 editions=saved.get("agsi_flow_revisions",{}).get(str(day),[]) if source=="agsi" else []
-                revision_review=bool(editions and editions[-1]["consistency"] in UNRESOLVED)
-                if automatic and not force and revision_review and ok and not recovering and day>=closed-timedelta(days=13):
-                    # Exact-day review is handled separately, not by broad repeated requests.
-                    continue
+                revision_review=bool(editions and editions[-1]["consistency"] in TARGETED)
+                targeted=automatic and not force and revision_review and ok and not recovering and day>=cutoff
+                # Retain normal 24-hour revision refresh; only the additional
+                # arithmetic-discrepancy retry is limited to exact-day tasks.
                 delay = (MANUAL_LIMIT if force else
+                         TTL[source] if targeted else
                          RETRY if (not ok or not observed) and (not automatic or day>=cutoff or recovering and not ok) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)
                 if now-at>=delay or (source in ("srg","network") and day==closed and key in confirmation_keys):
