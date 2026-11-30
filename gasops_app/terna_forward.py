@@ -129,8 +129,10 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None,wi
                 from . import terna_wind_native as native
                 if native.matches(candidate):
                     ev["schema"]="native_forecast_unit_unverified"
-                    ev["native_wind_diagnostic"]=native.inspect(candidate,first,last,acquired,ZONES,reference=wind_reference)
-                    raise SourceSchemaError("Schema eolico riconosciuto; unità forecast e timestamp di emissione da confermare",code="schema_missing_field")
+                    ev["native_wind_diagnostic"]=native.inspect(candidate,first,last,acquired,ZONES,reference=wind_reference,civil_preview=civil_preview)
+                    if civil_preview:
+                        ev["native_wind_diagnostic"]["civil_preview_available"]=True
+                    raise SourceSchemaError("Eolico: giorno civile consultabile se validato; giorno gas ed emissione da verificare",code="schema_missing_field")
                 if all(isinstance(r,dict) and set(required)<=set(r) for r in candidate):
                     raw=candidate
                     schema="alternate_array_documented_records"
@@ -309,7 +311,7 @@ def merge(old,new,now):
     return sorted(items.values(),key=lambda b:(datetime.fromisoformat(b["acquired"]),digest(b)))
 
 
-def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=None,extend_boundary=False,civil_preview=None,wind_reference=None):
+def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=None,extend_boundary=False,civil_preview=None,wind_reference=None,wind_preview=None):
     now=now or utc_now()
     if not 0<=(last-first).days<7 or last>now.astimezone(ROME).date()+timedelta(days=2):
         raise ValueError("Intervallo massimo 7 giorni, fino a D+2")
@@ -332,8 +334,10 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
             response_ok=True
             acquired=clock()
             preview=[]
+            if kind=="wind" and wind_preview is not None:
+                wind_preview.update(acquired=acquired.isoformat(),rows=preview)
             part=parse(payload,kind,first,last,acquired,evidence=evidence,
-                       **({"civil_preview":preview} if kind=="load" and civil_preview is not None else {}),
+                       **({"civil_preview":preview} if (kind=="load" and civil_preview is not None) or (kind=="wind" and wind_preview is not None) else {}),
                        **({"wind_reference":wind_reference} if kind=="wind" and wind_reference is not None else {}))
             if kind=="load" and civil_preview is not None:
                 civil_preview.update(acquired=acquired.isoformat(),rows=preview)
