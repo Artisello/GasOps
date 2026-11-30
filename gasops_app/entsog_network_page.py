@@ -20,6 +20,36 @@ STATE="entsog_network_result_v1"
 ATTEMPT="entsog_network_attempt_v1"
 
 
+def programme_recovery_panel(binding,day):
+    """Explicit supplementary queries, not a merged physical-flow edition."""
+    import json
+    from .entsog_programme_recovery import recover,REPORT,ATTEMPT as PROGRAMME_ATTEMPT
+    with st.expander("Recupera nomina e rinomina"):
+        st.caption("Verifica separata per il giorno gas "+str(day)+". Non sostituisce il confronto qualificato.")
+        if st.button("Verifica programmi del giorno",key="entsog_programme_recovery"):
+            now=utc_now()
+            previous=st.session_state.get(PROGRAMME_ATTEMPT)
+            if previous is not None and now-previous<timedelta(minutes=1):
+                st.caption("Una verifica al minuto per sessione.")
+            else:
+                st.session_state[PROGRAMME_ATTEMPT]=now
+                try:
+                    with st.spinner("Verifica pubblicazioni ENTSOG…"):
+                        st.session_state[REPORT]=recover(database(),binding,day,now=now,refresh=False)
+                except (SourceUnavailable,SourceSchemaError):
+                    st.warning("Verifica non riuscita; nessuna nuova osservazione.")
+        report=st.session_state.get(REPORT)
+        if report and report["point_direction"]==binding.point_direction and report["gas_day"]==str(day):
+            labels={"available":"Disponibile","partial":"Parziale","failed":"Errore",
+                    "no_observation":"Nessuna osservazione","deferred":"Rinviato","refresh_failed":"Cache precedente"}
+            st.dataframe([{"Indicatore":NAMES[indicator],"Esito":labels.get(row["outcome"],"Da verificare"),
+                           "GWh/d":row["value_gwh_d"],"HTTP":row["http_status"],
+                           "Motivo":row["reason_code"],"Acquisito":row["acquired_at"]}
+                          for indicator,row in report["services"].items()],hide_index=True,width="stretch")
+            st.download_button("Scarica verifica programmi",json.dumps(report,ensure_ascii=False,indent=2),
+                               "igor-entsog-programmes-recovery.json","application/json",key="entsog_programme_recovery_export",on_click="ignore")
+
+
 def panel():
     st.subheader("Interconnessioni gas")
     st.caption("ENTSOG · singolo operatore, punto e direzione · GWh/giorno gas")
@@ -95,6 +125,9 @@ def panel():
         else:st.info("Carica al massimo 14 giorni gas conclusi.")
         sources()
         return
+    selected_point=presets.get(selected,custom.strip())
+    if selected_point in catalog:
+        programme_recovery_panel(catalog[selected_point],to_day)
     from .entsog_vintages_page import panel as archive_panel
     result=st.session_state.get(STATE)
     if result is None:
