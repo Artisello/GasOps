@@ -19,9 +19,11 @@ def retain(history,item,now):
     key=(item["kind"],item["segment"],item["first"],item["last"])
     old=history.get(key)
     if old and (old["acquired"]>item["acquired"] or
-                old["rows"] and not item["rows"]):return history
-    # Preserve the older snapshot on an ambiguous same-time edition.
-    if old and old["acquired"]==item["acquired"]:return history
+                old["rows"] and not item["rows"] and old["acquired"]!=item["acquired"]):return history
+    # Same-window, same-time conflicting editions are not evidence of a price.
+    if old and old["acquired"]==item["acquired"]:
+        if old.get("ambiguous") or old["rows"]==item["rows"]:return history
+        return {**history,key:{**old,"rows":(),"ambiguous":True}}
     updated={**history,key:item}
     keys=sorted((k for k in updated if k[:2]==key[:2]),key=lambda k:(k[3],updated[k]["acquired"]),reverse=True)
     for k in keys[MAX_WINDOWS:]:updated.pop(k)
