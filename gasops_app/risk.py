@@ -176,7 +176,10 @@ def simulate(demand_gwh: float, supply_gwh: float, price_eur_mwh: float | None,
                     "historical_tail_support":"insufficient" if len(x)*(100-level)<2000 else "descriptive",
                     "positive_history_rows":int(np.count_nonzero(x>0))}
                     for level in (95,99)}
-        history_evidence={**joint_history.metadata(),"distinct_history_rows_drawn":int(len(np.unique(chosen))),
+        from .risk_evt import diagnose
+        history_evidence={**joint_history.metadata(),
+                          "evt_deficit":diagnose(historical_deficit,expected=joint_history.expected),
+                          "evt_gross_cost":None if historical_loss is None else diagnose(historical_loss,expected=joint_history.expected),"distinct_history_rows_drawn":int(len(np.unique(chosen))),
                           "exact_empirical_deficit":exact_reference(historical_deficit),
                           "exact_empirical_gross_cost":exact_reference(historical_loss),
                           "exact_empirical_probability_deficit":float(np.mean(historical_deficit>0)),

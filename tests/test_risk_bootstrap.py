@@ -87,6 +87,9 @@ def test_bootstrap_exact_support_and_seeded_row_pairing():
     original=np.maximum(1000*(1+v[:,0])-1000*(1+v[:,1]),0)
     e=r.summary["historical_bootstrap"]
     assert e["n"]==60 and e["distinct_history_rows_drawn"]<=60
+    assert e["evt_deficit"]["n"]==e["evt_gross_cost"]["n"]==60
+    assert e["evt_deficit"]["status"]=="insufficient_history"
+    assert e["evt_gross_cost"]["estimates"] is None
     assert e["exact_empirical_deficit"]["99"]["historical_tail_support"]=="insufficient"
     assert e["exact_empirical_deficit"]["99"]["tail_sample_mass"]==pytest.approx(.6)
     assert e["exact_empirical_deficit"]["99"]["cvar"]==tail_metrics(original,.99)["cvar"]
