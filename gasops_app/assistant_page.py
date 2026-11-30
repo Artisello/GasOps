@@ -277,6 +277,24 @@ def _report(report:Run,selection,*,fresh=False):
     if path:=attempts_label(report):
         with st.expander("Percorso AI",expanded=False):
             st.caption(path)
+            from .ai_attribution import KEY
+            for attempt in (report.assumptions.get(KEY) or {}).get("attempts",[]):
+                detail=attempt.get("validation_detail")
+                if not isinstance(detail,dict):continue
+                st.text("Controllo: "+str(detail.get("reason","non specificato")))
+                if detail.get("claim_unit"):
+                    st.text("Unità dichiarata: "+str(detail["claim_unit"])+( " · "+detail["claim_grain"] if detail.get("claim_grain") else ""))
+                if detail.get("cited_sources"):
+                    st.text("Fonti citate: "+", ".join(detail["cited_sources"]))
+                metrics=detail.get("candidate_metrics",[])
+                if metrics:
+                    st.text("Indicatore: "+"; ".join(m["label"]+" · "+m["source"]+" · "+m["unit"] for m in metrics))
+                period=detail.get("claim_days",[])+detail.get("claim_months",[])
+                if period:st.text("Periodo dichiarato: "+", ".join(period))
+                checks=detail.get("observation_checks",[])
+                if checks:
+                    st.dataframe(checks,hide_index=True,width="stretch")
+
     if report.assumptions.get("assistant_user_question"):
         st.caption("Quesito interpretato: "+report.question)
     period=report.assumptions.get("source_period") or report.source.latest_period or "non indicato"

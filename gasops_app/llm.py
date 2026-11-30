@@ -772,7 +772,7 @@ class CompatibleReasoner:
         return answer.strip(),list(dict.fromkeys(refs))
 
     def _reject_synthesis(self,error):
-        """Keep only a fixed diagnostic category, never rejected model text."""
+        """Keep controlled diagnostic categories and evidence metadata, never rejected prose."""
         code=repair_code(error)
         self.validation_rejections+=1
         if self._provider_attempts:
@@ -780,6 +780,8 @@ class CompatibleReasoner:
             if last["outcome"] in ("response","cache","invalid_response"):
                 last["outcome"]="rejected"
                 last["validation_code"]=code
+                if isinstance(error,InvalidSynthesis) and error.detail:
+                    last["validation_detail"]=error.detail
         self._last_provider_response=None
         return code
 
