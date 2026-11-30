@@ -41,7 +41,7 @@ def _tail(u,rate,shape,scale,confidence):
     return {"var":var,"cvar":es}
 
 
-def diagnose(observations):
+def diagnose(observations, *, expected=None):
     """Fixed threshold sensitivity on a retrospective original-period sample.
 
     Signed observations are allowed (e.g. adverse daily price movement);
@@ -52,8 +52,11 @@ def diagnose(observations):
     if values.ndim!=1 or not np.isfinite(values).all():
         raise ValueError("Original observations must be finite and one-dimensional.")
     n=len(values)
+    expected=n if expected is None else expected
+    if type(expected) is not int or expected<n:raise ValueError("Invalid expected observation count.")
     result={"version":1,"method":"gpd_pot_fixed_threshold_sensitivity",
-            "status":"insufficient_history","n":n,"minimum_observations":MIN_OBSERVATIONS,
+            "status":"insufficient_history","n":n,"expected":expected,"missing":expected-n,
+            "minimum_coverage":.8,"minimum_observations":MIN_OBSERVATIONS,
             "minimum_exceedances":MIN_EXCEEDANCES,"minimum_distinct_exceedances":MIN_DISTINCT_EXCEEDANCES,
             "threshold_quantiles":list(THRESHOLDS),"reference_quantile":REFERENCE,
             "max_shape_spread":MAX_SHAPE_SPREAD,"max_relative_tail_spread":MAX_RELATIVE_SPREAD,
@@ -61,6 +64,9 @@ def diagnose(observations):
             "fits":[],"estimates":None,"prospective_verified":False,"operational_promotion":False,
             "limitation":"Retrospective exploratory fit; threshold sensitivity is not a goodness-of-fit test or confidence interval. Serial dependence, regime shifts and vintage revisions are not controlled. No risk certification."}
     if n<MIN_OBSERVATIONS:return result
+    if n*5<expected*4:
+        result["status"]="insufficient_coverage"
+        return result
     for q in THRESHOLDS:
         u=float(np.quantile(values,q))
         excess=values[values>u]-u
