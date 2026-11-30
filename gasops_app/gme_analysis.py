@@ -61,6 +61,7 @@ def price_evt(snapshot,product):
         or snapshot["acquired"].utcoffset() is None
         or snapshot["last"]>closed_gas_day(snapshot["acquired"])):
         raise ValueError("Serve una serie IGI acquisita dall’API per giorni conclusi.")
+    if snapshot["first"]>snapshot["last"]:raise ValueError("Intervallo IGI non valido.")
     series={}
     for row in snapshot["rows"]:
         if row["Product"]!=product:continue
@@ -78,5 +79,6 @@ def price_evt(snapshot,product):
             "observed_changes":len(changes),"first":snapshot["first"].isoformat(),
             "last":snapshot["last"].isoformat(),"source_sha256":snapshot.get("sha"),
             "acquired":snapshot["acquired"].isoformat(),
-            "buy_price_increase":diagnose(changes),"sell_price_decrease":diagnose([-x for x in changes]),
+            "buy_price_increase":diagnose(changes,expected=expected),
+            "sell_price_decrease":diagnose([-x for x in changes],expected=expected),
             "limitation":"Movimenti di prezzo IGI D−1, non perdite di portafoglio. Nessuna nuova acquisizione."}
