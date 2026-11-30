@@ -59,6 +59,8 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     attempts = saved.get("attempts", {})
     work = []
     recovery=saved.get("agsi_recovery",{})
+    from .entsog_confirmation import priority_keys
+    confirmation_keys=priority_keys(saved,now,closed,TTL["srg"]) if automatic and not force else frozenset()
     from .event_recovery import provider_paused
     for source in sources:
         if provider_paused(saved,"entsog" if source in ("srg","network") else "gie",now):continue
@@ -84,7 +86,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                 delay = (MANUAL_LIMIT if force else
                          RETRY if (not ok or not observed) and (not automatic or day>=cutoff or recovering and not ok) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)
-                if now-at>=delay:
+                if now-at>=delay or (source in ("srg","network") and day==closed and key in confirmation_keys):
                     needed.append(day)
             if not needed:
                 continue
@@ -149,6 +151,8 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
         # Same verified catalogue as the regular network acquisition; no new lookup.
         event_throttled|=execute(store,event_tasks,saved,api_key=api_key,clock=clock,verify=lambda b:_verified(b,network.sources["opd"]),pause=pause)
     attempts = saved.setdefault("attempts", {})
+    publication_attempts=saved.setdefault("publication_attempts",{})
+    from .entsog_confirmation import sector_state,point_state
     health = saved.setdefault("connections", {})
     catalog = None
     next_request = 0.
@@ -185,6 +189,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                 sleep(delay)
             next_request = monotonic()+pause
             observed = set()
+            publication={}
             try:
                 if binding is not None:
                     if not _verified(binding,catalog):
@@ -198,6 +203,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                         if reason_code=="rate_limit":throttled.add(family)
                     observed = {row.gas_day for row in result.records
                                 if row.indicator=="Physical Flow" and row.value is not None}
+                    publication={day.isoformat():point_state(result,day) for day in _days(first,last)}
                 elif source=="srg":
                     result = load_range(store,first,last,now=now,refresh=refresh)
                     ok = not result.failed
@@ -208,6 +214,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                     observed = {day for day,_ in result.values if all(
                         result.values.get((day,field)) is not None
                         for field in FIELDS)}
+                    publication={day.isoformat():sector_state(result,day) for day in _days(first,last)}
                 else:
                     loader = load_agsi if source=="agsi" else load_alsi
                     result = loader(store,api_key,"IT",first=first,last=last,now=now,refresh=refresh)
@@ -238,6 +245,11 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             partial |= ok and not all(day in observed for day in _days(first,last))
             at = clock().isoformat()
             if family in throttled:saved.setdefault("provider_throttle",{})[family]=at
+            if source in ("srg","network"):
+                states=publication_attempts.setdefault(key,{})
+                states.update(publication if ok else {day.isoformat():"refresh_failed" for day in _days(first,last)})
+                if len(states)>180:
+                    publication_attempts[key]=dict(sorted(states.items())[-180:])
             prior = attempts.setdefault(key,{})
             prior.update((day.isoformat(),(at,ok,day in observed)) for day in _days(first,last))
             if len(prior)>180:
@@ -262,6 +274,12 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
         if not count:continue
         if last.isoformat()>=health.get(source,{}).get("last",""):
             health[source] = {"first":str(first),"last":str(last),"at":at,"valid":good,"expected":count,"failed":good<count,"partial":partial}
+            if source in ("srg","network"):
+                from collections import Counter
+                health[source]["publication_counts"]=dict(Counter(
+                    publication_attempts.get(k,{}).get(str(day),"unverified")
+                    for k in (["srg"] if source=="srg" else [b.point_direction for b in verified_bindings(network)])
+                    for day in _days(first,last)))
             health[source].update(reason_code=reason_code,http_status=http_status,no_observation=no_observation,
                 duration_seconds=round(monotonic()-started,2),
                 outcome="failed" if good<count else "no_observation" if no_observation else "partial" if partial else "acquired")
