@@ -126,6 +126,11 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None):
                 known=(*required,"offset","wind_MW","production_MW","forecast_wind_MW")
                 ev["alternate_known_field_counts"]={k:sum(isinstance(r,dict) and k in r for r in candidate) for k in known}
                 ev["alternate_schema_shape"]=_wind_shape(candidate)
+                from . import terna_wind_native as native
+                if native.matches(candidate):
+                    ev["schema"]="native_forecast_unit_unverified"
+                    ev["native_wind_diagnostic"]=native.inspect(candidate,first,last,acquired,ZONES)
+                    raise SourceSchemaError("Schema eolico riconosciuto; unità forecast e timestamp di emissione da confermare",code="schema_missing_field")
                 if all(isinstance(r,dict) and set(required)<=set(r) for r in candidate):
                     raw=candidate
                     schema="alternate_array_documented_records"
