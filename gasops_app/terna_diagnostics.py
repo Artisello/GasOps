@@ -1,5 +1,6 @@
 """Explicit, read-only Terna access probe. Never exposes credentials or response bodies."""
 from datetime import timedelta
+from math import isfinite
 
 from .data import ROME
 from .models import utc_now
@@ -10,6 +11,10 @@ SERVICES = ("OAuth", "Actual Generation", "Total Load", "Load Forecast", "Wind P
 
 
 def probe(client, secret, service, *, now=None):
+    return _probe(client, secret, service, now=now)
+
+
+def _probe(client, secret, service, *, now=None, token=None):
     if service not in SERVICES:
         raise ValueError("Servizio non supportato")
     now = now or utc_now()
@@ -20,7 +25,8 @@ def probe(client, secret, service, *, now=None):
         result["detail"] = "Accesso rete disattivato."
         return result
     try:
-        token = power.get_token(client, secret)
+        if token is None:
+            token = power.get_token(client, secret)
         result["oauth"] = "OK"
         if service == "OAuth":
             result["status"] = "OK"
@@ -44,8 +50,32 @@ def probe(client, secret, service, *, now=None):
         result["status"] = "HTTP 200"
         try:
             rows = power.parse_power(payload, kind, day, day) if observed else forward.parse(payload, kind, day, day, now)
-            valid = any(r.get("gwh") is not None for r in rows)
-            result["detail"] = "Copertura validata." if valid else "Accesso riuscito; copertura incompleta."
+            from .entsog import _start
+            hours = (_start(day + timedelta(days=1)) - _start(day)).total_seconds() / 3600
+            if observed:
+                metrics = power.SOURCES if kind == "generation" else ("load",)
+                step = 60 if kind == "generation" else 15
+                expected = int(hours * 60 / step)
+                valid = sum(
+                    len([r for r in rows if r.get("metric") == metric]) == 1
+                    and any(r.get("metric") == metric and r.get("gas_day") == str(day)
+                            and r.get("valid_slots") == r.get("expected_slots") == expected
+                            and r.get("gwh") is not None and not isinstance(r["gwh"], bool)
+                            and isfinite(r["gwh"]) and r["gwh"] >= 0 for r in rows)
+                    for metric in metrics
+                )
+                total = len(metrics)
+            else:
+                # The forward parser has already required every zone and time slot.
+                valid = int(len(rows) == 1 and rows[0].get("day") == str(day)
+                            and rows[0].get("metric") == kind
+                            and rows[0].get("minutes") in (15, 60)
+                            and rows[0].get("slots") == int(hours * 60 / rows[0]["minutes"])
+                            and rows[0].get("gwh") is not None and not isinstance(rows[0]["gwh"], bool)
+                            and isfinite(rows[0]["gwh"]) and rows[0]["gwh"] >= 0)
+                total = 1
+            result["coverage"] = {"day": str(day), "valid": valid, "expected": total}
+            result["detail"] = "Copertura validata." if valid == total else "Accesso riuscito; copertura incompleta."
         except (ValueError, KeyError, TypeError, IndexError, OverflowError):
             result["detail"] = "Accesso riuscito; schema o copertura non validabile."
     except power.TernaHTTPError as error:
@@ -56,3 +86,45 @@ def probe(client, secret, service, *, now=None):
     except SourceUnavailable as error:
         result.update(status="Non disponibile", detail=str(error))
     return result
+
+
+def probe_all(client, secret, *, now=None):
+    """One explicit OAuth and at most four service requests; metadata only."""
+    now = now or utc_now()
+    results = {}
+    report = {"checked_at": now.isoformat(), "services": results,
+              "coverage_passed": False, "operational_certification": False}
+
+    def deferred(service, detail, oauth="Non verificato"):
+        return {"service": service, "checked_at": now.isoformat(), "oauth": oauth,
+                "status": "Non verificato", "detail": detail, "business_id": None}
+
+    if not client or not secret or not network_allowed():
+        for service in SERVICES:
+            results[service] = deferred(service, "Credenziali assenti o rete disattivata.")
+        return report
+    with power.token_batch():
+        try:
+            token = power.get_token(client, secret)
+        except SourceUnavailable as error:
+            status = "HTTP " + str(error.status) if isinstance(error, power.TernaHTTPError) else "Non disponibile"
+            results["OAuth"] = {**deferred("OAuth", "Autenticazione non riuscita.", status),
+                                "status": status}
+            for service in SERVICES[1:]:
+                results[service] = deferred(service, "Non interrogato: OAuth non riuscito.", status)
+            return report
+        results["OAuth"] = {**deferred("OAuth", "", "OK"), "status": "OK"}
+        blocked = False
+        for service in SERVICES[1:]:
+            if blocked:
+                results[service] = deferred(service, "Non interrogato: token rifiutato o quota raggiunta.", "OK")
+                continue
+            result = _probe(client, secret, service, now=now, token=token)
+            results[service] = result
+            blocked = result["status"] in ("HTTP 401", "HTTP 429")
+    report["coverage_passed"] = all(
+        r["status"] == "HTTP 200" and r.get("coverage", {}).get("expected", 0) > 0
+        and r["coverage"]["valid"] == r["coverage"]["expected"]
+        for service, r in results.items() if service != "OAuth"
+    )
+    return report
