@@ -36,55 +36,104 @@ def stamp_local(value):
     return a.astimezone(timezone.utc)
 
 
-def parse(payload,kind,first,last,acquired):
-    if kind not in DOCS or payload.get("result",{}).get("status")!="Completed":
-        raise SourceSchemaError("Risposta Terna non completata")
+def parse(payload,kind,first,last,acquired,*,evidence=None):
+    """Strict MSD1 parser with bounded, value-free evidence from the same pass."""
+    ev={} if evidence is None else evidence
+    ev.update(schema="unverified",received=0,rejected_by_reason={},days=[])
+    reasons=ev["rejected_by_reason"]
+    def reject(reason):
+        reasons[reason]=reasons.get(reason,0)+1
+    if kind not in DOCS or not isinstance(payload,dict) or not isinstance(payload.get("result"),dict):
+        ev["schema"]="invalid_envelope"
+        raise SourceSchemaError("Risposta Terna non riconosciuta",code="schema_invalid_shape")
+    if payload["result"].get("status")!="Completed":
+        ev["schema"]="not_completed"
+        raise SourceSchemaError("Risposta Terna non completata",code="invalid_status")
     raw=payload.get("forecast_load")
-    if not isinstance(raw,list) or not raw or len(raw)>24000:
+    if not isinstance(raw,list):
+        ev["schema"]="missing_or_invalid_array"
+        # Only known field presence and a count; never export arbitrary provider keys.
+        ev["other_array_count"]=sum(isinstance(v,list) for k,v in payload.items() if k!="forecast_load")
+        raise SourceSchemaError("Array previsioni Terna non riconosciuto",code="schema_missing_field")
+    ev["received"]=len(raw)
+    if not raw or len(raw)>24000:
+        ev["schema"]="empty_array" if not raw else "array_too_large"
         raise SourceSchemaError("Previsioni Terna assenti o oltre limite")
+    ev["schema"]="documented_array"
+    required=("reference_date","date_tz","session_type","zone","load_MW") + (
+        ("offset",) if kind=="load" else ("prevision_date","publication_date"))
+    ev["missing_fields"]={k:0 for k in required}
+    ev["minute_counts"]={str(i):0 for i in (0,15,30,45)}
     hourly={}
+    seen_times=set()
     start,end=_start(first),_start(last+timedelta(days=1))
     invalid=set()
     for row in raw:
-        if not isinstance(row,dict):continue
-        if row.get("date_tz")!="Europe/Rome" or row.get("session_type")!=SESSION:
-            continue
+        if not isinstance(row,dict):
+            reject("record_shape");continue
+        missing=[k for k in required if k not in row or row[k] is None or row[k]==""]
+        if missing:
+            for k in missing:ev["missing_fields"][k]+=1
+            reject("missing_field");continue
+        if row.get("date_tz")!="Europe/Rome":
+            reject("timezone");continue
+        if row.get("session_type")!=SESSION:
+            reject("session");continue
         zone=ZONES.get(re.sub(r"[^a-z]","",str(row.get("zone","")).lower()))
-        if not zone:continue
+        if not zone:
+            reject("zone");continue
         try:
             if kind=="load":
-                t=_timestamp({"date":row.get("reference_date"),"date_tz":row["date_tz"],
-                              "date_offset":row.get("offset")},15)
+                t=_timestamp({"date":row["reference_date"],"date_tz":row["date_tz"],
+                              "date_offset":row["offset"]},15)
             else:
-                t=stamp_local(row.get("reference_date"))
-                issue=stamp_local(row.get("prevision_date"))
+                t=stamp_local(row["reference_date"])
+                if t.astimezone(ROME).minute%15:
+                    reject("interval_alignment");continue
+        except (ValueError,TypeError,OverflowError):
+            reject("reference_timestamp");continue
+        if not start<=t<end:
+            reject("outside_window");continue
+        # Do not silently downgrade sparse subhourly responses to hourly.
+        seen_times.add(t)
+        minute=str(t.astimezone(ROME).minute)
+        ev["minute_counts"][minute]+=1
+        if kind=="wind":
+            try:
+                issue=stamp_local(row["prevision_date"])
                 pub=date.fromisoformat(row["publication_date"])
-                if issue>acquired or pub>acquired.astimezone(ROME).date() or issue>t:
-                    continue
-            if not start<=t<end:continue
+            except (ValueError,TypeError,OverflowError):
+                reject("publication_timestamp");continue
+            if issue>acquired or pub>acquired.astimezone(ROME).date() or issue>t:
+                reject("future_issue_or_publication");continue
+        try:
             value=number(row["load_MW"])
-            if value is None:continue
-        except (ValueError,KeyError,TypeError,SourceSchemaError):
-            continue
+            if value is None:
+                reject("missing_value");continue
+        except (ValueError,TypeError,ArithmeticError):
+            reject("invalid_value");continue
         key=(t,zone)
-        # Without a single authenticated run identifier, conflicting values are excluded.
         if key in hourly and hourly[key]!=value:invalid.add(key)
         hourly[key]=value
     for key in invalid:hourly.pop(key,None)
+    ev["conflicting_slots"]=len(invalid)
+    ev["accepted_zone_slots"]=len(hourly)
     out=[]
     for day in pd.date_range(first,last):
         d=day.date()
         a,b=_start(d),_start(d+timedelta(days=1))
-        for minutes in (15,60):
-            slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
-            in_day={t for t,z in hourly if a<=t<b}
-            if in_day!=set(slots):continue
-            if not all((t,z) in hourly for t in slots for z in REQUIRED):continue
-            val=sum(hourly[t,z] for t in slots for z in REQUIRED)*minutes/60000
-            out.append({"day":d.isoformat(),"metric":kind,"gwh":float(val),"slots":len(slots),"minutes":minutes})
-            break
+        minutes=15 if any(t.astimezone(ROME).minute for t in seen_times if a<=t<b) else 60
+        slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
+        in_day={t for t,z in hourly if a<=t<b}
+        by_zone={z:sum((t,z) in hourly for t in slots) for z in sorted(REQUIRED)}
+        coverage={"day":str(d),"minutes":minutes,"expected_slots_per_zone":len(slots),
+                  "valid_slots_by_zone":by_zone,"complete":False}
+        ev["days"].append(coverage)
+        if in_day!=set(slots) or any(n!=len(slots) for n in by_zone.values()):continue
+        val=sum(hourly[t,z] for t in slots for z in REQUIRED)*minutes/60000
+        out.append({"day":d.isoformat(),"metric":kind,"gwh":float(val),"slots":len(slots),"minutes":minutes})
+        coverage["complete"]=True
     return out
-
 
 def validate(batch):
     if set(batch)!={"acquired","first","last","rows","session"} or batch["session"]!=SESSION:
@@ -138,21 +187,28 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
     rows=[];notes=[]
     for kind,url in (("load",LOAD),("wind",WIND)):
         service="Load Forecast" if kind=="load" else "Wind Production Forecast"
+        evidence={}
+        response_ok=False
         try:
             payload=_json_request("GET",url,params=params,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
-            part=parse(payload,kind,first,last,clock())
-            if not part:notes.append(kind+": copertura zonale/oraria incompleta")
+            response_ok=True
+            part=parse(payload,kind,first,last,clock(),evidence=evidence)
+            if len(part)!=(last-first).days+1:notes.append(kind+": copertura zonale/temporale incompleta")
             rows.extend(part)
             diagnostics[service]=service_diagnostic(service,now,outcome="acquired" if len(part)==(last-first).days+1 else "partial")
         except (SourceUnavailable,SourceSchemaError) as error:
             notes.append(kind+": "+str(error))
             diagnostics[service]=service_diagnostic(service,now,error=error,outcome="deferred" if getattr(error,"diagnostic_code",None)=="deferred" else "failed")
+            if response_ok:diagnostics[service]["http_status"]=200
+            if evidence:diagnostics[service]["forecast_diagnostic"]=evidence
             if isinstance(error,TernaHTTPError) and error.status in (401,429):
                 if kind=="load":diagnostics["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
                 break
         except (ValueError,TypeError,KeyError) as error:
             notes.append(kind+": fonte non validabile")
             diagnostics[service]=service_diagnostic(service,now,error=error,outcome="failed")
+            if response_ok:diagnostics[service]["http_status"]=200
+        if evidence:diagnostics[service]["forecast_diagnostic"]=evidence
     if not rows:
         raise TernaBatchError(notes,diagnostics)
     return validate({"acquired":clock().isoformat(),"first":str(first),"last":str(last),"session":SESSION,"rows":rows}),notes
