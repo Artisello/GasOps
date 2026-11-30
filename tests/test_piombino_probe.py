@@ -1,5 +1,4 @@
 from datetime import datetime,timezone,timedelta
-from types import SimpleNamespace
 import json
 
 import pytest
@@ -56,6 +55,7 @@ def test_catalog_mismatch_or_cached_catalog_prevents_requests(monkeypatch,setup)
     monkeypatch.setattr(p,"retrieve",lambda *a,**kw:pytest.fail("Unexpected data query"))
     catalog["rows"][0]["pointLabel"]="Wrong point"
     assert p.probe(store,network,DAY,now=NOW)["conclusion"]=="catalog_identity_unverified"
+    catalog["rows"][0]["pointLabel"]="PIOMBINO TERMINAL"
     catalog["cached"]=True
     assert p.probe(store,network,DAY,now=NOW)["conclusion"]=="catalog_identity_unverified"
 
@@ -81,3 +81,22 @@ def test_no_network_and_future_day_guard(monkeypatch,setup):
     assert report["services"]["Catalogo"]["outcome"]=="deferred"
     with pytest.raises(ValueError):
         p.probe(store,network,DAY+timedelta(days=1),now=NOW)
+
+
+@pytest.mark.parametrize("payload",[[],{"interruptions":[],"meta":[]},{"interruptions":[None],"meta":{"count":1,"total":1}}])
+def test_interruption_invalid_envelope_is_controlled(setup,payload):
+    network,_,_=setup
+    binding=next(b for b in verified_bindings(network) if b.point_direction==p.PIOMBINO)
+    with pytest.raises(public_data.SourceSchemaError):
+        p.parse_interruptions(json.dumps(payload),NOW,binding,DAY,DAY)
+
+
+def test_identical_interruptions_do_not_certify_coverage(setup):
+    network,_,_=setup
+    binding=next(b for b in verified_bindings(network) if b.point_direction==p.PIOMBINO)
+    event={"operatorKey":binding.operator_id,"pointKey":binding.external_id,"directionKey":binding.direction,
+           "unit":"kWh/d","value":0,"id":"fixture",
+           "periodFrom":str(DAY)+"T06:00:00+01:00","periodTo":str(DAY+timedelta(days=1))+"T06:00:00+01:00"}
+    result=p.parse_interruptions(json.dumps({"interruptions":[event,event],"meta":{"count":2,"total":2}}),
+                                 NOW,binding,DAY,DAY)
+    assert result["partial"] and result["duplicate_records"] and len(result["records"])==1
