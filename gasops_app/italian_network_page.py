@@ -541,7 +541,7 @@ def overview_panel():
         st.caption("Snapshot storico incluso · dati statici.")
     if not archive:
         from .terna_recovery_page import launch as recover_terna
-        recover_terna(force=refresh,current=chosen is None or chosen>=completed)
+        recover_terna(force=refresh,current=chosen is None or chosen>=completed,now=now)
     from .operational_snapshot import read_view,freeze,remember,KEY
     from .operational_reporting import project
     policy = system.policy()
