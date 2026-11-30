@@ -131,7 +131,7 @@ def _alsi_national_copies(store,now,first,last):
 
 
 def cached_sources(store,network,now,first,last,*,inventory_platform=None):
-    """Read only known cache keys, with existing parsers and an 8 MB budget."""
+    """Bounded known-key reads: 8 MB general and 2 MB national ALSI budget."""
     snapshots, inventories, interruptions, notices=[],[],[],[]
     if store is None:return snapshots,inventories,interruptions,notices
     bindings={} if inventory_platform else {b.point_direction:b for b in verified_bindings(network)}
