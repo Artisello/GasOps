@@ -653,6 +653,17 @@ def risk():
         return
     _credit(item)
     product = st.selectbox("Prodotto IGI", sorted({row["Product"] for row in item["rows"]}), key="gme_risk_product")
+    if _history_allowed():
+        from .risk_evt import diagnose
+        changes,expected=history.price_movements(st.session_state.get(history.STATE,{}),item["segment"],product,closed_gas_day(utc_now()))
+        with st.expander("EVT · storico IGI acquisito"):
+            st.caption(f"{len(changes)}/{expected} variazioni D−1 confrontabili · copie revisionabili, non vintage prospettici.")
+            buy=diagnose(changes,expected=expected)
+            sell=diagnose([-x for x in changes],expected=expected)
+            st.caption("Acquisto: "+buy["status"]+" · Vendita: "+sell["status"])
+            if buy["estimates"] or sell["estimates"]:
+                st.json({"buy":buy,"sell":sell},expanded=False)
+            else:st.caption("Nessuna stima EVT qualificata dai controlli esplorativi.")
     try:
         evt=price_evt(item,product)
         n=evt["observed_changes"]
