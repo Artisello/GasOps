@@ -51,3 +51,35 @@ def test_targeted_retry_budget_does_not_depend_on_general_coverage():
     assert len(tasks)==2 and all(a==b and refresh for _,_,_,a,b,refresh in tasks)
     assert not plan(None,saved,at,sources=("agsi",))
     assert not plan(None,saved,NOW+timedelta(hours=1),api_key="fixture",sources=("agsi",))
+
+
+def test_missing_net_and_older_discrepancies_remain_diagnostic_only():
+    saved={"attempts":{"agsi":{str(DAY-timedelta(days=i)):[NOW.isoformat(),True,True]
+                                for i in range(90)}}}
+    old=DAY-timedelta(days=8)
+    record(saved,result("726.90",day=old),[old],NOW)
+    record(saved,result(None),[DAY],NOW)
+    assert {r["latest"]["consistency"] for r in review(saved)["rows"]}=={"discrepancy","net_missing"}
+    assert not plan(None,saved,NOW+timedelta(hours=6),api_key="fixture",sources=("agsi",))
+
+
+def test_targeted_retry_respects_latest_day_publication_and_failure_recovery():
+    from gasops_app.publication_refresh import gie_publication_check
+    saved={"attempts":{"agsi":{str(DAY):[NOW.isoformat(),True,False]}}}
+    record(saved,result("726.90"),[DAY],NOW)
+    release=gie_publication_check(DAY)
+    assert not due(saved,release-timedelta(minutes=1),DAY,DAY)
+    assert due(saved,release,DAY,DAY)==(DAY,)
+    saved["attempts"]["agsi"][str(DAY)]=[NOW.isoformat(),False,False]
+    assert not due(saved,release,DAY,DAY)
+
+
+def test_targeted_revision_does_not_replace_regular_daily_refresh():
+    saved={"attempts":{"agsi":{str(DAY-timedelta(days=i)):[NOW.isoformat(),True,True]
+                                for i in range(90)}}}
+    record(saved,result("726.90"),[DAY],NOW)
+    at=NOW+timedelta(days=1)
+    tasks=plan(None,saved,at,api_key="fixture",sources=("agsi",))
+    closed=closed_gas_day(at)
+    assert any(first<=DAY<=last for _,_,_,first,last,_ in tasks)
+    assert all(closed-timedelta(days=6)<=first<=last<=closed for _,_,_,first,last,_ in tasks)
