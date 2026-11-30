@@ -19,6 +19,7 @@ from gasops_app import access, terna_power
 ])
 def test_session_credential_gate(monkeypatch, profile, address, identity, allowed):
     monkeypatch.setenv("GASOPS_PROFILE", profile)
+    monkeypatch.delenv("GASOPS_PRIVATE_NETWORK_CONFIRMED", raising=False)
     monkeypatch.setenv("GASOPS_APP_MODE", "workbench")
     monkeypatch.setattr(st, "get_option", lambda key: address)
     monkeypatch.setattr(access, "authorized_identity", lambda: identity)
@@ -50,3 +51,37 @@ def test_secrets_not_read_when_public(monkeypatch):
         def get(self, *args):
             raise AssertionError("Public session must not read Terna secrets")
     assert terna_power.session_credentials(ForbiddenSecrets()) == ("", "")
+
+
+@pytest.mark.parametrize("profile,confirmed,allowed", [
+    ("private_demo", "1", True),
+    ("private_demo", "0", False),
+    ("private_demo", "true", False),
+    ("private_demo", "", False),
+    ("public_demo", "1", False),
+    ("test", "1", False),
+    ("unknown", "1", False),
+    ("private_workbench", "1", False),
+])
+def test_shared_private_demo_no_individual_login(monkeypatch, profile, confirmed, allowed):
+    monkeypatch.setenv("GASOPS_PROFILE", profile)
+    monkeypatch.setenv("GASOPS_PRIVATE_NETWORK_CONFIRMED", confirmed)
+    monkeypatch.setattr(st, "get_option", lambda key: "0.0.0.0")
+    monkeypatch.setattr(access, "authorized_identity", lambda: False)
+    monkeypatch.setenv("GASOPS_TERNA_CLIENT_ID", "fixture-id")
+    monkeypatch.setenv("GASOPS_TERNA_CLIENT_SECRET", "fixture-secret")
+    assert access.terna_session_allowed() is allowed
+    assert terna_power.session_credentials() == (
+        ("fixture-id", "fixture-secret") if allowed else ("", "")
+    )
+
+
+def test_shared_demo_does_not_invoke_oidc_or_login(monkeypatch):
+    monkeypatch.setenv("GASOPS_PROFILE", "private_demo")
+    monkeypatch.setenv("GASOPS_PRIVATE_NETWORK_CONFIRMED", "1")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Shared private demo does not require user login")
+    monkeypatch.setattr(access, "authorized_identity", forbidden)
+    monkeypatch.setattr(st, "login", forbidden)
+    assert access.terna_session_allowed()
+    access.guard_application()
