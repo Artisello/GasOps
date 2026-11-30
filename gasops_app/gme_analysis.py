@@ -51,3 +51,32 @@ def price_backtest(snapshot, product):
             "train_days": len(train), "test_days": len(test),
             "covered_days": sum(lower <= move <= upper for move in test),
             "mae": sum(map(abs, test)) / len(test)}
+
+
+def price_evt(snapshot,product):
+    """Adverse daily price movements, not portfolio loss or trading advice."""
+    from math import isfinite
+    from .risk_evt import diagnose
+    if (snapshot["origin"]!="api" or snapshot["kind"]!="igi"
+        or snapshot["acquired"].utcoffset() is None
+        or snapshot["last"]>closed_gas_day(snapshot["acquired"])):
+        raise ValueError("Serve una serie IGI acquisita dall’API per giorni conclusi.")
+    series={}
+    for row in snapshot["rows"]:
+        if row["Product"]!=product:continue
+        day=date.fromisoformat(row["FlowDate"])
+        if not snapshot["first"]<=day<=snapshot["last"] or day in series:
+            raise ValueError("Giorno IGI duplicato o fuori intervallo.")
+        value=row["Price"]
+        if value is not None and not isfinite(float(value)):
+            raise ValueError("Prezzo IGI non finito.")
+        series[day]=None if value is None else float(value)
+    changes=[series[d]-series[d-timedelta(days=1)] for d in sorted(series)
+             if series[d] is not None and series.get(d-timedelta(days=1)) is not None]
+    expected=(snapshot["last"]-snapshot["first"]).days
+    return {"product":product,"unit":"EUR/MWh","expected_changes":expected,
+            "observed_changes":len(changes),"first":snapshot["first"].isoformat(),
+            "last":snapshot["last"].isoformat(),"source_sha256":snapshot.get("sha"),
+            "acquired":snapshot["acquired"].isoformat(),
+            "buy_price_increase":diagnose(changes),"sell_price_decrease":diagnose([-x for x in changes]),
+            "limitation":"Movimenti di prezzo IGI D−1, non perdite di portafoglio. Nessuna nuova acquisizione."}
