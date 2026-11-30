@@ -3,7 +3,7 @@ import streamlit as st
 from .models import utc_now
 from .session import database
 from .operational_sources_page import configured_key
-from .terna_power import credentials
+from .terna_power import session_credentials as credentials
 from .live_sources import refresh,STATUS,LABELS
 from .weather_source import enabled
 
