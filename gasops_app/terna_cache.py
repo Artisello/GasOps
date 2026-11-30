@@ -35,9 +35,7 @@ def complete(item,first,last):
         seen=set()
         for row in item["rows"]:
             key=(date.fromisoformat(row["gas_day"]),row["metric"])
-            if key not in expected:
-                if row["metric"]=="load_forecast":
-                    continue
+            if key not in expected and not (row["metric"]=="load_forecast" and first<=key[0]<=last):
                 return False
             if key in seen or row["valid_slots"]!=row["expected_slots"] or row["expected_slots"] not in expected_slot_counts(*key):
                 return False
@@ -45,7 +43,7 @@ def complete(item,first,last):
             if value is None or isinstance(value,bool) or not isfinite(value) or value<0:
                 return False
             seen.add(key)
-        return seen==expected
+        return expected<=seen
     except (KeyError,TypeError,ValueError,AttributeError,ArithmeticError):
         return False
 
