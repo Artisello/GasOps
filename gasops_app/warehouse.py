@@ -13,7 +13,7 @@ import sqlite3
 
 import requests
 
-from .mase_archive import REPORTS, report_rows, read_report, PUBLISHER
+from .mase_archive import REPORTS, REPORT_VINTAGES, report_rows, read_report, PUBLISHER
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_BYTES = 20 * 1024 * 1024
@@ -26,7 +26,7 @@ LICENSE = "https://creativecommons.org/licenses/by/4.0/"
 SOURCES = {
     JRC: ("Joint Research Centre (Zaccarelli, Giaccaria, Feofilovs, Bolado-Lavín)", JRC_URL),
     MASE: ("MASE – UNMIG", MASE_URL),
-    **{key: (PUBLISHER, report.url) for key, report in REPORTS.items()},
+    **{key: (PUBLISHER, report.url) for key, report in REPORT_VINTAGES.items()},
 }
 FIELDS = {"TOT": "demand", "IND": "industry", "GPP": "power", "DIS": "distribution"}
 SCHEMA = """
@@ -139,9 +139,9 @@ class Warehouse:
         publisher, url = SOURCES[source]
         if source == JRC:
             rows, status, file_ref = jrc_rows(raw), "validated", "data/jrc/IT.v1.1.csv"
-        elif source in REPORTS:
+        elif source in REPORT_VINTAGES:
             rows = report_rows(source, raw)
-            status, file_ref = "validated", "data/mase/" + REPORTS[source].filename
+            status, file_ref = "validated", "data/mase/" + REPORT_VINTAGES[source].filename
         else:
             inspect_csv(raw)
             rows, status, file_ref = [], "raw_pending", MASE_CSV
