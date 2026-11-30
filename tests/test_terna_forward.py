@@ -118,3 +118,95 @@ def test_acquire_retains_http_200_schema_failure_and_other_valid_service(monkeyp
     assert evidence["Wind Production Forecast"]["http_status"]==200
     assert evidence["Wind Production Forecast"]["forecast_diagnostic"]["schema"]=="missing_or_invalid_array"
     assert evidence["Load Forecast"]["forecast_diagnostic"]["days"][0]["complete"]
+
+
+def civil_load(day=DAY,days=1):
+    """Match the live 672-row response: seven zones, 96 civil slots."""
+    from gasops_app.data import ROME
+    from datetime import time
+    start=datetime.combine(day,time.min,ROME).astimezone(timezone.utc)
+    end=datetime.combine(day+timedelta(days=days),time.min,ROME).astimezone(timezone.utc)
+    rows=[]
+    for t in pd.date_range(start,end,freq="15min",inclusive="left"):
+        local=t.astimezone(ROME)
+        for zone in sorted(REQUIRED):
+            rows.append({"reference_date":local.strftime("%Y-%m-%d %H:%M:%S"),
+                "offset":local.isoformat()[-6:],"date_tz":"Europe/Rome",
+                "session_type":"MSD1","zone":zone,"load_MW":"1000"})
+    return {"result":{"status":"Completed"},"forecast_load":rows}
+
+
+def test_civil_day_is_not_complete_gas_day():
+    from gasops_app.terna_forward import missing_next_civil_tail
+    evidence={}
+    assert parse(civil_load(),"load",DAY,DAY,NOW,evidence=evidence)==[]
+    assert evidence["received"]==672
+    assert evidence["rejected_by_reason"]=={"outside_window":168}
+    assert evidence["civil_days"][0]["complete"]
+    day=evidence["days"][0]
+    assert set(day["valid_slots_by_zone"].values())=={72}
+    assert set(day["next_civil_day_valid_by_zone"].values())=={0}
+    assert missing_next_civil_tail(evidence,DAY)
+
+
+def test_manual_extension_requires_complete_replacement_not_splicing(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    calls=[]
+    def request(method,url,**kw):
+        calls.append((url,kw["params"]["dateTo"]))
+        if url==f.WIND:return payload("wind")
+        return civil_load(days=2 if kw["params"]["dateTo"]=="21/11/2026" else 1)
+    monkeypatch.setattr(f,"_json_request",request)
+    diagnostics={}
+    batch,notes=f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW,
+                          service_records=diagnostics,extend_boundary=True)
+    assert calls==[(f.LOAD,"20/11/2026"),(f.LOAD,"21/11/2026"),(f.WIND,"20/11/2026")]
+    assert len(batch["rows"])==2 and not notes
+    assert next(r for r in batch["rows"] if r["metric"]=="load")["gwh"]==168
+    assert diagnostics["Load Forecast"]["forecast_diagnostic"]["boundary_retry"]["outcome"]=="complete"
+    calls.clear()
+    batch,notes=f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW)
+    assert len(calls)==2 and len(batch["rows"])==1 and notes
+
+
+def test_incomplete_extended_response_not_combined(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    def request(method,url,**kw):
+        if url==f.WIND:return payload("wind")
+        if kw["params"]["dateTo"]=="20/11/2026":return civil_load()
+        return civil_load(DAY+timedelta(days=1))
+    monkeypatch.setattr(f,"_json_request",request)
+    evidence={}
+    batch,_=f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW,
+                      service_records=evidence,extend_boundary=True)
+    assert [r["metric"] for r in batch["rows"]]==["wind"]
+    assert evidence["Load Forecast"]["forecast_diagnostic"]["boundary_retry"]["outcome"]=="incomplete"
+
+
+def test_alternate_wind_envelope_requires_exact_documented_record_contract():
+    p=payload("wind")
+    p["unexpected_envelope"]=p.pop("forecast_load")
+    evidence={}
+    result=parse(p,"wind",DAY,DAY,NOW,evidence=evidence)
+    assert result[0]["gwh"]==pytest.approx(16.8)
+    assert evidence["schema"]=="alternate_array_documented_records"
+    assert "unexpected_envelope" not in repr(evidence)
+    p["unexpected_envelope"][0].pop("load_MW")
+    p["unexpected_envelope"][0]["wind_MW"]="100"
+    evidence={}
+    with pytest.raises(ValueError):parse(p,"wind",DAY,DAY,NOW,evidence=evidence)
+    assert evidence["alternate_known_field_counts"]["wind_MW"]==1
+    assert evidence["schema"]=="missing_or_invalid_array"
+
+
+def test_missing_value_subhour_does_not_downgrade_forecast_grid():
+    p=payload("load")
+    r=dict(p["forecast_load"][0],reference_date="2026-11-19 06:15:00")
+    r.pop("load_MW")
+    p["forecast_load"].append(r)
+    evidence={}
+    assert parse(p,"load",DAY,DAY,NOW,evidence=evidence)==[]
+    assert evidence["days"][0]["minutes"]==15
+    assert evidence["missing_fields"]["load_MW"]==1
