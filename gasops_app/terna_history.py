@@ -7,7 +7,7 @@ import argparse,json,math,os,sqlite3,time
 
 from .data import ROME,ROOT
 from .models import utc_now
-from .terna_power import credentials,load_power,latest_day,SOURCES
+from .terna_power import credentials,load_power,latest_day,SOURCES,expected_slot_counts
 from .public_data import SourceUnavailable
 
 STATE="terna_history_v1"
@@ -49,10 +49,8 @@ def validate(batch):
             raise ValueError("Giorno/metrica duplicato o non valido")
         seen.add(key)
         value=row["gwh"]
-        a=datetime.combine(day,datetime.min.time().replace(hour=6),ROME).astimezone(UTC)
-        b=datetime.combine(day+timedelta(days=1),datetime.min.time().replace(hour=6),ROME).astimezone(UTC)
-        expected=int((b-a).total_seconds()//(900 if metric=="load" else 3600))
-        if type(row["slots"]) is not int or row["slots"]!=expected or type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=1e9:
+        expected=expected_slot_counts(day,metric)
+        if type(row["slots"]) is not int or row["slots"] not in expected or type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=1e9:
             raise ValueError("Valore o copertura non validi")
     return batch
 
