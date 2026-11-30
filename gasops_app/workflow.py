@@ -132,6 +132,7 @@ def run_workflow(
     market_only: bool = False,
     source_requirements=(),
     essential: bool = False,
+    briefing_day=None,
 ) -> Run:
     question = question.strip()[:600] or DAILY_BRIEFING
     defaults = plan(question, full)
@@ -152,7 +153,8 @@ def run_workflow(
         question=question, source=context.bundle.origin, input_sha256=context.bundle.fingerprint,
         assumptions={**assumptions.model_dump(mode="json"), "pdf_sha256": editions,
                      "public_operational_context":public_context or {}, "full_briefing":full,"essential_briefing":essential,
-                     "source_period":context.facts.get("period"),"assistant_source_requirements":list(source_requirements)},
+                     "source_period":context.facts.get("period"),"assistant_source_requirements":list(source_requirements),
+                     **({"briefing_gas_day":briefing_day.isoformat()} if full and briefing_day is not None else {})},
     )
     required = {call.agent for call in defaults} if market_only or essential else set(Agent) if full else {call.agent for call in defaults} if len(defaults) == len(Agent) else set()
     tools=catalog(context, library, assumptions)
