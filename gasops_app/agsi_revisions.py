@@ -8,6 +8,9 @@ RETRY=timedelta(hours=6)
 MAX_EXTRA=2
 DAYS=14
 UNRESOLVED={"discrepancy","precision_conflict","net_missing","gross_missing"}
+# Missing measures belong to normal coverage/publication recovery, not
+# arithmetic revision recovery. Keep them visible in the diagnostic journal.
+TARGETED={"discrepancy","precision_conflict"}
 
 
 def record(saved,result,days,now):
@@ -42,8 +45,12 @@ def due(saved,now,first,last):
         from datetime import date
         d=date.fromisoformat(day)
         if not max(first,closed-timedelta(days=DAYS-1))<=d<=min(last,closed) or not editions:continue
-        if editions[-1]["consistency"] not in UNRESOLVED:continue
+        if editions[-1]["consistency"] not in TARGETED:continue
         attempt=saved.get("attempts",{}).get("agsi",{}).get(day)
+        if attempt and not attempt[1]:continue  # Ordinary failure recovery owns this day.
+        if attempt and len(attempt)>=3 and not attempt[2] and d==closed:
+            from .publication_refresh import gie_publication_check
+            if now<gie_publication_check(d):continue
         at=timestamp(attempt[0]) if attempt else timestamp(editions[-1]["retrieved_at"])
         if at is not None and now-at>=RETRY:candidates.append((at,d))
     return tuple(d for _,d in sorted(candidates)[:MAX_EXTRA])
