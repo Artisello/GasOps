@@ -22,3 +22,16 @@ For same-day comparison add --baseline-snapshot and --baseline-priorities. Both 
 Use latest closed gas day and, separately, same historical days 26 and 27 for comparison. After the ordinary application acquisition cycles complete, download both files from the same view without changing day or triggering refresh between them. Prefer a fresh capture that exposes P7.2 selected feature markers (not proof of deployed SHA). Also obtain production candidate and public Snam native report only when authorized; never upload private GME/PDR data. Optional separate reviewer pilot in p6_acceptance is still needed for accuracy/time saving.
 
 Audit checks IDs, exact embedded priorities, coverage, dated components, count consistency, no unsupported national reconciliation/event totals/linepack/commercial imbalance, preliminary vs strict lane, revision and source summaries. Report contains only aggregate counts, selected provenance markers and file SHA-256, not raw measurements or free text. Selected feature markers do not attest every P7.2 change; missing markers indicate not evidenced by this export, not necessarily absent code. No provider/API access, independent truth labels, deployment SHA authentication or operational certification. No required coverage threshold chosen without live evidence. CI tests synthetic; local CLI validation and fresh deployment evidence required before declaring P7.2 operationally accepted.
+
+
+## P0.16 single-capture alternative
+
+From the system status view, open Dati, periodi e copertura and download "Scarica verifica fonti (stato + priorità)". The single file contains both objects from the same frozen capture. Use:
+
+```bash
+python -m scripts.p7_source_acceptance --sha "$(git rev-parse HEAD)" \
+  --bundle /local/igor-source-acceptance.json \
+  --output /local/p7-source-acceptance.json
+```
+
+The two-file mode is unchanged. The new core_source_review reports ten adapter-defined windows independently, with explicit missing, partial, stale, failed and unresolved-attempt blockers. Passing a window does not authenticate its contents or certify a source. The GME local-only check, MASE production evidence and MSD1 forecast gates are separate, not included in the denominator. The evaluator does not call APIs.
