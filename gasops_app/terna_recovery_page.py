@@ -1,15 +1,13 @@
 """Private session acquisition UI; no background shared cache for Terna."""
 import streamlit as st
 from . import terna_recovery as recovery
-from .access import profile,PRIVATE_DEMO,private_access
+from .access import terna_session_allowed
 from .models import utc_now
-from .terna_power import credentials
+from .terna_power import session_credentials as credentials
 
 
 def permitted():
-    # The demo layout alone is not permission for a shared deployment.
-    return private_access() or (profile()==PRIVATE_DEMO and
-                                st.get_option("server.address") in ("127.0.0.1","::1"))
+    return terna_session_allowed()
 
 
 def _gate(code,at=None):
