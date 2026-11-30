@@ -160,12 +160,14 @@ def catalog(state,now):
                 origin,zip(q.target.dt.date,q[k]))
     attempt("Annuali Jarvis",annual)
     def power():
+        from .terna_power import quantity_usable
         hist=merge([],state.get("terna_history_v1",[]))
         by={}
         for b in hist:
             acquired=stamp(b["acquired_at"])
             if acquired>now:continue
             for row in b["rows"]:
+                if not quantity_usable(row):continue
                 key=(row["day"],row["metric"])
                 old=by.get(key)
                 if old is None or acquired>old[0]:
@@ -179,7 +181,7 @@ def catalog(state,now):
                 acquired=stamp(p["acquired"])
                 if acquired<=now:
                     for r in p["rows"]:
-                        if r["metric"] in METRICS and r["gwh"] is not None and r["valid_slots"]==r["expected_slots"] and r["expected_slots"]>0:
+                        if quantity_usable(r) and r["metric"] in METRICS and r["gwh"] is not None and r["valid_slots"]==r["expected_slots"] and r["expected_slots"]>0:
                             key=(r["gas_day"],r["metric"])
                             if key not in by:by[key]=(acquired,set(),set())
                             by[key][1].add(float(r["gwh"]))

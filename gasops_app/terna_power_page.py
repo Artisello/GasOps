@@ -218,8 +218,13 @@ def _daily():
     st.caption(f"Periodo acquisito: {day_label(power['first'])} – {day_label(power['last'])} · {acquisition_label(power['acquired'])}")
     if power["warning"]:
         st.warning(power["warning"])
+    from .terna_power import quantity_usable
     frame=pd.DataFrame(power["rows"])
-    frame["gwh"]=pd.to_numeric(frame.gwh,errors="coerce")
+    usable=frame.apply(lambda r:quantity_usable(r.to_dict()),axis=1)
+    if not usable.all():
+        st.warning("Generazione quartoraria sospesa: unità per intervallo da confermare. Copertura temporale distinta dalla validità quantitativa.")
+    frame["quantity_status"]=usable.map({True:"usable",False:"unverified_quarter_hour_basis"})
+    frame["gwh"]=pd.to_numeric(frame.gwh,errors="coerce").where(usable)
     chart=frame.pivot(index="gas_day",columns="metric",values="gwh").sort_index().rename(columns=LABELS)
     complete=frame[frame["gwh"].notna() & (frame["valid_slots"]==frame["expected_slots"])]
     cards=[]

@@ -92,6 +92,7 @@ def verify(state,client,secret,now):
             "scope":"Italy electricity; experimental gas-day aggregation",
             "oauth":oauth,"services":services,"duration_seconds":round(monotonic()-started,2),
             "coverage_passed":all(r["valid"]==r["expected"] and r["http_status"]==200 and r["outcome"] in ("acquired","partial") for r in services.values()),
-            "operational_certification":False}
+            "operational_certification":False,
+            "quantity_diagnostic":power.quantity_diagnostic((item or {}).get("rows",[]))}
     state[STATE]=report
     return report

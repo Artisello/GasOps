@@ -78,6 +78,8 @@ def _probe(client, secret, service, *, now=None, token=None):
                             and isfinite(rows[0]["gwh"]) and rows[0]["gwh"] >= 0)
                 total = 1
             result["coverage"] = {"day": str(day), "valid": valid, "expected": total}
+            if observed and kind=="generation":
+                result["quantity_diagnostic"]=power.quantity_diagnostic(rows)
             result["detail"] = "Copertura validata." if valid == total else "Accesso riuscito; copertura incompleta."
         except (ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
             result["detail"] = "Accesso riuscito; schema o copertura non validabile."

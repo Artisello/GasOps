@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from .data import ROME
 from .terna_history import batch_id,stamp,merge
+from .terna_power import quantity_usable
 from .snam_forecast import FEATURES,EXTRA_FIELDS,samples,MIN_TRAIN,MIN_TEST,HOLDOUT
 from .snam_reliability import fit
 
@@ -23,7 +24,7 @@ def join_power(d,batches,asof,*,strict,load):
         if local>asof:continue
         by={}
         for r in batch["rows"]:
-            if r["metric"] in metrics:
+            if quantity_usable(r) and r["metric"] in metrics:
                 by.setdefault(r["day"],{})[r["metric"]]=r["gwh"]
         for day,values in by.items():
             if set(values)==set(metrics):

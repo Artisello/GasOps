@@ -224,6 +224,7 @@ def export_csv(rows):
 
 def latest_power_scores(saved,now):
     """Complete observed electricity days only; no mixing fuel and electricity."""
+    from .terna_power import quantity_usable
     power=saved.get("power") if saved else None
     if not power:
         return []
@@ -238,7 +239,7 @@ def latest_power_scores(saved,now):
                               ("load","terna_load_day","Fabbisogno elettrico")):
         candidates=[]
         for row in power["rows"]:
-            if row["metric"]!=metric:
+            if row["metric"]!=metric or not quantity_usable(row):
                 continue
             day=date.fromisoformat(row["gas_day"])
             value=finite(row["gwh"])

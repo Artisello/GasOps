@@ -531,7 +531,7 @@ def _terna_attempt(state,metric):
 
 def _terna(state,now,metric):
     from .live_sources import STATUS
-    from .terna_power import latest_day,PREVIOUS_POWER
+    from .terna_power import latest_day,PREVIOUS_POWER,quantity_usable
     scoped=_terna_attempt(state,metric)
     attempt=scoped or state.get(STATUS,{}).get("sources",{}).get("terna")
     end=latest_day(now); expected=dates(end)
@@ -549,7 +549,7 @@ def _terna(state,now,metric):
             if acquired>now:continue
             values={}
             for r in candidate["rows"]:
-                if r["metric"]==metric and r["expected_slots"]>0 and r["valid_slots"]==r["expected_slots"] and finite(r["gwh"]):
+                if quantity_usable(r) and r["metric"]==metric and r["expected_slots"]>0 and r["valid_slots"]==r["expected_slots"] and finite(r["gwh"]):
                     d=date.fromisoformat(r["gas_day"])
                     if d not in expected:continue
                     if d in values and values[d]!=r["gwh"]:raise ValueError("Serie Terna discordante.")
@@ -562,7 +562,7 @@ def _terna(state,now,metric):
     return row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
                vals,expected,now,acquired=item["acquired"] if item else None,
                review=bool(not scoped and item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
-               attempt=attempt,period_limit=end,note="Solo giorni con tutti gli intervalli; ultimo giorno atteso D−2; aggregazione gas-day sperimentale")
+               attempt=attempt,period_limit=end,note="Solo giorni con tutti gli intervalli; ultimo giorno atteso D−2; aggregazione gas-day sperimentale; generazione quartoraria esclusa fino a conferma quantitativa")
 
 
 def _acer(state,now):
