@@ -71,3 +71,21 @@ def test_cache_read_view_is_one_database_revision(tmp_path):
         assert view.cached_exact_batch(["window:a"])["window:a"][1]=="old"
         assert not hasattr(view,"cache")
     assert store.cached("window:a")[1]=="new edition"
+
+
+def test_d2_overview_reused_by_ai_and_morning_report():
+    from gasops_app.gas_calendar import briefing_gas_day
+    from gasops_app.morning_briefing import build
+    day=briefing_gas_day(NOW)
+    network=load_network_assets()
+    policy=StatusPolicy()
+    current=freeze(build_status(network,(),{},NOW,gas_day=day),NOW,"live_cache",policy)
+    previous=freeze(build_status(network,(),{},NOW,gas_day=day-timedelta(days=1)),NOW,"live_cache",policy)
+    projection=project(current,previous,NOW,target_day=day)
+    state={}
+    remember(state,current,projection)
+    run=SimpleNamespace(source=SimpleNamespace(kind=Kind.LIVE,archive=False))
+    assert capture(run,None,state,NOW+timedelta(minutes=1),target_day=day)==projection
+    local=build(projection,NOW+timedelta(minutes=1),target_day=day)
+    assert local["snapshot_id"]==projection["snapshot_id"] and local["gas_day"]==day.isoformat()
+    assert reusable(state,DAY,NOW) is None
