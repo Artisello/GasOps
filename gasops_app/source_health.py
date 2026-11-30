@@ -338,6 +338,8 @@ def _inventory(state,now,platform,field,name):
         vals=_values(f.set_index("gas_day"),field) if field in f else {}
         if "review" in f:review=bool(f.loc[f.gas_day.isin(expected),"review"].any())
     diagnostic=r.get("refresh_diagnostic",{}) if r else {}
+    if platform=="ALSI" and not diagnostic:
+        diagnostic=state.get("operational_acquisition",{}).get("connections",{}).get("alsi",{})
     if diagnostic.get("at") and (not attempt or diagnostic["at"]>=attempt["at"]):
         attempt={"at":diagnostic["at"],"status":"Da aggiornare" if diagnostic.get("failed") else
                  "Da verificare" if diagnostic.get("partial") else "Acquisito"}
@@ -377,6 +379,12 @@ def _inventory(state,now,platform,field,name):
                                 "unresolved_failed_days":sum(not v[1] for d,v in state.get("operational_acquisition",{}).get("attempts",{}).get("agsi",{}).items() if d in {x.isoformat() for x in expected})}
             result["note"]+=" · Recupero AGSI+ a finestre ridotte"
         result["note"]+=" · Erogazione "+str(metrics["withdrawal"]["available"])+"/"+str(len(expected))+" · iniezione "+str(metrics["injection"]["available"])+"/"+str(len(expected))
+    if platform=="ALSI":
+        recovery=state.get("operational_acquisition",{}).get("alsi_recovery",{})
+        if recovery.get("active") is True:
+            result["recovery"]={"active":True,"window_days":1 if recovery.get("window_days")==1 else 7,
+                                "max_requests_per_cycle":2}
+            result["note"]+=" · Recupero ALSI a finestre ridotte"
     result["refresh_outcome"]=diagnostic.get("outcome")
     from .public_data import DIAGNOSTIC_CODES, safe_http_status
     code=diagnostic.get("reason_code") or (r or {}).get("refresh_reason_code")
@@ -499,6 +507,15 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
         elif key in ("terna","acer"):
             at=state.get("terna_power_attempt_v1" if key=="terna" else "acer_lng_attempt_v1")
             if at:records.append(("dedicated_view_request",{"at":at,"outcome":"completed_unverified"}))
+        if key=="terna":
+            from .terna_recovery import ATTEMPTS,GATE,GATE_STATES
+            if not _terna_attempt(state,"Thermal" if name.endswith("termica") else "load"):
+                records.append(("terna_background",state.get(ATTEMPTS,{}).get("power")))
+            gate=state.get(GATE,{})
+            from .freshness import timestamp
+            gate_at=timestamp(gate.get("at"))
+            if gate.get("state") in GATE_STATES and gate_at is not None and gate_at<=now:
+                rows[-1]["recovery_gate"]={"state":gate["state"],"at":gate_at.isoformat()}
         if key=="weather":
             from .weather_source import STATE
             weather=state.get(STATE,{})
