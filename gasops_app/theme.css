@@ -423,3 +423,27 @@ div[data-testid="stVerticalBlockBorderWrapper"] {border-color:var(--gas-border);
   gap:var(--gas-space-2);
 }
 .stApp :is(.st-key-network_home_detail,.st-key-network_detail) h3 {padding-block:0;line-height:1.35;}
+
+/* Point identity is a separate, readable block. */
+.stApp :is(.st-key-network_point_heading_overview,.st-key-network_point_heading_full) {
+  gap:0.45rem;
+  padding-bottom:0.35rem;
+}
+.stApp :is(.st-key-network_point_heading_overview,.st-key-network_point_heading_full) h3 {
+  line-height:1.4;
+  padding-bottom:0.35rem;
+  overflow-wrap:anywhere;
+}
+.stApp :is(.st-key-network_point_heading_overview,.st-key-network_point_heading_full) [data-testid="stCaptionContainer"] {
+  margin-top:0.2rem;
+  line-height:1.45;
+}
+.stApp :is(.st-key-network_home_point_data,.st-key-network_point_data) [data-testid="stMetricDelta"] {
+  max-width:100%;
+  white-space:normal;
+}
+.stApp :is(.st-key-network_home_point_data,.st-key-network_point_data) [data-testid="stMetricDelta"] :is(div,span) {
+  white-space:normal;
+  overflow-wrap:anywhere;
+  text-overflow:clip;
+}

@@ -406,7 +406,7 @@ def _operational_summary(network, item, info, *, compact=False, paired=None):
         if paired is None:
             flow_col,util_col=st.columns([1.3,1]) if compact else (st,None)
             flow_col.metric("Flusso fisico",numero(flow,1)+" GWh/d",
-                      delta=(f"{numero(delta,1)} GWh/d vs giorno precedente" if delta is not None else None),delta_color="off")
+                      delta=(f"{numero(delta,1)} GWh/d · D−1" if delta is not None else None),delta_color="off")
             if compact and info["utilization_pct"] is not None:
                 util_col.metric("Utilizzo capacità",numero(info["utilization_pct"],1)+"%",
                     help="Flusso / capacità tecnica firm, con unità e intervalli confrontabili sul giorno gas.")
@@ -495,6 +495,11 @@ def _window_context(network, bundled, state, now, store, first, last, archive):
         interruptions=(bundled_interruptions(),) if archive else ())
 
 
+def overview_default_day(now):
+    """Calendar D−2 in Italy, independent of coverage and the 06:00 rollover."""
+    return min(now.astimezone(ROME).date()-timedelta(days=2),_last_completed(now))
+
+
 def _automatic_day():
     from .system_status_page import REQUESTED_DAY
     st.session_state.pop(REQUESTED_DAY,None)
@@ -515,7 +520,7 @@ def _source_controls(connections, *, gie, overview=False):
         connection_status(connections,gie=gie)
         st.checkbox("Consulta lo snapshot storico",key=widget,on_change=_archive_changed,args=(widget,))
         if overview:
-            st.button("Ultimo giorno coperto",key="ops_default_day",on_click=_automatic_day)
+            st.button("Data predefinita",key="ops_default_day",on_click=_automatic_day,help="Vista live: D−2 rispetto a oggi; snapshot: ultimo giorno coperto.")
             return st.button("Aggiorna fonti",key="ops_refresh_overview")
     return False
 
@@ -535,7 +540,8 @@ def overview_panel():
     map_slot = st.container()
     refresh = _source_controls(connections,gie=bool(api_key),overview=True)
     archive = st.session_state.get(ARCHIVE_KEY,False)
-    anchor = min(chosen or (max(s.last for s in bundled) if archive else completed),completed)
+    target = chosen if chosen is not None else (None if archive else overview_default_day(now))
+    anchor = min(target or max(s.last for s in bundled),completed)
     job = None
     if archive:
         st.caption("Snapshot storico incluso · dati statici.")
@@ -552,8 +558,8 @@ def overview_panel():
         context = _window_context(network,bundled,st.session_state,now,view,anchor-timedelta(days=34),anchor,archive)
         data = {} if archive else dict(st.session_state,operational_acquisition=acquisition.journal(view))
         snapshots = context["snapshots"]
-        state = _status_state(context,data,now,chosen,all_srg=not archive)
-        status = build_status(network,snapshots,state,now,gas_day=chosen,
+        state = _status_state(context,data,now,target,all_srg=not archive)
+        status = build_status(network,snapshots,state,now,gas_day=target,
                               interruptions=context["interruptions"],policy=policy,health_store=view if chosen is not None else None)
         if chosen is None and not archive:
             from .gas_data import event_context_for_day
@@ -926,8 +932,9 @@ def _node_catalog_audit(network,saved,store,archive):
 
 
 def _detail(network, item, observations, snapshots, direction, events, first, last, saved, *, mode="full", info=None, attention=(), displayed=None, reading="SYSTEM"):
-    st.subheader(display_name(item.name))
-    st.caption(" · ".join(filter(None,[CATEGORIES[item.category],item.operator,*item.regions])))
+    with st.container(key="network_point_heading_"+mode):
+        st.subheader(display_name(item.name))
+        st.caption(" · ".join(filter(None,[CATEGORIES[item.category],item.operator,*item.regions])))
     from .italian_network_map import direction_label
     structural = direction_label(verified_bindings(network,item.id))
     if structural:
