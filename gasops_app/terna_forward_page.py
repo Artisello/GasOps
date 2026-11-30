@@ -34,6 +34,7 @@ def panel():
         first=a.date_input("Dal giorno gas",value=today,min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
         last=b.date_input("Al giorno gas",value=today+timedelta(days=1),min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
         st.caption("Seleziona fino a 7 giorni, orizzonte massimo D+2.")
+        extend=st.checkbox("Recupera le ore 00–06 mancanti se disponibile",value=True,help="Al massimo una richiesta aggiuntiva al Load Forecast, solo se è verificata una giornata civile completa e manca l’intera coda del giorno gas.")
         clicked=st.form_submit_button("Aggiorna previsioni Terna",disabled=not bool(client and secret))
     if not client or not secret:st.caption("Configura le credenziali Terna sul server; puoi comunque ripristinare un archivio.")
     if clicked:
@@ -46,7 +47,7 @@ def panel():
             records={}
             try:
                 with st.spinner("Terna · acquisizione delle previsioni…"):
-                    batch,notes=acquire(client,secret,first,last,now,service_records=records)
+                    batch,notes=acquire(client,secret,first,last,now,service_records=records,extend_boundary=extend)
                     st.session_state[STATE]=merge(st.session_state.get(STATE,[]),[batch],utc_now())
                 if notes:st.caption(" · ".join(notes))
             except (SourceUnavailable,SourceSchemaError) as error:
@@ -65,11 +66,18 @@ def panel():
                     "Business ID":record.get("business_id")} for service,record in report["services"].items()],
                     hide_index=True,width="stretch")
             else:st.caption("Nessuna risposta di servizio registrata.")
+            for service,record in report["services"].items():
+                evidence=record.get("forecast_diagnostic",{})
+                if evidence.get("civil_days"):
+                    dates=[r["day"] for r in evidence["civil_days"] if r["complete"]]
+                    if dates:st.caption(service+" · giorni civili completi (00–24): "+", ".join(dates)+". Non equivalgono a giorni gas completi.")
+                if retry:=evidence.get("boundary_retry"):
+                    st.caption("Recupero confine giorno gas: "+{"complete":"completo","incomplete":"ancora incompleto","failed":"non riuscito"}.get(retry["outcome"],"non verificato"))
             st.download_button("Scarica diagnostica MSD1",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
                 "igor-terna-msd1-diagnostics.json","application/json",key="terna_forward_diagnostic_export",on_click="ignore")
     with st.expander("Archivio versionato"):
         f=st.file_uploader("Ripristina JSON dello storico previsionale",type=["json"],key="terna_forward_file")
-        st.caption("JSON pubblico · timestamp dichiarati, non autenticati.")
+        st.caption("Archivio locale autorizzato · timestamp dichiarati, non autenticati. Non redistribuire senza verificare i termini della fonte.")
         if st.button("Unisci archivio",disabled=f is None,key="terna_forward_import"):
             try:
                 if f.size>MAX_BYTES:raise ValueError("Archivio eccessivo")
