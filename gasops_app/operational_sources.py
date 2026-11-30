@@ -312,6 +312,11 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
         data = parser(text, acquired, scope=scope, first=first if ranged else None,
                       last=last if ranged else None, **kwargs)
         return {**data,"first":first,"last":last} if ranged else data
+    # Retain one prior exact-range ALSI response if a successful newer
+    # response omits days. Never overwrite the original provenance.
+    prior_raw=None
+    if not storage and scope=="IT" and ranged and store is not None:
+        prior_raw=store.cached_bounded(key,max_bytes=1_000_000)
     previous = None
     if store is not None and scope=="IT" and not ranged:
         from .gas_data import cached_national_inventory
@@ -334,6 +339,26 @@ def _load_inventory(store, api_key, platform, scope, now, refresh, first, last):
             return {**previous,"failed":True,"refresh_error":str(error),
                     "refresh_reason_code":detail["reason_code"],"refresh_http_status":detail["http_status"]}
         raise
+    if prior_raw and not result.get("cached") and not result.get("failed"):
+        try:
+            at=datetime.fromisoformat(prior_raw[0])
+            if at.utcoffset() is not None and at<result["acquired"]:
+                old=parse(prior_raw[1],at,cached=True)
+                def usable_days(item):
+                    frame=item["frame"]
+                    return set(frame.loc[frame["sendout_gwh_d"].notna(),"gas_day"])
+                new_days=set(result["frame"].gas_day)
+                if usable_days(old)-new_days:
+                    backup=f"alsi-public-range-backup-v1:IT:{first}:{last}"
+                    retained=store.cached_bounded(backup,max_bytes=1_000_000)
+                    if retained:
+                        rt=datetime.fromisoformat(retained[0])
+                        kept=parse(retained[1],rt,cached=True)
+                    else:kept=None
+                    if kept is None or usable_days(kept)<=usable_days(old):
+                        store.cache(backup,at.isoformat(),prior_raw[1])
+        except (ValueError,TypeError,KeyError,AttributeError):
+            pass
     return result if result.get("cached") or result.get("failed") else {**result,"first":first,"last":last}
 
 
