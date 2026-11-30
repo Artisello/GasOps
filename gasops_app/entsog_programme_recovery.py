@@ -79,7 +79,8 @@ def recover(store,binding,day,*,now=None,refresh=False):
                 row["value_gwh_d"]=str(o.value)
                 if row["outcome"]=="partial":
                     row["outcome"]="available" if row["pagination_verified"] else "partial"
-            elif row["reason_code"] is None:row["reason_code"]="no_observation" if o.value is None else "validation_or_unavailable"
+            elif row["reason_code"] is None:
+                row["reason_code"]="conflicting_records" if o.quality_status=="conflict" else "no_observation" if o.value is None else "validation_or_unavailable"
         elif row["reason_code"] is None:
             row["reason_code"]="period_mismatch" if records else "no_observation"
     return report
