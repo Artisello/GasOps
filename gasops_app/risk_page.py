@@ -15,7 +15,7 @@ from .visuals import BLUE, ROSE, TEAL, info, kpi_grid, plot, header
 
 
 # Single versioned session key for the risk UI and its integration tests.
-RISK_WORKSPACE_KEY = "risk_workspace_v4"
+RISK_WORKSPACE_KEY = "risk_workspace_v5"
 
 
 def _graph(title,unit):
@@ -126,6 +126,8 @@ def _results(result,base,r,unit):
                 exact=history["exact_empirical_deficit" if view=="Carenza di gas" else "exact_empirical_gross_cost"][level]
                 st.caption("Riferimento esatto sui mesi originali: VaR "+numero(exact["var"])+" · CVaR "+numero(exact["cvar"])+" · massa di coda storica "+numero(exact["tail_sample_mass"],2)+" mesi.")
                 st.warning("Coda storica insufficiente per validare il rischio estremo; le estrazioni replicate non aggiungono evidenza.")
+                evt=history["evt_deficit" if view=="Carenza di gas" else "evt_gross_cost"]
+                st.caption(f"EVT/POT · {evt['n']}/{evt['minimum_observations']} osservazioni originali richieste · nessuna estrapolazione con storico insufficiente.")
             diagnostic=tails[level]["mc_diagnostics"]
             if diagnostic["status"]=="insufficient_tail_support":
                 st.caption("Coda poco campionata: aumenta le simulazioni per valutare la stabilità del VaR/CVaR.")
