@@ -19,7 +19,7 @@ from .acer_market import load_lng
 BUNDLES="live_public_bundles_v1"
 STATUS="live_public_refresh_v1"
 LABELS={"monthly":"Eurostat + ARERA","daily":"ENTSOG · SRG","agsi":"GIE · AGSI+","alsi":"GIE · ALSI","terna":"Terna · consuntivi","terna_forward":"Terna · previsioni MSD1","terna_capacity":"Terna · capacità disponibile","terna_industry":"Terna · IMCEI","acer":"ACER","weather":"Open-Meteo · temperature e HDD"}
-LABELS.update(network="ENTSOG · punti della rete italiana",iip="GIE · avvisi IIP")
+LABELS.update(eurostat="Eurostat · consumo",arera="ARERA · CMEM,m",network="ENTSOG · punti della rete italiana",iip="GIE · avvisi IIP")
 
 
 def validated_inspection(bundle,now,kind,*,inspections=None):
@@ -100,7 +100,7 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
         for provider,(value,error) in parts.items():
             if error is None:
                 try:
-                    if provider=="eurostat":valid_bundle(value,now,"monthly")
+                    if provider=="eurostat":valid_bundle(value,clock(),"monthly")
                     elif not value.rows or value.source.retrieved_at>clock():
                         raise ValueError("Prezzi non validabili")
                 except (ValueError,TypeError,KeyError,AttributeError) as invalid:
@@ -135,6 +135,9 @@ def refresh(state,store,now,selected,*,gie=None,terna=None,clock=utc_now,progres
                 price=state.get(MONTHLY_PRICES)
                 bundles["monthly"]=combine(balance,price) if price is not None else balance
                 state[BUNDLES]=dict(bundles)
+        if balance is None and prices is not None and bundles.get("monthly") is not None:
+            bundles["monthly"]=combine(bundles["monthly"],state[MONTHLY_PRICES])
+            state[BUNDLES]=dict(bundles)
         if not usable:
             evidence.update(outcome="failed")
             return "Fonti mensili non disponibili; consultare la diagnostica separata."
