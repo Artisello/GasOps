@@ -61,7 +61,10 @@ def panel():
                     st.session_state[STATE]=merge(st.session_state.get(STATE,[]),[batch],utc_now())
                 if notes:st.caption(" · ".join(notes))
             except (SourceUnavailable,SourceSchemaError) as error:
-                st.warning(str(error)+" Archivio precedente invariato.")
+                if preview.get("rows") or wind_preview.get("rows"):
+                    st.info("Previsioni civili disponibili sotto. Giorno gas non validato; archivio operativo invariato.")
+                else:
+                    st.warning(str(error)+" Archivio precedente invariato.")
             except (ValueError,TypeError,KeyError):
                 st.warning("Copertura non validabile; archivio precedente invariato.")
             finally:
@@ -74,7 +77,7 @@ def panel():
                        " · "+acquisition_label(report["checked_at"]))
             if report["services"]:
                 st.dataframe([{"Servizio":service,"Esito":record["outcome"],
-                    "HTTP":record.get("http_status"),"Motivo":record.get("reason_code"),
+                    "HTTP":record.get("http_status"),"Motivo":("Giorno gas non validato" if record.get("civil_preview_available") else record.get("reason_code")),
                     "Business ID":record.get("business_id")} for service,record in report["services"].items()],
                     hide_index=True,width="stretch")
             else:st.caption("Nessuna risposta di servizio registrata.")
