@@ -170,7 +170,30 @@ def _daily():
             st.caption("OAuth: "+evidence["oauth"]["status"]+" · "+evidence["first"]+" → "+evidence["last"])
             st.dataframe([{"Servizio":name,"Esito":r["outcome"],"HTTP":r["http_status"],"Copertura":str(r["valid"])+"/"+str(r["expected"]),"Codice":r["reason_code"]} for name,r in evidence["services"].items()],hide_index=True,width="stretch")
             st.caption("Copertura completa nel perimetro verificato." if evidence["coverage_passed"] else "Copertura non completa o non verificata.")
+            if generation:=evidence.get("generation_coverage"):
+                st.dataframe([{"Fonte":LABELS.get(metric,metric),
+                               "Giorni completi":str(r["temporal"]["valid"])+"/"+str(r["temporal"]["expected"]),
+                               "Metodo quantitativo utilizzabile":str(r["quantitative"]["valid"])+"/"+str(r["quantitative"]["expected"])}
+                              for metric,r in generation["categories"].items()],hide_index=True,width="stretch")
+                st.caption("Metodo empirico v1: "+("tutte le categorie utilizzabili" if evidence.get("quantity_gate_passed") else "verifica incompleta")+". Non è certificazione Terna.")
+            else:st.caption("Esito precedente alla nuova verifica delle cinque categorie: ripeti il controllo.")
             st.download_button("Scarica esito Terna",json.dumps(evidence,ensure_ascii=False,indent=2),"igor-terna-acceptance.json","application/json",key="terna_acceptance_export",on_click="ignore")
+    if client and secret:
+        with st.expander("Accettazione Terna · riepilogo"):
+            from .terna_acceptance import acceptance_summary
+            summary=acceptance_summary(st.session_state,utc_now())
+            st.caption("Evidenze già acquisite in sessione · nessuna nuova richiesta.")
+            st.dataframe([{"Servizio":r["service"],"Accesso verificato":r["access_verified"],
+                           "Copertura verificata":r["coverage_verified"],"Periodo":r["period"]}
+                          for r in summary["services"]],hide_index=True,width="stretch")
+            for key,label in (("observed_14_days","Consuntivi 14 giorni · tutte le categorie"),
+                              ("generation_quantity_method","Metodo quantitativo della generazione"),
+                              ("five_service_checks","Cinque servizi · copertura corrente")):
+                st.caption(label+" · "+("superato" if summary["gates"][key] else "da verificare"))
+            st.caption("Controlli del prototipo, non certificazione operativa o attestazione del deployment.")
+            st.download_button("Scarica riepilogo accettazione",json.dumps(summary,ensure_ascii=False,indent=2),
+                               "igor-terna-live-summary.json","application/json",on_click="ignore")
+
     if client and secret:
         with st.expander("Verifica quantitativa generazione quartoraria"):
             from .terna_quantity_review import compare
