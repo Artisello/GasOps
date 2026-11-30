@@ -36,7 +36,6 @@ class State:
     model: str
     order: tuple
     seasonal: tuple
-    optimizer: str = "lbfgs"
 
     def exog(self, dates):
         return calendar(dates, self.daily) if self.model == "SARIMAX" else None
@@ -87,7 +86,7 @@ def fit_state(history, daily, model):
                                   enforce_stationarity=True, enforce_invertibility=True).fit(
                                       method=optimizer,disp=False,maxiter=80)
             if fit.mle_retvals.get("converged", False) and np.isfinite(fit.params).all() and np.isfinite(fit.llf):
-                return State(fit, scale, daily, model, order, seasonal, optimizer)
+                return State(fit, scale, daily, model, order, seasonal)
         except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
             continue
     return None
@@ -129,7 +128,7 @@ def econometric_forecast(series, grain, model, *, include_horizons=False):
         result.details += " Backtest non disponibile: stima iniziale non convergente o storico breve."
         if include_horizons:result.horizon_diagnostics["historical_status"]="initial_fit_unavailable"
         return result
-    result.details += f" Backtest: parametri fissi {state.order}/{state.seasonal} stimati con {state.optimizer}, stato aggiornato dopo ogni osservazione."
+    result.details += f" Backtest: parametri fissi {state.order}/{state.seasonal}, stato aggiornato dopo ogni osservazione."
     covered = []
     if include_horizons:result.horizon_diagnostics["historical_status"]="completed"
     try:
