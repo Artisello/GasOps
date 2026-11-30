@@ -6,7 +6,7 @@ No provider refresh, LLM invocation or extra model fit.
 from datetime import date,timedelta,timezone
 from math import isfinite
 
-from .gas_calendar import closed_gas_day
+from .gas_calendar import closed_gas_day,briefing_gas_day
 from .unit_period import REPORT_UNITS, amount_issue, comparable_daily_periods
 from .measure_qualification import classify
 from .models import Agent,Kind
@@ -63,9 +63,10 @@ def _alert(f):
             "published":_iso(f.observed_at),"evidence_ids":list(f.evidence_ids)}
 
 
-def project(status,previous,now):
+def project(status,previous,now,*,target_day=None):
     day=status.gas_day
-    if day!=closed_gas_day(now) or previous.gas_day!=day-timedelta(days=1):
+    expected=target_day or closed_gas_day(now)
+    if expected not in (closed_gas_day(now),briefing_gas_day(now)) or day!=expected or previous.gas_day!=day-timedelta(days=1):
         raise ValueError("Giorni gas non allineati")
     from .operational_snapshot import projection_id
     if now.utcoffset() is None:
@@ -141,9 +142,11 @@ def project(status,previous,now):
     return data
 
 
-def capture(run,store,state,now):
+def capture(run,store,state,now,*,target_day=None):
     """Use one bounded cache read and the existing status/quality rules."""
-    day=closed_gas_day(now)
+    day=target_day or closed_gas_day(now)
+    if day not in (closed_gas_day(now),briefing_gas_day(now)):
+        raise ValueError("Giorno gas del bollettino non valido")
     absent={"version":VERSION,"status":"unavailable","captured_at":now.isoformat(),"gas_day":day.isoformat()}
     if run.source.kind not in (Kind.LIVE,Kind.HISTORICAL) or run.source.archive:
         return {**absent,"reason":"Base dimostrativa o archivio storico: nessuna fotografia corrente associata."}
@@ -172,7 +175,7 @@ def capture(run,store,state,now):
                                 interruptions=window["interruptions"],policy=policy,
                                 health_store=view if d==day else None)
         current=freeze(for_day(day),now,"live_cache",policy)
-        return project(current,freeze(for_day(day-timedelta(days=1)),now,"live_cache",policy),now)
+        return project(current,freeze(for_day(day-timedelta(days=1)),now,"live_cache",policy),now,target_day=day)
 
 
 

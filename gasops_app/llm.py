@@ -560,7 +560,7 @@ class CompatibleReasoner:
         return tuple(dict.fromkeys(codes[code] for code in selected))
 
     def interpret(self, question: str, results: Mapping[Agent, Result], *, context=None, executive=False, repair=False,
-                  source_requirements=(), as_of=None, source_grain=None, essential=False) -> tuple[str | None, list[Agent]]:
+                  source_requirements=(), as_of=None, source_grain=None, essential=False, operational_day=None) -> tuple[str | None, list[Agent]]:
         # Synthesis is standalone: executed evidence already contains the tool results.
         # Do not resend routing history, tool schemas, or duplicate tool messages.
         self.last_sections=[]
@@ -616,6 +616,8 @@ class CompatibleReasoner:
                  "public_operational_context":public,"reference_ids":codes}
         if day:
             payload["requested_day"]=day.isoformat()
+        if executive and operational_day:
+            payload["operational_gas_day"]=operational_day
         def encode(data):
             return json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
         original_size=len(encode(payload).encode("utf-8"))
@@ -652,6 +654,8 @@ class CompatibleReasoner:
                 instruction+=" Domanda osservata, confronto e periodo; distingui le frequenze."
         if repair and self._repair_code:
             instruction+="\nCorrezione richiesta: "+REPAIR_HINTS[self._repair_code]
+        if executive and operational_day:
+            instruction+="\nIl giorno operativo è operational_gas_day. Per flussi e scorte giornalieri usa solo osservazioni di quel giorno; non attribuire a quel giorno valori di altri periodi. Prezzi e bilanci mensili, finestre avvisi e previsioni mantengono le proprie date esplicite; non equivalgono a consuntivi del giorno operativo."
         instruction+="\nPrezzi: CMEM,m ARERA = media mensile del PSV day-ahead, non quotazione giornaliera; ACER GNL e differenziale GNL–TTF non sono TTF diretto. Prezzi GME (IGI, remunerazione, sbilanciamento, PUN) restano locali: non attribuire loro numeri. Separa ogni indicatore e il suo periodo in una frase distinta. Non sostituire quotazioni mancanti con altri prezzi."
         instruction+="\nCodici ammessi in references (lista chiusa): "+", ".join(codes)+". Copia soltanto questi codici, non nomi, URL, date o numeri di pagina. Non inventare codici e non usare quelli di una risposta precedente. Se una fonte non è disponibile cita il suo codice solo per descrivere il limite."
         if required:
@@ -790,6 +794,7 @@ class CompatibleReasoner:
         args={"as_of":run.started_at.astimezone(ROME).date(),"context":run.assumptions.get("public_operational_context"),
               "executive":bool(run.assumptions.get("full_briefing")),
               "essential":bool(run.assumptions.get("essential_briefing")),
+              "operational_day":run.assumptions.get("briefing_gas_day"),
               "source_requirements":run.assumptions.get("assistant_source_requirements",[]),"source_grain":run.source.grain}
         try:
             answer=self.interpret(run.question,run.results,**args)

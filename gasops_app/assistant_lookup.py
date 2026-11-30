@@ -86,10 +86,10 @@ def _collect_context_uncached(
     if full or only.intersection(GIE) or WEATHER in only:
         public.update(collect(store,context,now,key=key,include_gie=include_gie,include_weather=include_weather,
                               weather_snapshots=weather_snapshots,clock=clock,only=None if full else only,
-                              day=day,scope=scope))
+                              day=None if full else day,scope=scope,**({"operational_day":day} if full and day else {})))
     if full or only.intersection((MONTHLY,DAILY,PRICE,ACER,*POWER)):
         public.update(collect_market_sources(store,selected,now,state,terna=terna,clock=clock,
-                                             only=None if full else only,day=day))
+                                             only=None if full else only,day=None if full else day,**({"operational_day":day} if full and day else {})))
     if MASE in only:
         public[MASE]=mase_context(question,day)
     if NETWORK in only:
@@ -100,7 +100,7 @@ def _collect_context_uncached(
     if not full:
         complete_requirements(public,[key for key in requested if key!=GME])
         public={key:public[key] for key in requested if key in public}
-    if day is not None:
+    if day is not None and not full:
         public={key:item if key==MASE else _requested_period(item,day) for key,item in public.items()}
     return public
 

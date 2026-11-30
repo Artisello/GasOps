@@ -4,7 +4,7 @@ No source acquisition, model calls, session writes or restricted market prices.
 """
 from datetime import datetime,timedelta
 from decimal import Decimal,InvalidOperation
-from .gas_calendar import closed_gas_day
+from .gas_calendar import closed_gas_day,briefing_gas_day
 from .italiano import numero
 from .data import ROME
 
@@ -23,17 +23,19 @@ def _fmt(v,places=1,signed=False):
     n=_number(v)
     return numero(n,places,signed=signed) if n is not None else "N/D"
 
-def build(projection,now):
+def build(projection,now,*,target_day=None):
     if now.utcoffset() is None:raise ValueError("Timestamp con fuso richiesto")
     if not projection or projection.get("snapshot_scope")!="live_cache":return None
     from .operational_snapshot import projection_valid
     if "projection_id" in projection and not projection_valid(projection):return None
     try:
         captured=datetime.fromisoformat(projection["captured_at"])
-        day=closed_gas_day(now).isoformat()
+        chosen=target_day or closed_gas_day(now)
+        if chosen not in (closed_gas_day(now),briefing_gas_day(now)):return None
+        day=chosen.isoformat()
         identity=projection["snapshot_id"]
         if (projection["gas_day"]!=day or captured.utcoffset() is None
-            or closed_gas_day(captured).isoformat()!=day or not timedelta(0)<=now-captured<=timedelta(minutes=5)
+            or (briefing_gas_day(captured) if chosen==briefing_gas_day(now) else closed_gas_day(captured))!=chosen or not timedelta(0)<=now-captured<=timedelta(minutes=5)
             or not isinstance(identity,str) or len(identity)!=64 or any(c not in "0123456789abcdef" for c in identity)):
             return None
         b=projection["balance"];events=projection["events"]

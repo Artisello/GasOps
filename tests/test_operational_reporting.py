@@ -90,7 +90,9 @@ def test_synthetic_source_cannot_receive_current_snapshot(monkeypatch):
     assert result["status"]=="unavailable" and "balance" not in result
 
 
-def test_capture_uses_one_read_only_window_and_exact_days(monkeypatch):
+@pytest.mark.parametrize("offset",[0,1])
+def test_capture_uses_one_read_only_window_and_exact_days(monkeypatch,offset):
+    day=DAY-timedelta(days=offset)
     from gasops_app import italian_network,gas_data,balancing_cockpit,operational_acquisition,system_status
     seen=[]
     monkeypatch.setattr(italian_network,"load_network_assets",lambda:"network")
@@ -108,10 +110,10 @@ def test_capture_uses_one_read_only_window_and_exact_days(monkeypatch):
         return status(gas_day)
     monkeypatch.setattr(system_status,"build_status",build)
     state={"last_run":"previous"}
-    result=report.capture(run({}),object(),state,NOW)
-    assert seen==[("window",DAY-timedelta(days=34),DAY),("status",DAY),("status",DAY-timedelta(days=1))]
+    result=report.capture(run({}),object(),state,NOW,target_day=day)
+    assert seen==[("window",day-timedelta(days=34),day),("status",day),("status",day-timedelta(days=1))]
     assert state=={"last_run":"previous"}
-    assert result["gas_day"]==DAY.isoformat()
+    assert result["gas_day"]==day.isoformat()
 
 
 def test_priority_and_forecast_do_not_claim_outage():
@@ -163,3 +165,23 @@ def test_essential_price_is_independent_of_daily_snapshot():
     assert "CMEM,m ARERA: 88,36" in " ".join(report.lines(r))
     r.source.kind=Kind.SYNTHETIC
     assert report.price_line(r) is None
+
+
+@pytest.mark.parametrize("hour",[0,4,5,12,23])
+def test_shared_default_is_civil_d_minus_two_across_gas_rollover(hour):
+    from gasops_app.gas_calendar import briefing_gas_day,ROME
+    from gasops_app.italian_network_page import overview_default_day
+    now=datetime(2026,11,30,hour,tzinfo=ROME)
+    assert briefing_gas_day(now).isoformat()=="2026-11-28"
+    assert overview_default_day(now)==briefing_gas_day(now)
+
+
+def test_d2_projection_does_not_accept_d1_or_nonconsecutive_comparison():
+    from gasops_app.gas_calendar import briefing_gas_day
+    day=briefing_gas_day(NOW)
+    result=report.project(status(day),status(day-timedelta(days=1)),NOW,target_day=day)
+    assert result["gas_day"]==day.isoformat()
+    with pytest.raises(ValueError):
+        report.project(status(DAY),status(day),NOW,target_day=day)
+    with pytest.raises(ValueError):
+        report.project(status(day),status(day-timedelta(days=2)),NOW,target_day=day)

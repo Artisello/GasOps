@@ -497,7 +497,8 @@ def _window_context(network, bundled, state, now, store, first, last, archive):
 
 def overview_default_day(now):
     """Calendar D−2 in Italy, independent of coverage and the 06:00 rollover."""
-    return min(now.astimezone(ROME).date()-timedelta(days=2),_last_completed(now))
+    from .gas_calendar import briefing_gas_day
+    return briefing_gas_day(now)
 
 
 def _automatic_day():
@@ -568,11 +569,11 @@ def overview_panel():
             status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
                                   interruptions=context["interruptions"],policy=policy,health_store=view)
         status=freeze(status,now,"bundled_archive" if archive else "live_cache",policy)
-        if not archive and status.gas_day==completed:
-            previous_day=completed-timedelta(days=1)
+        if not archive and status.gas_day in (completed,overview_default_day(now)):
+            previous_day=status.gas_day-timedelta(days=1)
             previous=build_status(network,snapshots,_status_state(context,data,now,previous_day),now,
                                   gas_day=previous_day,interruptions=context["interruptions"],policy=policy)
-            morning_projection=project(status,freeze(previous,now,"live_cache",policy),now)
+            morning_projection=project(status,freeze(previous,now,"live_cache",policy),now,target_day=status.gas_day)
             remember(st.session_state,status,morning_projection)
         else:
             st.session_state.pop(KEY,None)

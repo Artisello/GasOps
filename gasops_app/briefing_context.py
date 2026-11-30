@@ -86,7 +86,7 @@ def weather_context(result,now):
 
 
 def collect(store, context, now, *, key="", include_gie=False, include_weather=False,
-            weather_snapshots=None, clock=None, only=None, day=None, scope="IT"):
+            weather_snapshots=None, clock=None, only=None, day=None, scope="IT", operational_day=None):
     """Only called on explicit report launch, never during widget reruns."""
     tasks={}
     out={}
@@ -112,7 +112,7 @@ def collect(store, context, now, *, key="", include_gie=False, include_weather=F
                         raise ValueError("Giorno gas non concluso")
                     bounds={"first":day,"last":day} if day is not None else {}
                     return inventory_context(loaders[name](store,key,scope,now=now,**bounds),
-                                             checked_at(),name,day=day)
+                                             checked_at(),name,day=day or operational_day)
                 tasks[name]=inventory_task
     if include_weather and (only is None or "Open-Meteo" in only):
         origin=context.bundle.origin if context is not None else None
