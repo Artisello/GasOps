@@ -101,3 +101,25 @@ def test_agsi_mixed_grid_is_diagnostic_not_requalification():
     assert not p["provider_rounding_verified"] and not p["qualification_changed"]
     assert result["tolerance_gwh_d"]==.015
     assert item["frame"].flow_review.iloc[0]
+
+
+def test_existing_alsi_timeout_uses_reduced_window_immediately():
+    at=NOW-timedelta(minutes=16)
+    saved={"connections":{"alsi":{"failed":True,"reason_code":"timeout"}},
+           "attempts":{"alsi":{str(DAY-timedelta(days=i)):[at.isoformat(),False,False] for i in range(90)}}}
+    work=ops.plan(None,saved,NOW,api_key="fixture",sources=("alsi",))
+    assert 0<len(work)<=2 and all((b-a).days<7 for _,_,_,a,b,_ in work)
+
+
+def test_terna_launch_records_actual_gate_at_snapshot_clock(monkeypatch):
+    from types import SimpleNamespace
+    state={}
+    monkeypatch.setattr(page,"st",SimpleNamespace(session_state=state,secrets={}))
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    monkeypatch.setattr(page,"permitted",lambda:True)
+    monkeypatch.setattr(page,"credentials",lambda *a:("",""))
+    page.launch(current=False,now=NOW)
+    assert state[tr.GATE]=={"state":"historical_selection","at":NOW.isoformat()}
+    page.launch(current=True,now=NOW)
+    assert state[tr.GATE]=={"state":"credentials_missing","at":NOW.isoformat()}
+    assert tr.ATTEMPTS not in state
