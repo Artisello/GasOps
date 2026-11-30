@@ -14,6 +14,7 @@ from .public_data import SourceUnavailable,acquisition_diagnostic_fields,refresh
 from .models import utc_now
 
 MAX_POINTS=4
+PIOMBINO="IT-TSO-0001LNG-00069entry"
 HISTORY_DAYS=90
 HISTORY_EDITIONS=14
 RETRY=timedelta(minutes=15)
@@ -164,13 +165,22 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
         outcome="failed";fields={"reason_code":None,"http_status":None}
         count=None
         acquired=None
+        covering=False
         try:
             if binding is not None and verify is not None and not verify(binding):
                 raise ValueError("Associazione ENTSOG non verificata")
             old=_attempt(saved,key,day)
             recovery=old.get("period")==str(day) and old.get("outcome")=="failed" and old.get("reason_code")=="timeout"
+            # A 404 is not a verified empty response. After the ordinary
+            # six-hour cooldown, try one covering two-day window for Piombino.
+            # Alternate exact and covering requests on subsequent failures.
+            covering=(binding is not None and binding.point_direction==PIOMBINO
+                      and old.get("period")==str(day) and old.get("outcome")=="failed"
+                      and old.get("http_status")==404 and old.get("request_mode")!="covering"
+                      and day>closed_gas_day(clock())-timedelta(days=HISTORY_DAYS-1))
             result=(load_iip(store,api_key,now=clock(),refresh=True) if binding is None else
-                    load_interruptions(store,binding,day,day,refresh=True,recovery=recovery))
+                    load_interruptions(store,binding,day-timedelta(days=1) if covering else day,day,
+                                       refresh=True,recovery=recovery))
             acquired=result["acquired"].isoformat()
             if result.get("failed"):
                 fields=refresh_diagnostic_fields(result)
@@ -181,7 +191,12 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
                 if binding is None:
                     complete=complete and result.get("pagination_verified") is True and result.get("reported_total")==count
                 else:
-                    complete=complete and all(r.get("value") is not None for r in records)
+                    start,stop=gas_day_bounds(day)
+                    relevant=[r for r in records if r.get("period_from") is None or r.get("period_to") is None
+                              or r["period_from"]<stop and r["period_to"]>start]
+                    complete=complete and all(r.get("value") is not None for r in relevant)
+                    if covering:
+                        complete=complete and all(not interruption_record_issue(r,binding,result["acquired"],clock()) for r in relevant)
                 outcome=("cached_complete" if result.get("cached") else "complete") if complete else "partial"
         except FAILURES as error:
             fields=acquisition_diagnostic_fields(error)
@@ -193,7 +208,7 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
         previous=old.get("failure_streak",0)
         previous=previous if type(previous) is int and 0<=previous<=8 else 0
         streak=min(8,previous+1) if outcome=="failed" and old.get("period")==str(day) and old.get("outcome")=="failed" and old.get("reason_code")==fields["reason_code"] and old.get("http_status")==fields["http_status"] else int(outcome=="failed")
-        record={"period":str(day),"at":at,"outcome":outcome,"acquired":acquired,"received_records":count,"failure_streak":streak,**fields}
+        record={"period":str(day),"at":at,"outcome":outcome,"acquired":acquired,"received_records":count,"failure_streak":streak,"request_mode":"covering" if covering else "exact",**fields}
         if binding is None:
             attempts[key]=record
         else:
@@ -239,16 +254,20 @@ def cached_interruptions(store,network,day,now):
     from .italian_network_events import parse_interruptions
     if store is None:return []
     results=[]
-    bindings={f"italian-map-interruptions-v1:{b.point_direction}:{day}:{day}":b for b in verified_bindings(network)}
+    bindings={f"italian-map-interruptions-v1:{b.point_direction}:{day}:{day}":(b,day) for b in verified_bindings(network)}
+    for b in verified_bindings(network):
+        if b.point_direction==PIOMBINO:
+            first=day-timedelta(days=1)
+            bindings[f"italian-map-interruptions-v1:{b.point_direction}:{first}:{day}"]=(b,first)
     try:
         cached=store.cached_exact_batch(bindings,max_bytes=4_000_000,per_entry=2_000_000)
     except FAILURES:return []
-    for key,binding in bindings.items():
+    for key,(binding,first) in bindings.items():
         try:
             raw=cached.get(key)
             if not raw:continue
             at=timestamp(raw[0])
             if at is None or at>now:continue
-            results.append(parse_interruptions(raw[1],at,binding,day,day,cached=True))
+            results.append(parse_interruptions(raw[1],at,binding,first,day,cached=True))
         except FAILURES:continue
     return results
