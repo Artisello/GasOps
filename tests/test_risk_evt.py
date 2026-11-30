@@ -85,8 +85,8 @@ def igi_snapshot():
 def test_igi_does_not_bridge_gaps_or_mix_products(monkeypatch):
     captured=[]
     original=risk_evt.diagnose
-    def spy(values):
-        captured.append(list(values));return original(values)
+    def spy(values,**kwargs):
+        captured.append(list(values));return original(values,**kwargs)
     monkeypatch.setattr(risk_evt,"diagnose",spy)
     r=price_evt(igi_snapshot(),"IG Index")
     assert r["expected_changes"]==30 and r["observed_changes"]==28
@@ -101,3 +101,11 @@ def test_igi_duplicate_day_and_import_rejected():
     with pytest.raises(ValueError):price_evt(snapshot,"IG Index")
     snapshot=igi_snapshot();snapshot["origin"]="import"
     with pytest.raises(ValueError):price_evt(snapshot,"IG Index")
+
+
+def test_sparse_calendar_is_not_a_valid_large_sample(monkeypatch):
+    def forbidden(*args):raise AssertionError("Must not fit incomplete calendar")
+    monkeypatch.setattr(risk_evt,"_fit",forbidden)
+    r=risk_evt.diagnose(np.arange(600,dtype=float),expected=1000)
+    assert r["status"]=="insufficient_coverage" and r["missing"]==400
+    assert r["estimates"] is None
