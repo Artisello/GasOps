@@ -76,8 +76,10 @@ def _probe(client, secret, service, *, now=None, token=None):
                 total = 1
             result["coverage"] = {"day": str(day), "valid": valid, "expected": total}
             result["detail"] = "Copertura validata." if valid == total else "Accesso riuscito; copertura incompleta."
-        except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError) as error:
             result["detail"] = "Accesso riuscito; schema o copertura non validabile."
+            if detail:=power.timestamp_diagnostic(error):
+                result["timestamp_diagnostic"]=detail
     except power.TernaHTTPError as error:
         if result["oauth"] != "OK":
             result["oauth"] = "HTTP " + str(error.status)
