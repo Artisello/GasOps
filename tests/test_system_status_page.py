@@ -134,3 +134,15 @@ def test_quick_day_controls_keep_calendar_and_requested_day_synchronized(offline
     app.button(key="system_day_latest").click().run()
     assert not app.exception and app.date_input(key=DAY_KEY).value==date(2026,11,21)
     assert app.button(key="system_day_latest").disabled
+
+
+@pytest.mark.parametrize("now,expected",[
+    (datetime(2026,11,30,0,0,tzinfo=timezone.utc),date(2026,11,28)),
+    (datetime(2026,11,30,12,0,tzinfo=timezone.utc),date(2026,11,28)),
+    (datetime(2026,11,30,23,30,tzinfo=timezone.utc),date(2026,11,29)),
+    (datetime(2026,1,1,12,0,tzinfo=timezone.utc),date(2025,12,30)),
+    (datetime(2026,3,29,12,0,tzinfo=timezone.utc),date(2026,3,27)),
+    (datetime(2026,10,25,12,0,tzinfo=timezone.utc),date(2026,10,23)),
+])
+def test_overview_default_is_italian_calendar_d_minus_two(now,expected):
+    assert view.overview_default_day(now)==expected
