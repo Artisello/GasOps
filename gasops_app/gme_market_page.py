@@ -62,6 +62,7 @@ def _session_cache():
     if active and not _history_allowed():
         st.session_state.pop(history.STATE,None)
         st.session_state.pop("gme_backfill_job_v1",None)
+        st.session_state.pop("gme_history_repair_attempts_v1",None)
     cache = st.session_state.setdefault(STATE, {})
     if not g.api_configured():
         for key in tuple(cache):
@@ -230,7 +231,7 @@ def _history_panel(kind,segment):
     if window:
         st.caption("Prossima finestra: "+data_it(window[2])+" – "+data_it(window[3]))
         if st.button("Recupera prossima finestra",key="gme_history_"+kind+"_"+segment,
-                     disabled=cooling or not network_allowed()):
+                     disabled=cooling or not network_allowed() or key in st.session_state):
             try:job=_submit(window,cutoff)
             except ValueError:
                 st.session_state["gme_backfill_error_at"]=now
@@ -239,6 +240,34 @@ def _history_panel(kind,segment):
                 if job is not None:st.session_state[key]=(window,job)
                 else:st.caption("Un’altra acquisizione GME è in corso.")
     else:st.caption("Finestra obiettivo già richiesta; eventuali misure mancanti restano mancanti.")
+    st.caption(f"Giorni richiesti senza prezzo principale: {audit['requested_days_without_primary_price']}.")
+    overlap=audit["retained_overlap"]
+    if overlap["different_acquisition_cells"]:
+        st.caption(f"Confronto copie sovrapposte: {overlap['changed_cells']} celle variate / {overlap['different_acquisition_cells']} con acquisizioni distinte. Non è lo storico completo delle revisioni.")
+    from .gme_history_validation import next_repair
+    repair_attempts=st.session_state.setdefault("gme_history_repair_attempts_v1",{})
+    repair=next_repair(audit,kind,segment,now,repair_attempts)
+    if audit["repair_candidates"]:
+        st.caption("Verifica mirata delle finestre già richieste con prezzo principale mancante o conflitti. I parametri SRG accessori possono essere legittimamente assenti.")
+        if repair:
+            st.caption("Finestra da verificare: "+data_it(repair[2])+" – "+data_it(repair[3]))
+            if st.button("Riprova finestra incompleta",key="gme_history_repair_"+kind+"_"+segment,
+                         disabled=cooling or not network_allowed() or key in st.session_state):
+                try:job=_submit(repair,cutoff)
+                except (ValueError,RuntimeError):
+                    repair_attempts[repair]=now
+                    st.session_state["gme_backfill_error_at"]=now
+                    st.warning("Verifica non riuscita; riprova dopo la pausa.")
+                else:
+                    if job is not None:
+                        repair_attempts[repair]=now
+                        st.session_state[key]=(repair,job)
+                    else:st.caption("Un’altra acquisizione GME è in corso.")
+                # Bound the session journal independently of archive retention.
+                if len(repair_attempts)>2*history.MAX_WINDOWS:
+                    for old in sorted(repair_attempts,key=repair_attempts.get)[:-2*history.MAX_WINDOWS]:
+                        repair_attempts.pop(old)
+        else:st.caption("Verifica mirata in pausa (12 ore per finestra).")
     st.caption("Nessuna persistenza o esportazione. La sessione conserva solo le finestre disponibili.")
 
 def _panel_period(kind, segment, prefix, cutoff, day):
