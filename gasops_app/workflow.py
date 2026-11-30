@@ -145,6 +145,9 @@ def run_workflow(
         full=False
         planned_only=True
     editions = {title: pdf.digest for title, pdf in library.documents.items()}
+    if full and public_context:
+        from .assistant_sources import add_price_source
+        public_context=add_price_source(dict(public_context))
     run = Run(
         question=question, source=context.bundle.origin, input_sha256=context.bundle.fingerprint,
         assumptions={**assumptions.model_dump(mode="json"), "pdf_sha256": editions,
