@@ -15,7 +15,7 @@ from .agents import Assumptions, MarketContext
 from .data import Bundle, ROOT, ROME, jrc_archive, synthetic
 from .forecast import AUTOMATIC, MODEL_CHOICES, ModelChoice
 from .italiano import MODALITA, MODELLI
-from .llm import CompatibleReasoner, configuration, fallback_configuration, free_only_configuration
+from .llm import CompatibleReasoner, configuration, fallback_configuration, free_only_readiness
 from .provider_resilience import SynthesisCache, snapshot as provider_snapshot
 from .supervisor import ModelUnavailable
 from .mensile import load_monthly
@@ -131,17 +131,28 @@ def _configuration():
         return configuration()
 
 
-def _fallback_configuration(config):
-    try:
+def _fallback_decision(config):
+    def evaluate(secrets=None):
+        free,report=free_only_readiness(config,secrets)
+        if free is not None:
+            return free,True,report
         try:
-            free=free_only_configuration(config,st.secrets)
-            return (free,True) if free is not None else (fallback_configuration(config,st.secrets),False)
-        except (FileNotFoundError,KeyError):
-            free=free_only_configuration(config)
-            return (free,True) if free is not None else (fallback_configuration(config),False)
-    except ValueError:
-        LOG.warning("Optional AI fallback configuration invalid")
-        return None,False
+            fallback=fallback_configuration(config,secrets)
+        except ValueError:
+            LOG.warning("Optional AI fallback configuration invalid")
+            report["legacy_fallback_status"]="invalid_configuration"
+            return None,False,report
+        report["legacy_fallback_status"]="configured" if fallback else "disabled"
+        return fallback,False,report
+    try:
+        return evaluate(st.secrets)
+    except (FileNotFoundError,KeyError):
+        return evaluate()
+
+
+def _fallback_configuration(config):
+    fallback,free_only,_=_fallback_decision(config)
+    return fallback,free_only
 
 
 def _reserve_remote_request() -> bool:
@@ -272,8 +283,10 @@ def assistant_reasoner() -> CompatibleReasoner | None:
         if not isinstance(cache,SynthesisCache):
             cache=SynthesisCache()
             st.session_state["assistant_validated_synthesis_v1"]=cache
-    fallback,free_only=_fallback_configuration(config)
-    return CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache,fallback=fallback,free_only=free_only)
+    fallback,free_only,readiness=_fallback_decision(config)
+    model=CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache,fallback=fallback,free_only=free_only)
+    model.configuration_diagnostic=readiness
+    return model
 
 
 def activate_ai(model_name: str) -> None:
