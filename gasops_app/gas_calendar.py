@@ -18,3 +18,9 @@ def closed_gas_day(now: datetime) -> date:
     local = now.astimezone(ROME)
     active = local.date() if local.hour >= 6 else local.date() - timedelta(days=1)
     return active - timedelta(days=1)
+
+
+def briefing_gas_day(now: datetime) -> date:
+    """Common live overview and briefing anchor: civil D−2 in Italy."""
+    completed=closed_gas_day(now)
+    return min(now.astimezone(ROME).date()-timedelta(days=2),completed)
