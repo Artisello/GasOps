@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from . import gme_market as g
+from . import gme_history as history
 from .gas_calendar import closed_gas_day
 from .gme_briefing import price_change as _price_change, previous_price, D1_REASONS
 from .italiano import data_it, numero
@@ -48,7 +49,15 @@ FIELDS = {
 PREFERRED = {"prices": "WeightedAveragePrice", "continuous": "AveragePrice", "pgr": "RemunerationPrice"}
 
 
+def _history_allowed():
+    from .access import profile,PRIVATE_DEMO,private_access
+    return g.api_configured() and (profile()==PRIVATE_DEMO or private_access())
+
+
 def _session_cache():
+    if not _history_allowed():
+        st.session_state.pop(history.STATE,None)
+        st.session_state.pop("gme_backfill_job_v1",None)
     cache = st.session_state.setdefault(STATE, {})
     if not g.api_configured():
         for key in tuple(cache):
@@ -64,6 +73,8 @@ def snapshot(kind, segment=None, *, api_only=False):
 
 def _save(item):
     cache = _session_cache()
+    if _history_allowed():
+        st.session_state[history.STATE]=history.retain(st.session_state.get(history.STATE,{}),item,utc_now())
     key = item["kind"], item["segment"]
     cache.pop(key, None)
     cache[key] = item
@@ -174,6 +185,49 @@ def _automatic_sources(windows):
             st.caption(g.DATASETS[request[0]].label + " · " + errors[-1])
 
 
+@st.fragment(run_every=15)
+def _history_panel(kind,segment):
+    """One explicit backfill request per click; existing single worker and quota checks."""
+    if not _history_allowed():return
+    key="gme_backfill_job_v1"
+    saved=st.session_state.get(key)
+    if saved:
+        window,job=saved
+        if not job.done():
+            st.caption("Recupero storico GME in corso.")
+            return
+        st.session_state.pop(key,None)
+        try:
+            item=job.result()
+            st.session_state[history.STATE]=history.retain(st.session_state.get(history.STATE,{}),item,utc_now())
+        except (ValueError,RuntimeError):
+            st.session_state["gme_backfill_error_at"]=utc_now()
+            st.warning("Recupero storico non riuscito; verifica quote e disponibilità GME.")
+        else:
+            st.rerun()
+    now=utc_now();cutoff=closed_gas_day(now)
+    archive=st.session_state.get(history.STATE,{})
+    e=history.evidence(archive,kind,segment,cutoff)
+    st.caption(f"Storico privato di sessione · {e['requested']}/{e['expected']} giorni richiesti · {e['windows']} finestre. Non equivale a giorni osservati.")
+    if e["coverage"]:st.dataframe(e["coverage"],hide_index=True,width="stretch")
+    if e["conflicting_days"]:st.caption(f"{e['conflicting_days']} edizioni ambigue escluse.")
+    window=history.next_window(archive,kind,segment,cutoff)
+    last_error=st.session_state.get("gme_backfill_error_at")
+    cooling=last_error is not None and now-last_error<ERROR_TTL
+    if window:
+        st.caption("Prossima finestra: "+data_it(window[2])+" – "+data_it(window[3]))
+        if st.button("Recupera prossima finestra",key="gme_history_"+kind+"_"+segment,
+                     disabled=cooling or not network_allowed()):
+            try:job=_submit(window,cutoff)
+            except ValueError:
+                st.session_state["gme_backfill_error_at"]=now
+                st.warning("Richiesta non disponibile; verifica quote e accesso GME.")
+            else:
+                if job is not None:st.session_state[key]=(window,job)
+                else:st.caption("Un’altra acquisizione GME è in corso.")
+    else:st.caption("Finestra obiettivo già richiesta; eventuali misure mancanti restano mancanti.")
+    st.caption("Nessuna persistenza o esportazione. La sessione conserva solo le finestre disponibili.")
+
 def _panel_period(kind, segment, prefix, cutoff, day):
     spec = g.DATASETS[kind]
     ending = min(day or cutoff,cutoff)
@@ -216,6 +270,9 @@ def panel(kind=None, *, prefix="gme", day=None):
             st.caption("PGR indicato come inattivo nel manuale API.")
     else:
         st.info("Fonte API GME non configurata. Consulta gli esiti ufficiali.")
+    if prefix == "gme" and kind in history.KINDS and _history_allowed():
+        with st.expander("Storico GME · recupero progressivo"):
+            _history_panel(kind,segment)
     if prefix == "gme":
         with st.expander("Fonti e quote"):
             if g.api_configured():
@@ -588,6 +645,9 @@ def settlement(balance):
 def risk():
     from .gme_analysis import price_backtest,price_evt
     st.subheader("Rischio prezzo IGI")
+    if _history_allowed():
+        with st.expander("Storico IGI · recupero progressivo"):
+            _history_panel("igi",g.DATASETS["igi"].segments[0])
     _automatic_sources((_headline_windows(closed_gas_day(utc_now()))[0],))
     item = snapshot("igi", api_only=True)
     if not item or not item["rows"]:
@@ -595,6 +655,17 @@ def risk():
         return
     _credit(item)
     product = st.selectbox("Prodotto IGI", sorted({row["Product"] for row in item["rows"]}), key="gme_risk_product")
+    if _history_allowed():
+        from .risk_evt import diagnose
+        changes,expected=history.price_movements(st.session_state.get(history.STATE,{}),item["segment"],product,closed_gas_day(utc_now()))
+        with st.expander("EVT · storico IGI acquisito"):
+            st.caption(f"{len(changes)}/{expected} variazioni D−1 confrontabili · copie revisionabili, non vintage prospettici.")
+            buy=diagnose(changes,expected=expected)
+            sell=diagnose([-x for x in changes],expected=expected)
+            st.caption("Acquisto: "+buy["status"]+" · Vendita: "+sell["status"])
+            if buy["estimates"] or sell["estimates"]:
+                st.json({"buy":buy,"sell":sell},expanded=False)
+            else:st.caption("Nessuna stima EVT qualificata dai controlli esplorativi.")
     try:
         evt=price_evt(item,product)
         n=evt["observed_changes"]
