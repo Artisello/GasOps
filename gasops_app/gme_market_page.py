@@ -1,7 +1,8 @@
 """GME workspace and session-only observations shared with existing views."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, timedelta
 from threading import BoundedSemaphore
+from time import monotonic
 from decimal import Decimal as D
 
 import pandas as pd
@@ -470,9 +471,72 @@ def daily_context(period):
             st.caption("Nessun prezzo GME disponibile per "+data_it(day)+".")
 
 
+def _briefing_auto_allowed():
+    # New automatic acquisitions are restricted to the private deployment
+    # boundary; server secrets alone do not authorize a new public workflow.
+    from .access import terna_session_allowed
+    return g.api_configured() and terna_session_allowed()
+
+
+def _acquire_briefing_prices(day, *, wait_budget=15., clock=utc_now, timer=monotonic):
+    """Reuse the market worker and quota checks, only on explicit report launch.
+
+    No queued duplicate requests. A bounded UI wait does not cancel an
+    already submitted HTTP request; keep its handle for the existing market
+    refresh path rather than pretending it completed or retrying it.
+    """
+    now=clock()
+    if not _briefing_auto_allowed() or not network_allowed():
+        return "disabled"
+    cutoff=closed_gas_day(now)
+    if not g.FIRST_DAY<=day<=cutoff:
+        return "invalid_day"
+    state=st.session_state.setdefault(REFRESH_STATE,{"attempts":{}})
+    attempts=state["attempts"]
+    deadline=timer()+wait_budget
+    windows=tuple(_window(kind,g.DATASETS[kind].segments[0],day,31) for kind in ("igi","prices"))
+    started=set()
+    pending=state.get("working")
+    if pending:
+        window,job=pending
+        if not job.done():
+            return "busy"
+        state.pop("working")
+        _finished(window,job,attempts)
+        if attempts[window][1]:
+            return "failed"
+    for _ in windows:
+        window=_next_window(windows,_session_cache(),attempts,clock(),cutoff)
+        if window is None:
+            return "checked"
+        if window[:2] in started or timer()>=deadline:
+            return "bounded"
+        started.add(window[:2])
+        try:
+            job=_submit(window,cutoff)
+        except (ValueError,RuntimeError):
+            attempts[window]=(clock(),"Acquisizione GME non riuscita.")
+            return "failed"
+        if job is None:
+            return "busy"
+        state["working"]=(window,job)
+        done,_=wait((job,),timeout=max(0.,deadline-timer()))
+        if not done:
+            return "pending"
+        state.pop("working")
+        try:
+            _finished(window,job,attempts)
+        except RuntimeError:
+            attempts[window]=(clock(),"Acquisizione GME non riuscita.")
+            return "failed"
+        if attempts[window][1]:
+            return "failed"
+    return "checked"
+
+
 def briefing_prices(report_id, snapshot_data, *, fresh=False):
     """Render a separate local market sidecar, never pass it to the report model."""
-    from .gme_briefing import remember
+    from .gme_briefing import remember,STATE as BRIEFING_STATE
     from .freshness import timestamp
     authorized=g.api_configured()
     if not authorized:
@@ -484,6 +548,13 @@ def briefing_prices(report_id, snapshot_data, *, fresh=False):
         day=date.fromisoformat(snapshot_data["gas_day"])
         as_of=timestamp(snapshot_data["captured_at"])
         if as_of is None:raise ValueError("Timestamp mancante")
+        acquisition=None
+        if fresh and report_id not in st.session_state.get(BRIEFING_STATE,{}) and _briefing_auto_allowed():
+            with st.spinner("Verifica prezzi GME locali…"):
+                acquisition=_acquire_briefing_prices(day)
+            # This is a separate market observation, NOT a revision to the
+            # already frozen public gas snapshot or its exported evidence.
+            as_of=utc_now()
         data=remember(st.session_state,report_id,_session_cache(),
                       st.session_state.get(REFRESH_STATE,{}).get("attempts",{}),
                       day,as_of,fresh=fresh,authorized=authorized)
@@ -491,6 +562,10 @@ def briefing_prices(report_id, snapshot_data, *, fresh=False):
         st.caption("Prezzi GME · fotografia non confrontabile.")
         return
     _render_briefing_prices(data,day)
+    if acquisition in ("pending","busy","bounded"):
+        st.caption("Verifica GME non completata entro il limite della consultazione. Genera un nuovo bollettino dopo il completamento del recupero.")
+    elif acquisition=="failed":
+        st.caption("Verifica GME non riuscita; eventuali copie precedenti restano identificate.")
 
 
 def morning_prices(snapshot_data):
@@ -516,6 +591,7 @@ def _render_briefing_prices(data,day):
     if data is None:
         st.caption("Nessuna copia GME conservata per questa analisi.")
         return
+    st.caption("Fotografia prezzi separata · "+local_time(data["as_of"]))
     cards=[]
     messages=[]
     for row in data["rows"]:
@@ -531,7 +607,7 @@ def _render_briefing_prices(data,day):
     for message in messages:st.caption(message)
     st.caption("Fonte: "+g.SOURCE+" · esclusi dalla sintesi AI e dagli export dell’analisi.")
     if messages or any(r["status"]=="stale" for r in data["rows"]):
-        st.caption("Per aggiornare, acquisisci i prezzi in Mercato e previsioni e genera una nuova analisi.")
+        st.caption("Per aggiornare, genera un nuovo bollettino privato oppure consulta Mercato e previsioni.")
 
 
 def assistant_prices(request, as_of, *, report_id, refresh=False):
