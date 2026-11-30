@@ -97,6 +97,39 @@ def _covering_entries(store,prefix,first,last):
             yield from entries
 
 
+def _alsi_national_copies(store,now,first,last):
+    """Independent bounded national read; a requested interval is not coverage.
+
+    Include overlapping editions so a partial response cannot hide older
+    observed days. Existing history merge selects per-day acquisitions.
+    """
+    prefix="alsi-public-range-v1:IT:"
+    backup="alsi-public-range-backup-v1:IT:"
+    entries=store.cached_entries(prefix,window=(first,last),limit=100)
+    entries+=store.cached_entries(backup,window=(first,last),limit=100)
+    entries+=[r for r in store.cached_entries("alsi-public-v2-IT",limit=1) if r[0]=="alsi-public-v2-IT"]
+    entries=sorted(entries,key=lambda r:r[1],reverse=True)[:100]
+    remaining=2_000_000
+    items=[]
+    for key,at,size in entries:
+        acquired=_stamp(at)
+        if acquired is None or acquired>now or size>remaining:continue
+        raw=store.cached_bounded(key,max_bytes=remaining,fetched_at=at)
+        if raw is None:continue
+        remaining-=len(raw[1].encode("utf-8"))
+        try:
+            if key=="alsi-public-v2-IT":
+                result=parse_alsi(raw[1],acquired,scope="IT",cached=True)
+            else:
+                a,z=map(date.fromisoformat,key.split(":")[2:4])
+                result={**parse_alsi(raw[1],acquired,scope="IT",first=a,last=z,cached=True),"first":a,"last":z}
+            if result["frame"].gas_day.between(first,last).any():
+                items.append(("ALSI",None,"IT",result,False))
+        except (ValueError,TypeError,KeyError,IndexError):
+            continue
+    return items
+
+
 def cached_sources(store,network,now,first,last,*,inventory_platform=None):
     """Read only known cache keys, with existing parsers and an 8 MB budget."""
     snapshots, inventories, interruptions, notices=[],[],[],[]
@@ -108,13 +141,15 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
     prefixes=tuple(f"{platform}-public-v2-" for platform in platforms)
     if not inventory_platform:
         prefixes+=("entsog-network-v1:","italian-map-interruptions-v1:","italian-map-gie-v1:")
+    if "alsi" in platforms:
+        inventories.extend(_alsi_national_copies(store,now,first,last))
     entries=[]
-    for prefix in prefixes:entries.extend(store.cached_entries(prefix,limit=MAX_CACHE_ENTRIES))
+    for prefix in prefixes:entries.extend(r for r in store.cached_entries(prefix,limit=MAX_CACHE_ENTRIES) if r[0]!="alsi-public-v2-IT")
     for point in bindings:
         prefix=f"italian-map-ops-v1:{point}:"
         entries.extend(_covering_entries(store,prefix,first,last))
     for platform in platforms:
-        entries.extend(_covering_entries(store,f"{platform}-public-range-v1:IT:",first,last))
+        if platform!="alsi":entries.extend(_covering_entries(store,f"{platform}-public-range-v1:IT:",first,last))
     if len(entries)>MAX_CACHE_ENTRIES:
         notices.append(f"Lettura limitata alle {MAX_CACHE_ENTRIES} estrazioni più recenti; lo storico completo resta nelle viste originali.")
     for key,at,size in sorted(entries,key=lambda r:r[1],reverse=True)[:MAX_CACHE_ENTRIES]:
@@ -206,15 +241,22 @@ def _inventory_rows(items,network,now,first,last):
         label=lookup[identifier].name if identifier else {"IT":"Italia","EU":"Unione europea","DE":"Germania"}.get(scope,scope)+" · aggregato GIE"
         a=_day(result.get("first")) or min((_day(d) for d in frame.gas_day if _day(d)),default=first)
         z=_day(result.get("last")) or max((_day(d) for d in frame.gas_day if _day(d)),default=last)
-        output=[r for r in output if not (r["entity_key"]==entity and r["retrieved_at"]<acquired and a<=r["gas_day"]<=z)]
+        national_alsi=provider=="ALSI" and not identifier and scope=="IT"
+        if not national_alsi:
+            output=[r for r in output if not (r["entity_key"]==entity and r["retrieved_at"]<acquired and a<=r["gas_day"]<=z)]
         for _,r in frame.iterrows():
             day=_day(r.gas_day)
             if day is None or not first<=day<=last:continue
+            row_at=_stamp(result.get("acquired_by_day",{}).get(day,acquired)) if national_alsi else acquired
+            if row_at is None or row_at>now or row_at>acquired:continue
+            if national_alsi:
+                if any(v["entity_key"]==entity and v["gas_day"]==day and v["retrieved_at"]>row_at for v in output):continue
+                output=[v for v in output if not (v["entity_key"]==entity and v["gas_day"]==day and v["retrieved_at"]<row_at)]
             for field,indicator,unit,_ in specs:
                 value=Decimal(str(r[field])) if finite(r[field]) and r.get("status")!="N" else None
                 review=bool(r.get("review",False))
                 output.append(_base(provider=provider,infrastructure_id=identifier,entity_key=entity,entity_label=label,
-                    scope=scope,indicator=indicator,value=value,unit=unit,gas_day=day,retrieved_at=acquired,
+                    scope=scope,indicator=indicator,value=value,unit=unit,gas_day=day,retrieved_at=row_at,
                     source_id=scope,source=result.get("source"),source_url=result.get("source_url"),
                     quality_status="review" if review else "valid" if value is not None else "N/A",
                     publication_status=r.get("status") or "Non indicato",cached=result.get("cached"),
