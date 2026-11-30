@@ -67,8 +67,12 @@ def test_srg_minimum_missing_does_not_hide_other_valid_price_changes(monkeypatch
               "MaxPurchaseSRGPrice":D("94"),"WeightedAveragePrice":D("90")}
     current={"FlowDate":str(DAY),"MinSaleSRGPrice":D("81.5"),
              "MaxPurchaseSRGPrice":D("95"),"WeightedAveragePrice":D("91")}
-    item={"first":DAY-timedelta(days=1),"last":DAY,"rows":[previous,current],
-          "acquired":datetime(2026,11,26,12,tzinfo=timezone.utc)}
+    now=datetime(2026,11,26,12,tzinfo=timezone.utc)
+    item={"kind":"prices","segment":"GAS","origin":"api","first":DAY-timedelta(days=1),"last":DAY,"rows":[previous,current],
+          "acquired":now}
+    monkeypatch.setattr(page,"utc_now",lambda:now)
+    from types import SimpleNamespace
+    monkeypatch.setattr(page,"st",SimpleNamespace(session_state={}))
     monkeypatch.setattr(page,"snapshot",lambda kind,**kwargs:item if kind=="prices" else None)
     diagnostics=[]
     cards=page._prices(DAY,include_extremes=True,diagnostics=diagnostics)
@@ -77,3 +81,43 @@ def test_srg_minimum_missing_does_not_hide_other_valid_price_changes(monkeypatch
     assert cards[-1][-1]==("D−1 non disponibile","neutral")
     assert cards[0][-1][1]==cards[1][-1][1]=="up"
     assert diagnostics==[("Minimo vendita SRG","giorno presente, misura assente nella risposta")]
+
+
+@pytest.mark.parametrize("defect",["future","ambiguous_null","open_window","wrong_kind","missing_product","outside_window"])
+def test_shared_price_gate_rejects_bad_snapshot_in_overview_and_briefing(monkeypatch,defect):
+    from datetime import datetime,timezone
+    from types import SimpleNamespace
+    from gasops_app import gme_market_page as page
+    from gasops_app.gme_briefing import project
+    now=datetime(2026,11,26,12,tzinfo=timezone.utc)
+    item={"kind":"igi","segment":"IGI","origin":"api","first":DAY-timedelta(days=1),"last":DAY,
+          "acquired":now,"rows":[row(DAY-timedelta(days=1),"93"),row(DAY,"96")]}
+    if defect=="future":item["acquired"]=now+timedelta(seconds=1)
+    elif defect=="ambiguous_null":item["rows"].append(row(DAY,None,"Other"))
+    elif defect=="open_window":item["last"]=DAY+timedelta(days=1)
+    elif defect=="wrong_kind":item["kind"]="prices"
+    elif defect=="missing_product":item["rows"][-1].pop("Product")
+    else:item["last"]=DAY-timedelta(days=1)
+    monkeypatch.setattr(page,"st",SimpleNamespace(session_state={}))
+    monkeypatch.setattr(page,"snapshot",lambda *a,**k:item)
+    assert page._prices(DAY,kinds=("igi",),as_of=now)==[]
+    assert project({("igi","IGI"):item},{},DAY,now)["rows"][0]["value"] is None
+
+
+def test_overview_stale_copy_visible_but_labelled(monkeypatch):
+    from datetime import datetime,timezone
+    from types import SimpleNamespace
+    from gasops_app import gme_market_page as page
+    now=datetime(2026,11,26,12,tzinfo=timezone.utc)
+    item={"kind":"igi","segment":"IGI","origin":"api","first":DAY-timedelta(days=1),"last":DAY,
+          "acquired":now-timedelta(hours=2),"rows":[row(DAY-timedelta(days=1),"93"),row(DAY,"96")]}
+    monkeypatch.setattr(page,"st",SimpleNamespace(session_state={}))
+    monkeypatch.setattr(page,"snapshot",lambda *a,**k:item)
+    card=page._prices(DAY,kinds=("igi",),as_of=now)[0]
+    assert card[1]==D("96") and "Copia da aggiornare" in card[3]
+
+
+@pytest.mark.parametrize("price",[None,D("NaN"),D("Infinity")])
+def test_invalid_current_price_cannot_produce_delta(price):
+    current=row(DAY,"96");current["Price"]=price
+    assert _price_change({"rows":[current,row(DAY-timedelta(days=1),"93")]},current,"Price",DAY,"igi")==("D−1 non disponibile","neutral")
