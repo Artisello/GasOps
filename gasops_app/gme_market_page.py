@@ -203,6 +203,8 @@ def _history_panel(kind,segment):
         except (ValueError,RuntimeError):
             st.session_state["gme_backfill_error_at"]=utc_now()
             st.warning("Recupero storico non riuscito; verifica quote e disponibilità GME.")
+        else:
+            st.rerun()
     now=utc_now();cutoff=closed_gas_day(now)
     archive=st.session_state.get(history.STATE,{})
     e=history.evidence(archive,kind,segment,cutoff)
