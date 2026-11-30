@@ -31,7 +31,7 @@ def verify():
         f=inspect(b,now).usable
         return b.origin.archive and len(f)==2557 and f["demand_gwh"].notna().sum()>2500
     check("jrc_public_archive",archive_check)
-    check("mase_historical_extract",lambda:len(observations())==123)
+    check("mase_historical_extract",lambda:len(observations())==126)
     check("acer_lng_extract",lambda:len(bundled_lng().rows)==19)
     check("acer_baf_editions",lambda:len(all_baf_rows())==130)
     check("terna_annual_extract",lambda:len(annual_rows())==17)
