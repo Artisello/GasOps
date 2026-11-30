@@ -674,6 +674,24 @@ def risk():
         now=utc_now()
         audit=validate(archive,"igi",item["segment"],now)
         changes,expected=history.price_movements(archive,item["segment"],product,closed_gas_day(now)) if audit["status"]!="review" else ([],audit["expected_days"]-1)
+        from .gme_empirical import evaluate
+        with st.expander("Validazione empirica · storico IGI"):
+            empirical=evaluate(archive,item["segment"],product,now)
+            st.caption(f"{empirical['paired_test_changes']}/{empirical['test_calendar_days']} giorni di test confrontabili · calibrazione mobile di 180 giorni, senza dati futuri.")
+            if empirical["status"]=="integrity_review":
+                st.warning("Integrità storico da verificare: validazione sospesa.")
+            elif empirical["metrics"] is None:
+                st.caption("Campione insufficiente: almeno 144 variazioni nella finestra di calibrazione e 72 nel test.")
+            else:
+                m=empirical["metrics"]
+                kpi_grid([
+                    ("MAE · mediana storica",m["median_change_mae_eur_mwh"],g.EUR_MWH,"Test retrospettivo",3,""),
+                    ("MAE · nessuna variazione",m["zero_change_mae_eur_mwh"],g.EUR_MWH,"Benchmark",3,""),
+                    ("Copertura intervallo 80%",100*m["interval_coverage"],"%","Test retrospettivo",1,""),
+                    ("Interval score",m["mean_interval_score_eur_mwh"],g.EUR_MWH,"Minore è meglio",3,""),
+                ])
+                st.caption(f"Violazioni inferiori: {m['below_interval']} · superiori: {m['above_interval']} · nessuna promozione automatica.")
+            st.caption("Copie revisionabili, non vintage prospettici. Validazione locale, non backtest VaR/ES o segnale di trading.")
         with st.expander("EVT · storico IGI acquisito"):
             st.caption(f"{len(changes)}/{expected} variazioni D−1 confrontabili · copie revisionabili, non vintage prospettici.")
             if audit["status"]=="review":st.warning("Integrità storico da verificare: stima EVT sospesa.")
