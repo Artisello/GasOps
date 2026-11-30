@@ -661,6 +661,8 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
     country=requested_country(question) if not full else None
     requested=() if full else requested_sources(question)
     day=None if full else query_day(question,today=utc_now().astimezone(ROME).date())
+    from .gas_calendar import briefing_gas_day
+    briefing_day=briefing_gas_day(utc_now()) if full else None
     if automatic and not full:
         from .assistant_scenario import intent as scenario_intent, scenario_report
         if scenario_intent(question):
@@ -779,7 +781,7 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
     if selection.bundle is None:
         if automatic:
             with st.spinner("Lettura delle fonti disponibili…"):
-                public=_collect_assistant_sources(None,None,requested,full=full,question=question,day=day,automatic=True) if full or requested else {}
+                public=_collect_assistant_sources(None,None,requested,full=full,question=question,day=briefing_day if full else day,automatic=True) if full or requested else {}
                 report=lookup_report(question,public,utc_now(),day=day,reasoner=None,
                     issue="Serie di base non disponibile: calcolo richiesto non eseguibile. Fonti disponibili nei dettagli.")
                 report.warnings.append("Calcolo richiesto non eseguito: manca la serie pubblica compatibile.")
@@ -800,11 +802,11 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
         if current_context and (full or requested):
             with st.spinner("Lettura delle fonti pertinenti…"):
                 public_context=_collect_assistant_sources(context,selection.bundle,requested,full=full,question=question,
-                                                          day=day if Agent.FORECAST not in targets else None,automatic=automatic)
+                                                          day=briefing_day if full else day if Agent.FORECAST not in targets else None,automatic=automatic)
         requirements=tuple(public_context) if not full else ()
         report = run_workflow(
             context, docs, Assumptions() if automatic else assumptions(), question, full=full, reasoner=model,public_context=public_context,planned_only=planned_only or direct or automatic,
-            source_requirements=requirements,essential=full,
+            source_requirements=requirements,essential=full,briefing_day=briefing_day,
             notify=lambda run: stage.html(steps(run, grid=True)),
         )
     except ValueError as error:
@@ -814,14 +816,13 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
         return None
     if full:
         from .operational_reporting import capture, KEY, VERSION
-        from .gas_calendar import closed_gas_day
         captured_at=utc_now()
         try:
-            report.assumptions[KEY]=capture(report,database(),st.session_state,captured_at)
+            report.assumptions[KEY]=capture(report,database(),st.session_state,captured_at,target_day=briefing_day)
         except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError,sqlite3.Error):
             LOG.warning("Operational snapshot unavailable; no substitute values")
             report.assumptions[KEY]={"version":VERSION,"status":"unavailable","captured_at":captured_at.isoformat(),
-                "gas_day":closed_gas_day(captured_at).isoformat(),"reason":"Fotografia operativa non disponibile; nessun valore sostitutivo."}
+                "gas_day":briefing_day.isoformat(),"reason":"Fotografia operativa non disponibile; nessun valore sostitutivo."}
     # Record why AI was not used on this run, not the state of a later rerun.
     if model is None:
         report.assumptions["ai_mode_reason"] = ("Modalità locale selezionata" if ai_policy=="off" or ai_configured()
