@@ -82,3 +82,26 @@ def evidence(history,kind,segment,cutoff):
             "requested":len(requested),"windows":len(relevant),"conflicting_days":conflicts,
             "coverage":[{"scope":" · ".join(str(x) for x in identity) or segment,**counts}
                         for identity,counts in sorted(groups.items(),key=lambda x:repr(x[0]))]}
+
+
+def price_movements(history,segment,product,cutoff):
+    """Retrospective latest observed copies, exact D−1, no synthetic vintage."""
+    first=max(g.FIRST_DAY,cutoff-timedelta(days=TARGET_DAYS-1))
+    by_day={}
+    for key,item in history.items():
+        if key[:2]!=("igi",segment):continue
+        for row in item["rows"]:
+            if row.get("Product")!=product:continue
+            day=date.fromisoformat(row["FlowDate"])
+            if not max(first,item["first"])<=day<=min(cutoff,item["last"]):continue
+            by_day.setdefault(day,[]).append((item["acquired"],row.get("Price")))
+    values={}
+    for day,editions in by_day.items():
+        stamp=max(x[0] for x in editions)
+        unique={x[1] for x in editions if x[0]==stamp}
+        if len(unique)!=1:continue
+        v=next(iter(unique))
+        if isinstance(v,Decimal) and v.is_finite():values[day]=v
+    changes=[float(values[d]-values[d-timedelta(days=1)]) for d in sorted(values)
+             if d-timedelta(days=1) in values]
+    return changes,(cutoff-first).days
