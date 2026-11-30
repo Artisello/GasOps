@@ -81,8 +81,10 @@ def panel():
                 if comparison:=evidence.get("native_wind_diagnostic",{}).get("mw_reference_comparison"):
                     if comparison["outcome"]=="invalid_reference":
                         st.caption("Riferimento MW non valido o non allineato al giorno selezionato.")
+                    elif comparison["outcome"]=="no_comparable_slots":
+                        st.caption("Confronto MW non eseguibile: nessun intervallo API valido e allineato al riferimento. Non è una differenza numerica.")
                     else:
-                        st.caption("Confronto eolico MW: "+str(comparison["exact_matches"])+"/"+str(comparison["expected"])+" valori esattamente coincidenti · "+comparison["civil_day"]+". Nessuna promozione automatica nei modelli.")
+                        st.caption("Confronto eolico MW: "+str(comparison["exact_matches"])+"/"+str(comparison["expected"])+" valori esattamente coincidenti · "+comparison["civil_day"]+" · confrontati "+str(comparison["compared"])+". Nessuna promozione automatica nei modelli.")
                 if retry:=evidence.get("boundary_retry"):
                     st.caption("Recupero confine giorno gas: "+{"complete":"completo","incomplete":"ancora incompleto","failed":"non riuscito","not_attempted":"non avviato"}.get(retry["outcome"],"non verificato"))
                     if retry.get("reason")=="horizon_limit":st.caption("Orizzonte del recupero superato.")
