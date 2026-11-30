@@ -212,7 +212,8 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         else:
             bundle=(load_monthly(store) if grain=="monthly" else load_daily(store,now=now,months=2))[0]
         target=day or (operational_day if grain=="daily" else None)
-        return market_context(bundle,clock(),day=target)
+        # Preserve the undated call contract; only pass a date when selected.
+        return market_context(bundle,clock(),**({"day":target} if target is not None else {}))
     tasks={
         MONTHLY:lambda:demand("monthly"),
         DAILY:lambda:demand("daily"),
