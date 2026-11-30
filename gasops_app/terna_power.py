@@ -364,6 +364,26 @@ def expected_slot_counts(day,metric):
     return (seconds//3600,seconds//900) if metric in SOURCES else (seconds//900,)
 
 
+def quantity_usable(row):
+    """Quarantine quarter-hour generation sums until unit basis is corroborated.
+
+    Both current rows and legacy archive rows carry the slot count. Do not
+    reinterpret stored quantities or infer a factor from the load alone.
+    """
+    if row.get("metric") not in SOURCES:
+        return True
+    slots=row.get("expected_slots",row.get("slots"))
+    return type(slots) is int and 0<slots<=25
+
+
+def quantity_diagnostic(rows):
+    pending={r["gas_day"] for r in rows if r.get("metric") in SOURCES
+             and not quantity_usable(r) and r.get("gwh") is not None}
+    return {"generation_quarter_hour_days_pending":len(pending),
+            "quarter_hour_generation_basis":"unverified",
+            "factor_applied":False}
+
+
 def parse_power(payload,kind,first,last):
     key,step=("actual_generation",15) if kind=="generation" else ("total_load",15)
     if not isinstance(payload,dict) or not isinstance(payload.get("result"),dict) or payload["result"].get("status")!="Completed":
@@ -492,7 +512,8 @@ def paired(rows,gas):
     result=[]
     by={}
     for row in rows:
-        by.setdefault(row["gas_day"],{})[row["metric"]]=row["gwh"]
+        if quantity_usable(row):
+            by.setdefault(row["gas_day"],{})[row["metric"]]=row["gwh"]
     for day,v in sorted(by.items()):
         thermal=v.get("Thermal")
         observed=gas.get(day)
