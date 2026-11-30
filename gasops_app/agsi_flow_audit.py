@@ -88,6 +88,42 @@ def audit(row):
                 "opposite_sign_matches":bool(state=="discrepancy" and abs(reverse)<=TOLERANCE)}
 
 
+def precision_profile(rows):
+    """Describe the observed numeric lattice, never infer provider rounding.
+
+    Trailing zeros do not demonstrate measurement precision. The alternative
+    mixed-grid bound is a diagnostic hypothesis, not an acceptance threshold.
+    """
+    from collections import Counter
+    profile={k:{"observed":0,"on_0_1_grid":0,"on_0_01_grid":0,"stored_decimal_places":Counter()} for k in FIELDS}
+    checked=compatible=outside=0
+    for row in rows:
+        if row.get("precision_basis")!="source_decimal" or row.get("consistency") not in ("consistent","discrepancy"):
+            continue
+        values=[_decimal(row.get(k+"_published_decimal")) for k in FIELDS]
+        if any(v is None for v in values):continue
+        with localcontext() as ctx:
+            ctx.prec=700
+            for key,v in zip(FIELDS,values,strict=True):
+                p=profile[key]
+                p["observed"]+=1
+                p["on_0_1_grid"]+=int(v%Decimal(".1")==0)
+                p["on_0_01_grid"]+=int(v%RESOLUTION==0)
+                p["stored_decimal_places"][str(max(0,-v.as_tuple().exponent))]+=1
+            w,i,n=values
+            if w%Decimal(".1")==0 and n%Decimal(".1")==0 and i%RESOLUTION==0:
+                checked+=1
+                residual=abs(w-i-n)
+                if residual<=Decimal(".105"):compatible+=1
+                else:outside+=1
+    return {"fields":{k:{**p,"stored_decimal_places":dict(p["stored_decimal_places"])} for k,p in profile.items()},
+            "mixed_grid_hypothesis":{"withdrawal_step_gwh_d":.1,"injection_step_gwh_d":.01,
+                "net_withdrawal_step_gwh_d":.1,"conditional_bound_gwh_d":.105,
+                "checked":checked,"compatible":compatible,"outside":outside},
+            "provider_rounding_verified":False,"qualification_changed":False,
+            "limitation":"Observed grid and stored decimal scale are not proof of actual source accuracy or aggregation. GIE v007 specifies two-digit accuracy for all three fields. Mixed-grid bound is illustrative only."}
+
+
 def audit_window(result,expected,now):
     """One bounded row per expected date; never mix editions or aggregate scopes."""
     from .freshness import timestamp
@@ -99,6 +135,7 @@ def audit_window(result,expected,now):
     if frame is not None and "gas_day" in frame:
         groups={day:group.to_dict("records") for day,group in frame.loc[frame.gas_day.isin(expected)].groupby("gas_day")}
     rows=[]
+    precision_rows=[]
     for day in expected:
         at=timestamp(result.get("acquired_by_day",{}).get(day,result.get("acquired")))
         items=groups.get(day,[])
@@ -118,6 +155,8 @@ def audit_window(result,expected,now):
                 entry["consistency"]="conflicting_records"
             else:
                 entry.update(candidates[0])
+                if len(items)==1:
+                    precision_rows.append({**items[0],**candidates[0]})
         rows.append(entry)
     counts=Counter(row["consistency"] for row in rows)
     return {"scope":"IT","unit":"GWh/d","tolerance_gwh_d":float(TOLERANCE),
@@ -127,4 +166,5 @@ def audit_window(result,expected,now):
             "expected":len(expected),"checked":counts["consistent"]+counts["discrepancy"],
             "counts":dict(sorted(counts.items())),
             "opposite_sign_candidates":sum(row.get("opposite_sign_matches",False) for row in rows),
+            "precision_profile":precision_profile(precision_rows),
             "rows":rows}

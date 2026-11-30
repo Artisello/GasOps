@@ -12,6 +12,9 @@ from .public_data import acquisition_diagnostic_fields
 
 ATTEMPTS="terna_recovery_attempts_v1"
 JOB="terna_recovery_job_v1"
+GATE="terna_recovery_gate_v1"
+GATE_STATES=frozenset(("offline","profile_not_authorized","historical_selection","credentials_missing",
+                       "running","cooldown","worker_busy","worker_failed","completed"))
 TTL={"power":timedelta(hours=12),"forward":timedelta(hours=6)}
 _LOCK=Lock()
 _POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix="gasops-terna-session")

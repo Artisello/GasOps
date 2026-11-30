@@ -1,0 +1,17 @@
+# DATA.1–3 — Post-recovery resilience
+
+Baseline main 1c6ad0d9b674a9dca5011e76e27c78211110154a. Operator paired export captured 2026-11-30T00:45:51.428953+00:00 (01:45 CET), selected active gas day 2026-11-29, last completed 2026-11-28. Pair identity, timestamp and priorities payload match. 80 of 87 unknown comparisons deferred for nonclosed day; 0/9 selected-day coverage is not evidence of provider outage.
+
+## DATA.1 ALSI
+
+Export: no national copy, recorded timeout 20.19s. Reuse AGSI's seven-day then one-day fallback on ALSI independently, at most two planned recovery requests per cycle; honor existing recorded ALSI transient failure immediately. Existing publication, failure and provider throttling rules remain. Read national ALSI windows independently (up to 100 entries and 2 MB, in addition to the 8 MB general reader), including overlapping copies; select newest observed edition per day, not the newest requested interval. One previous exact-range raw copy can be retained when a newer valid response omits a previously observed send-out day; preserve timestamp and original payload. A later explicit no-data row is not silently overridden. Backup is bounded per exact key and does not guarantee complete archival or atomic multi-edition persistence. The provider may still fail; no substitute ENTSOG series, no synthesized observations.
+
+## DATA.2 Terna
+
+Export: both actual series 0/14, attempt not recorded. Keep the existing private_demo or authorized-workbench gate. Current or latest closed explicit selection can start recovery; historical selection does not start a new current-data request. Gate status is captured at the overview clock before freezing and is separate from actual attempt diagnostics: offline, profile_not_authorized, historical_selection, credentials_missing, running, worker_busy, cooldown, worker_failed, completed. Unexpected worker failure gets one-hour cooldown. Expose actual batch fallback diagnostic when no scoped service record exists. No credentials, authenticated raw data, or session results written into shared SQLite. Actual live credential/profile state not verified.
+
+## DATA.3 AGSI precision
+
+GIE public API v007 section 2.3 (https://www.gie.eu/transparency-platform/GIE_API_documentation_v007.pdf) describes two-digit accuracy for injection, withdrawal and netWithdrawal. The supplied snapshot shows 13/13 withdrawal and net observations on the 0.1 GWh/d grid and 1/13 injection observations on that grid, all three fields on the 0.01 grid. Largest absolute residual 0.06 GWh/d. All 13 are within the conditional independent nearest-rounding bound of 0.105 GWh/d under the hypothetical 0.1/0.01/0.1 steps. This is a plausible explanation, not evidence that the underlying measurement precision or rounding algorithm is known. GIE's roundtable presentation (https://www.gie.eu/download/2022/GIE_TRA_ROUNDTABLE_II_018.pdf, slide 21) distinguishes source, published and API digital accuracy. No authenticated source payload or current registered API documentation independently inspected. Preserve the existing 0.015 tolerance, source flags, audit and revisions. New precision profile counts stored source-decimal representation and observed lattice, excludes conflicts and normalized-only observations, reports alternative hypothesis explicitly without changing qualification.
+
+Eleven synthetic regression cases; existing checks unchanged. Full CI and new live export required before declaring recovery. No new dependencies or paid services.
