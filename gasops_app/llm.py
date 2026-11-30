@@ -120,35 +120,52 @@ OPENROUTER_URL="https://openrouter.ai/api/v1"
 OPENROUTER_MODEL="openrouter/free"
 
 
-def free_only_configuration(primary,secrets=None):
-    """Fixed free endpoints. None means legacy mode, () means no eligible fallback.
+def free_only_readiness(primary,secrets=None):
+    """One eligibility decision for both configuration and redacted diagnostics.
 
-    Account-level billing cannot be verified with an inference key. Explicit
-    operator confirmation is required; never enable billing programmatically.
+    No network calls, secret values or assumptions about account billing.
     """
     def setting(name):
         value=secrets.get(name) if secrets is not None else None
         return str(value if value is not None else os.environ.get(name,"")).strip()
-    if setting("GASOPS_LLM_FREE_ONLY").lower()!="true":
-        return None
-    if primary is None or not primary.groq:
-        return ()
     from .access import profile,PRIVATE,PRIVATE_DEMO
-    result=[]
+    enabled=setting("GASOPS_LLM_FREE_ONLY").lower()=="true"
+    eligible_primary=primary is not None and primary.groq
     gemini=setting("GEMINI_API_KEY")
-    # Google unpaid access is only for the operator's individual development,
-    # never a shared client offered to EEA users. Server profile alone is not
-    # a proof of sole use; require a separate explicit declaration.
-    if (gemini and gemini!=primary.api_key and not gemini.startswith("gsk_")
-        and profile() in (PRIVATE,PRIVATE_DEMO)
-        and setting("GASOPS_GEMINI_SOLE_DEVELOPER_NO_BILLING").lower()=="true"):
-        result.append(LLMConfig(GEMINI_MODEL,GEMINI_URL,gemini))
     router=setting("OPENROUTER_API_KEY")
-    if (router and not router.startswith("gsk_") and router!=primary.api_key
-        and router!=gemini
-        and setting("GASOPS_OPENROUTER_NO_CREDITS").lower()=="true"):
-        result.append(LLMConfig(OPENROUTER_MODEL,OPENROUTER_URL,router))
-    return tuple(result)
+    result=[]
+    checks=[]
+    for name,key,model,url,confirm,private in (
+        ("Gemini",gemini,GEMINI_MODEL,GEMINI_URL,"GASOPS_GEMINI_SOLE_DEVELOPER_NO_BILLING",True),
+        ("OpenRouter",router,OPENROUTER_MODEL,OPENROUTER_URL,"GASOPS_OPENROUTER_NO_CREDITS",False),
+    ):
+        reasons=[]
+        if not enabled:reasons.append("free_only_disabled")
+        if not eligible_primary:reasons.append("primary_not_groq")
+        if not key:reasons.append("missing_key")
+        elif key.startswith("gsk_") or primary is not None and key==primary.api_key:
+            reasons.append("incompatible_key")
+        elif name=="OpenRouter" and key==gemini:
+            reasons.append("duplicate_key")
+        if private and profile() not in (PRIVATE,PRIVATE_DEMO):
+            reasons.append("profile_not_eligible")
+        if setting(confirm).lower()!="true":
+            reasons.append("operator_confirmation_missing")
+        row={"provider":name,"model":model,"eligible":not reasons,"reasons":reasons,
+             "account_billing_verified":False}
+        if not reasons:
+            config=LLMConfig(model,url,key)
+            result.append(config)
+            row["cooldown_seconds"]=resilience.snapshot(config).get("cooldown_seconds",0)
+        checks.append(row)
+    report={"free_only_enabled":enabled,"providers":checks,
+            "eligible_count":len(result),"network_test_performed":False}
+    return (tuple(result) if enabled else None),report
+
+
+def free_only_configuration(primary,secrets=None):
+    """Fixed free endpoints; preserve legacy None versus empty tuple semantics."""
+    return free_only_readiness(primary,secrets)[0]
 
 
 REPAIR_HINTS={
@@ -282,6 +299,16 @@ class CompatibleReasoner:
                     self.fallback_failed=True
                     raise
                 self.fallback_index+=1
+            except ModelUnavailable:
+                # An unavailable *alternate* must not prevent the next
+                # authorized free provider. Never bypass primary auth, local
+                # budget, TLS, incompatible payload or unexpected cost errors.
+                if (self.free_only and index>0 and self._attempt_http in (401,403,404)
+                        and self.calls<3 and index+1<len(chain)):
+                    self.fallback_index+=1
+                else:
+                    self.fallback_failed=True
+                    raise
             except Exception:
                 self.fallback_failed=True
                 raise
