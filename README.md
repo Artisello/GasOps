@@ -63,6 +63,8 @@ Scarto giornaliero: circa 0,194 GWh (0,025%). Il termoelettrico comprende tutti 
 
 **Diagnostica live precedente alla normalizzazione**, 30 novembre 2026, 18:44 CET: OAuth riuscito, Actual Generation e Total Load HTTP 200 con 14/14 giorni (15–28 novembre); tutte le cinque categorie presenti nel giorno controllato. Anche Load Forecast e Wind Production Forecast HTTP 200, ma copertura/schema MSD1 non ancora validati. Una risposta HTTP 200 non prova correttezza quantitativa, copertura o affidabilità operativa.
 
+**Aggiornamento live 30 novembre, ore 19:37–19:53 CET:** 70/70 aggregati giornalieri di generazione e 14/14 giorni di fabbisogno hanno superato la verifica di copertura; la normalizzazione empirica risulta applicata a 14/14 giorni. OAuth e tutti i quattro endpoint accessibili. MSD1: il Load Forecast restituisce 672 record (sette zone × 96 intervalli civili), anche dopo l'estensione della richiesta; il giorno gas resta incompleto. L'API eolica restituisce 768 record (sette zone più un'etichetta nazionale × 96) con i campi `forecast`, `date_offset` e `publication_date`, senza `load_MW` né `prevision_date`. L'unità del nuovo campo e il timestamp di emissione non sono confermati; niente doppio conteggio dell'aggregato nazionale o utilizzo nei modelli. [Dettagli e limiti](docs/LIVE_DATA_PHASE_2_AUDIT.md).
+
 ## Stato di rilascio
 
 Prototipo dimostrativo indipendente, non sistema Snam certificato. [Checklist di rilascio e limiti](docs/PRODUCTION_READINESS.md) · [Demo esplorabile](DEMO.md).
