@@ -539,6 +539,9 @@ def overview_panel():
     job = None
     if archive:
         st.caption("Snapshot storico incluso · dati statici.")
+    if not archive:
+        from .terna_recovery_page import launch as recover_terna
+        recover_terna(force=refresh,current=chosen is None or chosen>=completed)
     from .operational_snapshot import read_view,freeze,remember,KEY
     from .operational_reporting import project
     policy = system.policy()
@@ -577,9 +580,6 @@ def overview_panel():
                                    event_day=status.gas_day,include_current_iip=chosen is None,monthly=chosen is None,
                                    secondary=chosen is None,weather=weather_enabled(st.session_state),**requested)
     watch(store,job,connections)
-    if not archive and chosen is None:
-        from .terna_recovery_page import launch as recover_terna
-        recover_terna(force=refresh)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations
