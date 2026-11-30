@@ -67,7 +67,7 @@ Base: `4b48829e49a1c59ba7abf94eea2694f0879313bc`, merge PR #298; il workflow 463
 
 Dalla revisione dei chiamanti di `terna_power.credentials` emerge che l'acquisizione automatica aveva un gate sul profilo/bind, mentre la pagina consuntivi e probe, la pagina MSD1, la pagina capacità/IMCEI, Connessioni, il refresh manuale e il briefing/assistente potevano leggere le credenziali server senza lo stesso gate. I due lettori CLI (monitoring e terna_history) sono distinti dai percorsi interattivi.
 
-La correzione introduce `access.terna_session_allowed()` e `terna_power.session_credentials()`. Tutti e sette i percorsi interattivi individuati usano il lettore protetto. L'accesso è negato prima della lettura dei valori per public_demo, test, profili sconosciuti e private_demo senza bind loopback esplicito. private_workbench continua a richiedere l'identità OIDC autorizzata. I percorsi CLI esplicitamente autorizzati conservano il lettore server preesistente. Nessun cambiamento a GIE, GME, parsing Terna o acquisizioni pubbliche.
+La correzione introduce `access.terna_session_allowed()` e `terna_power.session_credentials()`. Tutti e sette i percorsi interattivi individuati usano il lettore protetto. L'accesso è negato prima della lettura dei valori per public_demo, test, profili sconosciuti e private_demo senza bind loopback o conferma esplicita di rete/hosting privati. private_workbench continua a richiedere l'identità OIDC autorizzata. I percorsi CLI esplicitamente autorizzati conservano il lettore server preesistente. Nessun cambiamento a GIE, GME, parsing Terna o acquisizioni pubbliche.
 
 Aggiunti 13 casi deterministici per matrice profilo/bind/identità, separazione CLI e fallback senza Secrets, e mancata lettura dei Secrets in pubblico. Aggiornata la regressione del gate automatico. I test attendono esecuzione CI; non si tratta di una prova end-to-end delle sessioni sul deployment. Non certifica la protezione del filesystem, il reverse proxy, gli export, il trasferimento ai provider AI o l'intero perimetro GME. Non configurare credenziali nella demo pubblica.
 
@@ -76,3 +76,16 @@ Aggiunti 13 casi deterministici per matrice profilo/bind/identità, separazione 
 Lo ZIP GasOps-audit-2026-11-30 è stato ispezionato localmente senza pubblicarne i contenuti. Verificati 17/17 hash rispetto a SHA256SUMS (integrità, non autenticità). La release acceptance offline riguarda il commit cb11415ef8670cf33c226750bd7e8a50caa0dd76: 2.074 passati, 1 saltato, assistente 35/35, readiness 8/8; nessuna certificazione operativa. Il report restart documenta 4 checkpoint prima dell'interruzione e 12 richieste alla ripresa per 16 checkpoint finali, su trasporto di test. Lo status del giorno gas 28 novembre conserva 5/9 componenti disponibili nella fotografia delle 04:00 CET. La validazione quantitativa riporta zero osservazioni GME autorizzate esaminate e vintage point-in-time non verificato.
 
 Lo ZIP non contiene un checkout eseguibile o il database originale. Il runtime di revisione non risolve GitHub dalla shell e non dispone di Streamlit; nessun test locale completo o nuovo probe live è stato eseguito. Non copiare le credenziali nell'audit o nella CI.
+
+### Requisito operatore: demo privata condivisa senza login
+
+L'operatore richiede che gli utenti della demo privata possano consultare Terna senza registrazione o autenticazione individuale nell'applicazione. Si mantiene il profilo esistente `private_demo` e si introduce `GASOPS_PRIVATE_NETWORK_CONFIRMED=1` per l'hosting remoto effettivamente privato. Questa è una dichiarazione esplicita di configurazione server, non un meccanismo che rende privata una rete o un URL. La protezione deve essere assicurata a monte (rete interna, VPN, accesso di rete ristretto o equivalente), con assenza di accesso pubblico diretto. Un URL semplicemente non pubblicizzato non è privato.
+
+```dotenv
+GASOPS_PROFILE=private_demo
+GASOPS_PRIVATE_NETWORK_CONFIRMED=1
+GASOPS_TERNA_CLIENT_ID=<id-autorizzato>
+GASOPS_TERNA_CLIENT_SECRET=<secret-autorizzato>
+```
+
+Il server gestisce OAuth; nessun login o password Terna richiesti ai visitatori della demo. Il profilo public_demo non riceve accesso nemmeno con il flag attivo. Il profilo private_workbench conserva il gate OIDC. Il bind loopback continua a funzionare senza flag. Aggiunti nove casi di test sulla modalità condivisa e sull'assenza di chiamate di login. Verifica CI e reale isolamento dell'hosting ancora necessari; non è stata modificata la configurazione del deployment né verificata l'autorizzazione contrattuale alla condivisione dei dati.
