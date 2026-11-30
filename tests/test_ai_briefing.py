@@ -522,3 +522,29 @@ def test_ai_event_semantics_rejects_categorical_absence():
     for text in ("Zero record UMM restituiti.", "Nessun evento documentato nella copia.",
                  "Zero record non dimostra l'assenza di eventi attivi."):
         verify_event_semantics([{"text":text}],public)
+
+
+def test_full_context_targets_daily_sources_without_rewriting_monthly_or_forecasts(monkeypatch):
+    from datetime import date
+    from gasops_app import assistant_lookup,briefing_context,briefing_market_sources
+    from gasops_app.assistant_sources import MONTHLY,DAILY,PRICE
+    target=date(2026,11,15)
+    seen=[]
+    def inventories(*a,**kw):
+        seen.append(("inventory",kw["day"],kw["operational_day"]))
+        return {"AGSI+":{"status":"available","gas_day":str(target),"values":{"stock_twh":70}},
+                "Open-Meteo":{"status":"available","points":[{"day":"2026-11-18","hdd":10}]}}
+    def market(*a,**kw):
+        seen.append(("market",kw["day"],kw["operational_day"]))
+        return {MONTHLY:{"status":"available","period":"2026-10-01","grain":"mese",
+                         "price":{"status":"available","period":"2026-10-01","grain":"mese","value":88.36,"unit":"€/MWh"}},
+                DAILY:{"status":"available","period":str(target),"grain":"giorno gas","values":{"demand_gwh":100}},
+                "Terna · outlook":{"status":"available","period":"2026-11-19","kind":"forecast"}}
+    monkeypatch.setattr(briefing_context,"collect",inventories)
+    monkeypatch.setattr(briefing_market_sources,"collect_market_sources",market)
+    result=assistant_lookup.collect_context(None,None,None,NOW,{},full=True,day=target,clock=lambda:NOW)
+    assert seen==[("inventory",None,target),("market",None,target)]
+    assert result[PRICE]["period"]=="2026-10-01" and result[MONTHLY]["period"]=="2026-10-01"
+    assert result[DAILY]["period"]==result["AGSI+"]["gas_day"]==str(target)
+    assert result["Open-Meteo"]["points"][0]["day"]=="2026-11-18"
+    assert result["Terna · outlook"]["period"]=="2026-11-19"
