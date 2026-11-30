@@ -107,8 +107,13 @@ def _daily():
         if st.button("Verifica accesso",key="terna_probe",disabled=not bool(client and secret)):
             previous=st.session_state.get("terna_probe_result",{})
             checked=previous.get("checked_at")
-            if checked and now-datetime.fromisoformat(checked)<timedelta(seconds=60):
-                st.caption("Attendi un minuto prima di ripetere la verifica.")
+            batch=st.session_state.get("terna_all_probe_v1",{})
+            batch_checked=batch.get("checked_at")
+            denied=previous.get("status") in ("HTTP 401","HTTP 403","HTTP 429") or any(
+                r.get("status") in ("HTTP 401","HTTP 403","HTTP 429") for r in batch.get("services",{}).values())
+            recent=[datetime.fromisoformat(x) for x in (checked,batch_checked) if x]
+            if recent and now-max(recent)<(timedelta(hours=6) if denied else timedelta(minutes=1)):
+                st.caption("Verifica rinviata: intervallo minimo o cooldown del provider.")
             else:
                 with st.spinner("Verifica Terna…"):
                     st.session_state["terna_probe_result"]=probe(client,secret,service,now=now)
@@ -119,6 +124,31 @@ def _daily():
             st.caption("Ultimo controllo: "+result["checked_at"])
             if result["status"] in ("HTTP 401","HTTP 403"):
                 st.markdown("[Verifica applicazione Public e chiavi](https://developer.terna.it/docs/read/How_to_register_an_application) · [Supporto Terna](https://developer.terna.it/contact)")
+        from .terna_diagnostics import probe_all
+        import json
+        batch_key = "terna_all_probe_v1"
+        if st.button("Verifica tutti i servizi",key="terna_probe_all",disabled=not bool(client and secret)):
+            previous = st.session_state.get(batch_key,{})
+            checked = previous.get("checked_at")
+            individual = st.session_state.get("terna_probe_result",{}).get("checked_at")
+            recent = [datetime.fromisoformat(x) for x in (checked,individual) if x]
+            blocked = st.session_state.get("terna_probe_result",{}).get("status") in ("HTTP 401","HTTP 403","HTTP 429") or any(
+                r.get("status") in ("HTTP 401","HTTP 403","HTTP 429") for r in previous.get("services",{}).values())
+            delay = timedelta(hours=6) if blocked else timedelta(minutes=1)
+            if recent and now-max(recent)<delay:
+                st.caption("Verifica rinviata: intervallo minimo o cooldown del provider.")
+            else:
+                with st.spinner("Verifica servizi Terna…"):
+                    st.session_state[batch_key] = probe_all(client,secret,now=now)
+        if batch:=st.session_state.get(batch_key):
+            st.dataframe([{"Servizio":name,"Esito":r["status"],
+                           "Giorno gas":r.get("coverage",{}).get("day"),
+                           "Copertura":str(r["coverage"]["valid"])+"/"+str(r["coverage"]["expected"]) if "coverage" in r else "N/D",
+                           "Dettaglio":r["detail"]} for name,r in batch["services"].items()],
+                         hide_index=True,width="stretch")
+            st.caption("Copertura completa nel singolo giorno verificato per servizio." if batch["coverage_passed"] else "Copertura non completa o non verificata.")
+            st.download_button("Scarica esito dei cinque servizi",json.dumps(batch,ensure_ascii=False,indent=2),
+                               "igor-terna-services.json","application/json",key="terna_all_probe_export",on_click="ignore")
     from .terna_acceptance import STATE as ACCEPTANCE,verify
     import json
     with st.expander("Verifica operativa Terna · 14 giorni"):
