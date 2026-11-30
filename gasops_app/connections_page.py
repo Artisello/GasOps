@@ -41,7 +41,7 @@ CATALOG=(
 
 def access():
     from .operational_sources_page import configured_key
-    from .terna_power import credentials
+    from .terna_power import session_credentials as credentials
     from .weather_source import enabled
     from .document_page import _archive_config
     def safely(fn,default):
