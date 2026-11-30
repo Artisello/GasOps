@@ -261,3 +261,52 @@ def test_wind_schema_field_limit():
         "zone":"NORD"}])
     assert len(shape["fields"])==32
     assert shape["field_limit_reached"]
+
+
+def test_civil_preview_survives_no_gas_day_without_promoting_rows(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    calls=[]
+    def request(method,url,**kw):
+        calls.append(url)
+        if url==f.LOAD:return civil_load()
+        return {"result":{"status":"Completed"},"unknown_array":[{"unknown_field":1}]}
+    monkeypatch.setattr(f,"_json_request",request)
+    preview={};diagnostics={}
+    with pytest.raises(f.TernaBatchError):
+        f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW,service_records=diagnostics,
+                  extend_boundary=True,civil_preview=preview)
+    assert calls==[f.LOAD,f.LOAD,f.WIND]
+    assert preview["rows"]==[{"civil_day":str(DAY),"load_gwh":168.0,"slots_per_zone":96,"minutes":15,"zones":7}]
+    assert diagnostics["Load Forecast"]["forecast_diagnostic"]["boundary_retry"]["outcome"]=="incomplete"
+    import json
+    assert "load_gwh" not in json.dumps(diagnostics)
+
+
+def test_civil_preview_rejects_missing_or_conflicting_slots():
+    for defect in ("missing","conflict"):
+        p=civil_load()
+        if defect=="missing":p["forecast_load"].pop()
+        else:p["forecast_load"].append(dict(p["forecast_load"][0],load_MW="9"))
+        preview=[]
+        assert parse(p,"load",DAY,DAY,NOW,civil_preview=preview)==[]
+        assert preview==[]
+
+
+def test_civil_preview_cannot_fill_missing_gas_day_or_retry_nonboundary(monkeypatch):
+    from gasops_app import terna_forward as f
+    monkeypatch.setattr(f,"get_token",lambda *a:"test-token")
+    calls=[]
+    def request(method,url,**kw):
+        calls.append(url)
+        if url==f.WIND:return payload("wind")
+        p=civil_load();p["forecast_load"].pop();return p
+    monkeypatch.setattr(f,"_json_request",request)
+    preview={};diagnostics={}
+    batch,_=f.acquire("id","secret",DAY,DAY,NOW,lambda:NOW,service_records=diagnostics,
+                      extend_boundary=True,civil_preview=preview)
+    assert calls==[f.LOAD,f.WIND]
+    assert [r["metric"] for r in batch["rows"]]==["wind"]
+    assert preview["rows"]==[]
+    assert diagnostics["Load Forecast"]["forecast_diagnostic"]["boundary_retry"]=={
+        "outcome":"not_attempted","reason":"missing_tail_pattern_not_established"}
