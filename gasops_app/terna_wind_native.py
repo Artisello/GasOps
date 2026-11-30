@@ -35,6 +35,31 @@ def publication(value,acquired,target):
     return "offset_datetime",d<=acquired and d<=target
 
 
+
+def publication_chronology(value,acquired,target):
+    """Diagnostic chronology under an explicit Rome-local hypothesis.
+
+    Never establishes that publication means issuance. Do not repair folds,
+    invent time for date-only values, or export the raw timestamps.
+    """
+    try:
+        form,ok=publication(value,acquired,target)
+        if form=="date_only":return "date_only"
+        if form not in ("offset_datetime","local_datetime_without_offset"):
+            return "unrecognized"
+        d=datetime.fromisoformat(value)
+        if d.utcoffset() is None:
+            a,b=d.replace(tzinfo=ROME,fold=0),d.replace(tzinfo=ROME,fold=1)
+            if a.utcoffset()!=b.utcoffset() or a.astimezone(timezone.utc).astimezone(ROME).replace(tzinfo=None)!=d:
+                return "rome_local_ambiguous_or_missing"
+            d=a
+        if d>acquired:return "after_acquisition"
+        if d>target:return "after_interval_start"
+        return "not_after_acquisition_or_interval"
+    except (ValueError,TypeError,OverflowError):
+        return "unrecognized"
+
+
 def reference_format(value):
     # Fixed vocabulary, never raw provider strings.
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}",value):
@@ -87,6 +112,8 @@ def inspect(rows,first,last,acquired,zones,*,reference=None,civil_preview=None):
     if not matches(rows):raise ValueError("Schema eolico nativo non riconosciuto.")
     required=set(zones.values())
     pub_formats={}
+    chronology={}
+    publication_labels={}
     rejected={}
     values={}
     conflicts=set()
@@ -114,6 +141,7 @@ def inspect(rows,first,last,acquired,zones,*,reference=None,civil_preview=None):
         except (ValueError,OverflowError):
             form,ok="invalid",False
         pub_formats[form]=pub_formats.get(form,0)+1
+        count(chronology,publication_chronology(row["publication_date"],acquired,t))
         if not ok:
             reject("publication_chronology_or_format");continue
         try:
@@ -128,7 +156,10 @@ def inspect(rows,first,last,acquired,zones,*,reference=None,civil_preview=None):
         # Multiple rows for a slot cannot be silently merged, even if equal.
         if key in values:conflicts.add(key)
         values[key]=v
-    for key in conflicts:values.pop(key,None)
+        publication_labels[key]=row["publication_date"]
+    for key in conflicts:
+        values.pop(key,None)
+        publication_labels.pop(key,None)
     days=[]
     for i in range((last-first).days+2):
         day=first+timedelta(days=i)
@@ -142,9 +173,12 @@ def inspect(rows,first,last,acquired,zones,*,reference=None,civil_preview=None):
         days.append({"civil_day":str(day),"expected_slots_per_zone":n,
             "valid_slots_by_zone":counts,"seven_zone_grid_complete":all(counts[z]==n for z in required),
             "national_grid_complete":counts["NATIONAL"]==n,"comparable_slots":len(comparable),
-            "exact_national_sum_matches":exact})
+            "exact_national_sum_matches":exact,
+            "distinct_publication_labels":len({publication_labels[t,z] for t in slots for z in required|{"NATIONAL"} if (t,z) in publication_labels})})
     report={"schema":"native_forecast_2026_11","received":len(rows),"publication_formats":pub_formats,
             "rejected_by_reason":rejected,"reference_format_counts":formats,"duplicate_slots":len(conflicts),"civil_days":days,
+            "publication_chronology":chronology,
+            "publication_local_timezone_hypothesis":"Europe/Rome",
             "quantity_unit":"unverified","issue_timestamp_verified":False,
             "operational_eligible":False,"national_label_summed_into_zones":False}
 
