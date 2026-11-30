@@ -171,3 +171,27 @@ def test_srg_publication_is_bound_to_selected_revision():
     assert "publication_mixed" in combine([c],DAY,DAY).rows.iloc[0].source_flag
     assert "publication_mixed" in combine([b,c],DAY,DAY).rows.iloc[0].source_flag
     assert inspect(combine([c],DAY,DAY),NOW).usable.iloc[0].demand_gwh==3
+
+
+def test_tied_edition_conflict_is_order_independent_and_cannot_be_erased():
+    from itertools import permutations
+    import pandas as pd
+    rows=[dict(record(p),flowStatus="Confirmed",lastUpdateDateTime="2026-11-17T08:00:00Z") for p in POINTS]
+    # Include another complete day so conflicting target cells remain observable.
+    other=[record(p,DAY-timedelta(days=1)) for p in POINTS]
+    a=parse_month({"operationalData":rows+other},DAY-timedelta(days=1),DAY,NOW)
+    b=parse_month({"operationalData":[dict(rows[0],value=2_000_000),*rows[1:],*other]},DAY-timedelta(days=1),DAY,NOW)
+    for order in permutations((a,b,a)):
+        r=combine(list(order),DAY-timedelta(days=1),DAY).rows.iloc[-1]
+        assert "versioni_in_conflitto" in r.source_flag
+        assert pd.isna(r.demand_gwh) or r.demand_gwh==""
+
+@pytest.mark.parametrize("stamp,verified",[(None,False),("2026-11-16T08:00:00Z",False),
+    ("2026-11-17T08:00:00Z",True),("2026-11-19T08:00:00Z",False)])
+def test_srg_confirmed_requires_postclose_constituent_revision(stamp,verified):
+    from gasops_app.entsog_publication import srg_chronology_verified
+    rows=[dict(record(p),flowStatus="Confirmed",lastUpdateDateTime=stamp) for p in POINTS]
+    m=parse_month({"operationalData":rows},DAY,DAY,NOW)
+    flags=combine([m],DAY,DAY).rows.iloc[0].source_flag
+    assert "publication_confirmed" in flags
+    assert srg_chronology_verified(flags)==verified
