@@ -210,3 +210,54 @@ def test_missing_value_subhour_does_not_downgrade_forecast_grid():
     assert parse(p,"load",DAY,DAY,NOW,evidence=evidence)==[]
     assert evidence["days"][0]["minutes"]==15
     assert evidence["missing_fields"]["load_MW"]==1
+
+
+def test_wind_schema_shape_reports_only_safe_metadata_not_values():
+    p=payload("wind")
+    rows=p.pop("forecast_load")
+    for row in rows:
+        row.pop("load_MW")
+        row.pop("prevision_date")
+        row["forecastWindProductionMW"]="123.456789"
+        row["publication_time"]="2026-11-18 09:00:00"
+        row["secret_value"]="PRIVATE_FIXTURE"
+    rows.append(dict(rows[0],zone="Italy"))
+    rows.append(dict(rows[0],zone="unmapped-private-zone"))
+    p["unknown_provider_key"]=rows
+    evidence={}
+    with pytest.raises(ValueError):parse(p,"wind",DAY,DAY,NOW,evidence=evidence)
+    shape=evidence["alternate_schema_shape"]
+    assert shape["fields"]["forecastWindProductionMW"]=={"present":len(rows),"types":{"string":len(rows)}}
+    assert shape["fields"]["publication_time"]["present"]==len(rows)
+    assert shape["zone_label_counts"]["national_label"]==1
+    assert shape["zone_label_counts"]["unmapped"]==1
+    assert all(shape["zone_label_counts"][z]==24 for z in REQUIRED)
+    assert shape["redacted_field_occurrences"]==len(rows)
+    import json
+    serialized=json.dumps(evidence)
+    for prohibited in ("PRIVATE_FIXTURE","secret_value","unknown_provider_key","123.456789",
+                       "2026-11-18 09:00:00","unmapped-private-zone"):
+        assert prohibited not in serialized
+    assert evidence["schema"]=="missing_or_invalid_array"
+
+
+def test_wind_shape_does_not_authorize_undocumented_quantity():
+    from gasops_app.terna_forward import _wind_shape
+    rows=[{"wind_MW":None,"production_MW":123,"zone":"NORD"},
+          {"wind_MW":True,"production_MW":"456","zone":"SUD"}]
+    shape=_wind_shape(rows)
+    assert shape["fields"]["wind_MW"]["types"]=={"null":1,"boolean":1}
+    assert shape["fields"]["production_MW"]["types"]=={"number":1,"string":1}
+    assert shape["zone_label_counts"]["NORD"]==shape["zone_label_counts"]["SUD"]==1
+    assert shape["zone_label_counts"]["missing"]==0
+
+
+def test_wind_schema_field_limit():
+    from gasops_app.terna_forward import _wind_shape
+    shape=_wind_shape([{**{f"wind_forecast_{word}":1 for word in
+        ("date","time","day","hour","minute","load","power","energy","production","generation",
+         "value","amount","volume","quantity","mw","mwh","gw","gwh","kw","kwh","reference","publication",
+         "published","issue","issued","datetime","timestamp","offset","tz","timezone","session","type","zone","area")},
+        "zone":"NORD"}])
+    assert len(shape["fields"])==32
+    assert shape["field_limit_reached"]
