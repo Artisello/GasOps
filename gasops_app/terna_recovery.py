@@ -53,7 +53,8 @@ def acquire(client,secret,work,*,clock=utc_now):
                     partial=bool(item.get("warning")) or any(x.get("outcome")!="acquired" for x in diagnostics.values())
                 else:
                     day=now.astimezone(ROME).date()
-                    item,notes=terna_forward.acquire(client,secret,day,day+timedelta(days=1),now=now,clock=clock)
+                    item,notes=terna_forward.acquire(client,secret,day,day+timedelta(days=1),
+                                                     now=now,clock=clock,service_records=diagnostics)
                     partial=bool(notes)
                 items[kind]=item
                 row["outcome"]="partial" if partial else "acquired"
