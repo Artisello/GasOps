@@ -50,6 +50,38 @@ def programme_recovery_panel(binding,day):
                                "igor-entsog-programmes-recovery.json","application/json",key="entsog_programme_recovery_export",on_click="ignore")
 
 
+def piombino_probe_panel(network,day):
+    import json
+    from .piombino_probe import probe,REPORT,ATTEMPT as PROBE_ATTEMPT
+    with st.expander("Diagnostica interruzioni Piombino"):
+        st.caption("Confronto con Ravenna per il giorno gas "+str(day)+". Un HTTP 404 non significa zero interruzioni.")
+        if st.button("Verifica endpoint",key="piombino_probe_run"):
+            now=utc_now()
+            old=st.session_state.get(PROBE_ATTEMPT)
+            if old is not None and now-old<timedelta(minutes=15):
+                st.caption("Verifica già richiesta negli ultimi 15 minuti.")
+            else:
+                st.session_state[PROBE_ATTEMPT]=now
+                try:
+                    with st.spinner("Verifica catalogo e pubblicazioni…"):
+                        st.session_state[REPORT]=probe(database(),network,day,now=now)
+                except (SourceUnavailable,SourceSchemaError):
+                    st.warning("Verifica non completata.")
+        report=st.session_state.get(REPORT)
+        if report and report["gas_day"]==str(day):
+            st.dataframe([{"Servizio":name,"Esito":row["outcome"],"HTTP":row["http_status"],
+                           "Motivo":row["reason_code"],"Acquisito":row.get("acquired_at")}
+                          for name,row in report["services"].items()],hide_index=True,width="stretch")
+            labels={"point_or_endpoint_specific_404":"404 specifico di Piombino/interruzioni nella prova.",
+                    "shared_endpoint_404":"404 su entrambe le richieste interruzioni.",
+                    "target_responded":"Piombino ha restituito una risposta; verificare copertura e record.",
+                    "catalog_identity_unverified":"Identità non verificata con catalogo live.",
+                    "unverified":"Causa non isolata."}
+            st.caption(labels.get(report["conclusion"],"Causa non isolata."))
+            st.download_button("Scarica verifica Piombino",json.dumps(report,ensure_ascii=False,indent=2),
+                               "igor-piombino-diagnostics.json","application/json",key="piombino_probe_export",on_click="ignore")
+
+
 def panel():
     st.subheader("Interconnessioni gas")
     st.caption("ENTSOG · singolo operatore, punto e direzione · GWh/giorno gas")
@@ -128,6 +160,9 @@ def panel():
     selected_point=presets.get(selected,custom.strip())
     if selected_point in catalog:
         programme_recovery_panel(catalog[selected_point],to_day)
+    from .piombino_probe import PIOMBINO
+    if selected_point==PIOMBINO:
+        piombino_probe_panel(network,to_day)
     from .entsog_vintages_page import panel as archive_panel
     result=st.session_state.get(STATE)
     if result is None:
