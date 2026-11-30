@@ -254,12 +254,16 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
     if flags is not None and daily:
         recent=bundle.rows.loc[bundle.rows.period.isin([d.isoformat() for d in expected]),"source_flag"]
         review=review or recent.astype(str).str.contains("metadati_totale_discordante|versioni_in_conflitto").any()
-        from .entsog_publication import srg_class,summary
+        from .entsog_publication import srg_class,summary,srg_chronology_verified
         classes=[srg_class(r.source_flag) for r in bundle.rows.itertuples() if date.fromisoformat(r.period) in expected and date.fromisoformat(r.period) in values]
         if classes:
             publication,counts=summary(classes)
             review=review or any(c!="confirmed" for c in classes)
-            publication_fields={"publication_status":publication,"publication_counts":counts}
+            verified=sum(srg_class(r.source_flag)=="confirmed" and srg_chronology_verified(r.source_flag)
+                         for r in bundle.rows.itertuples() if date.fromisoformat(r.period) in expected and date.fromisoformat(r.period) in values)
+            review=review or verified<len(classes)
+            publication_fields={"publication_status":publication,"publication_counts":counts,
+                                "qualified_publication_days":verified,"publication_chronology_expected":len(classes)}
     acquired=provider.retrieved_at
     if daily and latest is not None and flags is not None:
         from .temporal_provenance import srg_acquired
