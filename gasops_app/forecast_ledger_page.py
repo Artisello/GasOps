@@ -42,10 +42,12 @@ def panel():
         st.caption(f'{len(evidence["forecasts"])} previsioni · {len(evidence["actual_vintages"])} edizioni osservate')
         rows=[r for r in evidence["scores"] if r["issued"] and r["vintage"]=="first"]
         if rows:
+            qualified={(r["series"],r["horizon"]):r["n"] for r in evidence["qualified_scores"] if r["vintage"]=="first_qualified"}
             st.dataframe([{"Serie":r["series"],"Orizzonte":r["horizon"],"Unità":r["unit"],"Confronti":r["n"],
+                           "Qualificati":qualified[(r["series"],r["horizon"])],
                            "In attesa":r["pending"],"Mancanti":r["missing"],"MAE":r["mae"],
                            "MAE stagionale":r["baseline_mae"],"Copertura 80%":r["coverage_80_pct"]}
                           for r in rows],hide_index=True,width="stretch")
-            st.caption("Prima edizione acquisita · almeno 30 target per orizzonte come soglia diagnostica, non certificazione.")
+            st.caption("MAE sulla prima evidenza registrata, anche provvisoria. Qualificati: training e consuntivo conformi ai controlli di provenienza; dettagli nell’export. Soglia diagnostica 30 target, non certificazione.")
         st.download_button("Esporta registro JSON",json.dumps(evidence,ensure_ascii=False,indent=2),
                            "igor-forecast-ledger.json","application/json",key="ledger_export",on_click="ignore")
