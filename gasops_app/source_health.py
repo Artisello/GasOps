@@ -506,6 +506,9 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             at=weather.get("attempts",{}).get(kind) if "attempts" in weather else weather.get("attempted")
             if at:records.append(("weather_"+kind,{"at":at,"outcome":"completed_unverified"}))
         rows[-1].update(acquisition_diagnostic(now,*records))
+        if name=="GIE · AGSI+":
+            from .agsi_revisions import review as agsi_revision_review
+            rows[-1]["flow_revision_review"]=agsi_revision_review(state.get("operational_acquisition",{}))
         from .source_hydration import HYDRATED
         restored_key={"Eurostat · consumo":"monthly","ENTSOG · prelievi":"daily","GIE · AGSI+":"AGSI+",
                       "GIE · ALSI":"ALSI","ACER · LNG":"acer","Open-Meteo · ERA5":"era5","Open-Meteo · outlook":"forecast"}.get(name)
