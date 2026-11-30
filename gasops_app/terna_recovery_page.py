@@ -11,11 +11,11 @@ def permitted():
 
 
 def launch(*,force=False):
+    from .operational_acquisition import network_allowed
+    if not network_allowed():return
     if not permitted():
         st.session_state.pop(recovery.JOB,None)
         return
-    from .operational_acquisition import network_allowed
-    if not network_allowed():return
     try:client,secret=credentials(st.secrets)
     except (ValueError,KeyError,FileNotFoundError):client,secret=credentials()
     if not client or not secret:return
