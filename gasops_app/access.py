@@ -46,6 +46,20 @@ def private_access():
     return profile() == PRIVATE and authorized_identity()
 
 
+def terna_session_allowed():
+    """Authenticated Terna data: authorized Workbench or loopback-only demo."""
+    current = profile()
+    if current == PRIVATE:
+        return private_access()
+    if current != PRIVATE_DEMO:
+        return False
+    import streamlit as st
+    try:
+        return st.get_option("server.address") in ("127.0.0.1", "::1")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def login_configured():
     from importlib.util import find_spec
     if not (os.getenv("GASOPS_AUTH_ISSUER", "").strip()
