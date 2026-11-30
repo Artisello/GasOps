@@ -105,11 +105,14 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
         raise SourceSchemaError("Risposta ENTSOG incompleta: conteggio o limite di pagina incoerente",code="pagination_incomplete")
     # Missing metadata cannot establish revision completeness, even if the
     # requested day/sector grid is numerically complete.
-    metadata_warning=count is None or total is None or total!=len(items)
+    metadata_missing=count is None or total is None
+    total_discrepant=total is not None and total!=len(items)
+    metadata_warning=metadata_missing or total_discrepant
     if total is not None and total!=len(items) and count!=len(items):
         raise SourceSchemaError("Risposta ENTSOG incompleta: conteggio o limite di pagina incoerente",code="pagination_incomplete")
     fingerprints={json.dumps(item,sort_keys=True,separators=(",",":"),ensure_ascii=False) for item in items}
-    metadata_warning=metadata_warning or len(fingerprints)!=len(items)
+    duplicate_records=len(fingerprints)!=len(items)
+    metadata_warning=metadata_warning or duplicate_records
     grouped, notes = {}, {}
     for item in items:
         required={"operatorKey","pointKey","directionKey","indicator","periodType","unit","periodFrom","periodTo"}
@@ -153,8 +156,9 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
         publication=classify("Physical Flow",item.get("flowStatus"))
         grouped.setdefault(key,set()).add((stamp,number,publication))
         flag=notes.setdefault(day,set())
-        if metadata_warning:
-            flag.add("metadati_totale_discordante")
+        if total_discrepant:flag.add("metadati_totale_discordante")
+        if metadata_missing:flag.add("metadati_mancanti")
+        if duplicate_records:flag.add("record_duplicati")
         # Status belongs to the selected revision, not every historical release.
         if naive or end_naive:
             flag.add("timestamp_senza_offset_allineato")
@@ -176,7 +180,7 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
     expected={(first+timedelta(days=i),field)
               for i in range((last-first).days+1) for field in FIELDS}
     complete=sum(values.get(key) is not None for key in expected)
-    if metadata_warning and complete!=len(expected) and not allow_partial:
+    if total_discrepant and complete!=len(expected) and not allow_partial:
         raise SourceSchemaError(f"Copertura ENTSOG incompleta: {complete}/{len(expected)} valori giorno-settore validi; "
                                 f"ricevuti {len(items)}, totale dichiarato {total}")
     if complete!=len(expected):
@@ -355,7 +359,7 @@ def load(store: Store, *, refresh=False, now: datetime|None=None, months=MAX_MON
     if monthly_count<months:
         warnings.append("Storico parziale: nessuna sostituzione con dati di esempio.")
     if any(m.metadata_warning for m in loaded):
-        warnings.append("ENTSOG: totale dichiarato discordante; verificati i singoli valori ricevuti. Completezza delle eventuali revisioni non certificata.")
+        warnings.append("ENTSOG: metadati mancanti, discordanti o record ripetuti; completezza delle revisioni non certificata.")
     if bundle.origin.refresh_failed:
         warnings.append("Una o più finestre usano l’ultima cache valida.")
     if (last-date.fromisoformat(bundle.origin.latest_period)).days>2:
