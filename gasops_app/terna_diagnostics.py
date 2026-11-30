@@ -54,12 +54,11 @@ def _probe(client, secret, service, *, now=None, token=None):
             hours = (_start(day + timedelta(days=1)) - _start(day)).total_seconds() / 3600
             if observed:
                 metrics = power.SOURCES if kind == "generation" else ("load",)
-                step = 60 if kind == "generation" else 15
-                expected = int(hours * 60 / step)
                 valid = sum(
                     len([r for r in rows if r.get("metric") == metric]) == 1
                     and any(r.get("metric") == metric and r.get("gas_day") == str(day)
-                            and r.get("valid_slots") == r.get("expected_slots") == expected
+                            and r.get("valid_slots") == r.get("expected_slots")
+                            and r.get("expected_slots") in power.expected_slot_counts(day,metric)
                             and r.get("gwh") is not None and not isinstance(r["gwh"], bool)
                             and isfinite(r["gwh"]) and r["gwh"] >= 0 for r in rows)
                     for metric in metrics
