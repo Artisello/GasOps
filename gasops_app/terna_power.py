@@ -168,10 +168,19 @@ def annual_rows():
 
 
 def credentials(secrets=None):
+    """Server-side credential reader for explicitly authorized CLI collectors."""
     def get(key):
         v=secrets.get(key,"") if secrets is not None else ""
         return v.strip() if isinstance(v,str) and v.strip() else os.getenv(key,"").strip()
     return get("GASOPS_TERNA_CLIENT_ID"),get("GASOPS_TERNA_CLIENT_SECRET")
+
+
+def session_credentials(secrets=None):
+    """Fail closed before reading configured secrets in any interactive path."""
+    from .access import terna_session_allowed
+    if not terna_session_allowed():
+        return "", ""
+    return credentials(secrets)
 
 
 def number(value):
