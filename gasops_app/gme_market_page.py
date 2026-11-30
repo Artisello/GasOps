@@ -12,7 +12,7 @@ import streamlit as st
 from . import gme_market as g
 from . import gme_history as history
 from .gas_calendar import closed_gas_day
-from .gme_briefing import price_change as _price_change, previous_price, D1_REASONS
+from .gme_briefing import price_change as _price_change, previous_price, D1_REASONS, price_observation
 from .italiano import data_it, numero
 from .models import utc_now
 from .public_data import network_allowed
@@ -403,7 +403,9 @@ def _series(rows, spec, field, item, key):
         plot(figure.update_layout(height=280), key+"_series")
 
 
-def _prices(day, *, include_extremes=False, kinds=("igi","prices"), diagnostics=None):
+def _prices(day, *, include_extremes=False, kinds=("igi","prices"), diagnostics=None, as_of=None):
+    as_of=as_of or utc_now()
+    attempts=st.session_state.get(REFRESH_STATE,{}).get("attempts",{})
     fields = [("igi","Price","IGI · GME"),("prices","WeightedAveragePrice","Prezzo medio di remunerazione · GME")]
     if include_extremes:
         fields.extend(("prices",field,FIELDS[field]) for field in ("MaxPurchaseSRGPrice","MinSaleSRGPrice"))
@@ -414,17 +416,16 @@ def _prices(day, *, include_extremes=False, kinds=("igi","prices"), diagnostics=
         item = snapshot(kind,api_only=True)
         if not item:
             continue
-        rows = [row for row in item["rows"] if row["FlowDate"]==day.isoformat() and row[field] is not None]
-        if len(rows)!=1:
+        evidence=price_observation(item,attempts,day,as_of,kind,field)
+        if evidence["value"] is None:
+            if diagnostics is not None and evidence["status"] in ("ambiguous","outside_snapshot"):
+                diagnostics.append((label,"perimetro ambiguo" if evidence["status"]=="ambiguous" else "copia fuori dalla fotografia temporale"))
             continue
-        row = rows[0]
-        product = row.get("Product")
-        metadata = [product,data_it(day),f"Acquisito {local_time(item['acquired'])}"]
-        change=_price_change(item,row,field,day,kind)
-        if diagnostics is not None:
-            _,reason=previous_price(item,row,field,day,kind)
-            if reason!="available":diagnostics.append((label,D1_REASONS[reason]))
-        cards.append((label,row[field],g.EUR_MWH," · ".join(filter(None,metadata)),3,"",change))
+        metadata=[evidence["product"],data_it(day),f"Acquisito {local_time(evidence['acquired'])}",
+                  "Copia da aggiornare" if evidence["status"]=="stale" else None]
+        if diagnostics is not None and evidence["d1_reason"]!="available":
+            diagnostics.append((label,D1_REASONS[evidence["d1_reason"]]))
+        cards.append((label,evidence["value"],g.EUR_MWH," · ".join(filter(None,metadata)),3,"",evidence["change"]))
     return cards
 
 
@@ -638,6 +639,9 @@ def _assistant_price_readout(request, as_of):
     pun_message=""
     if "pun" in request.get("kinds",()):
         item=snapshot("pun",api_only=True)
+        from .freshness import timestamp
+        if item and (timestamp(item.get("acquired")) is None or timestamp(item["acquired"])>as_of):
+            item=None
         end=g.pun_closed_day(as_of)
         first=last=None
         if request.get("pun_unsupported"):
@@ -662,7 +666,7 @@ def _assistant_price_readout(request, as_of):
         if not any(k in request.get("kinds",()) for k in ("igi","prices")):
             return {"cards":pun_cards,"message":pun_message}
     ending=date.fromisoformat(requested) if requested else closed_gas_day(as_of)
-    if not g.FIRST_DAY<=ending<=closed_gas_day(utc_now()):
+    if not g.FIRST_DAY<=ending<=closed_gas_day(as_of):
         return {"cards":pun_cards,"message":" ".join(filter(None,(pun_message,"La data richiesta non è un giorno gas concluso del periodo supportato.")))}
     kinds=tuple(kind for kind in ("igi","prices") if kind in request.get("kinds",()))
     # Price acquisition belongs to the market workspace. Only use the existing
@@ -677,7 +681,7 @@ def _assistant_price_readout(request, as_of):
                         if row["FlowDate"]<=ending.isoformat() and row[field] is not None),default=None) if item else None
             if latest:
                 day=date.fromisoformat(latest)
-        cards.extend(_prices(day,include_extremes=True,kinds=(kind,)))
+        cards.extend(_prices(day,include_extremes=True,kinds=(kind,),as_of=as_of))
     return {"cards":pun_cards+cards,"message":" ".join(filter(None,(pun_message,"Nessun dato gas GME già acquisito per il periodo richiesto. Aggiorna i prezzi in Mercato e previsioni." if not cards else "")))}
 
 
