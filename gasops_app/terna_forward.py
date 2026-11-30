@@ -81,6 +81,7 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
     hourly={}
     civil={}
     civil_invalid=set()
+    civil_times=set()
     seen_times=set()
     start,end=_start(first),_start(last+timedelta(days=1))
     invalid=set()
@@ -111,6 +112,8 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
                     reject("interval_alignment");continue
         except (ValueError,TypeError,OverflowError):
             reject("reference_timestamp");continue
+        civil_day=t.astimezone(ROME).date()
+        if first<=civil_day<=last+timedelta(days=1):civil_times.add(t)
         in_window=start<=t<end
         if in_window:
             seen_times.add(t)
@@ -152,7 +155,7 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
         d=first+timedelta(days=i)
         a=datetime.combine(d,time.min,ROME).astimezone(timezone.utc)
         b=datetime.combine(d+timedelta(days=1),time.min,ROME).astimezone(timezone.utc)
-        minutes=15 if any(t.astimezone(ROME).minute for t,z in civil if a<=t<b) else 60
+        minutes=15 if any(t.astimezone(ROME).minute for t in civil_times if a<=t<b) else 60
         slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
         counts={z:sum((t,z) in civil for t in slots) for z in sorted(REQUIRED)}
         ev["civil_days"].append({"day":str(d),"minutes":minutes,"expected_slots_per_zone":len(slots),
@@ -179,6 +182,23 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
         out.append({"day":d.isoformat(),"metric":kind,"gwh":float(val),"slots":len(slots),"minutes":minutes})
         coverage["complete"]=True
     return out
+
+
+def missing_next_civil_tail(evidence,last):
+    """Identify the observed complete civil day / absent 00–06 tail pattern."""
+    days=evidence.get("days",[])
+    civil=evidence.get("civil_days",[])
+    if not days or days[-1].get("day")!=str(last):return False
+    tail=days[-1]
+    current=next((x for x in civil if x["day"]==str(last)),None)
+    return bool(current and current["complete"] and not tail["complete"]
+                and tail["minutes"]==current["minutes"]
+                and all(x==tail["same_civil_day_slots_per_zone"] for x in tail["same_civil_day_valid_by_zone"].values())
+                and tail["next_civil_day_slots_per_zone"]>0
+                and all(x==0 for x in tail["next_civil_day_valid_by_zone"].values())
+                and all(x["complete"] for x in days[:-1])
+                and not (set(evidence.get("rejected_by_reason",{}))-{"outside_window"})
+                and not evidence.get("conflicting_slots"))
 
 def validate(batch):
     if set(batch)!={"acquired","first","last","rows","session"} or batch["session"]!=SESSION:
@@ -216,7 +236,7 @@ def merge(old,new,now):
     return sorted(items.values(),key=lambda b:(datetime.fromisoformat(b["acquired"]),digest(b)))
 
 
-def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=None):
+def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=None,extend_boundary=False):
     now=now or utc_now()
     if not 0<=(last-first).days<7 or last>now.astimezone(ROME).date()+timedelta(days=2):
         raise ValueError("Intervallo massimo 7 giorni, fino a D+2")
@@ -238,6 +258,32 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
             payload=_json_request("GET",url,params=params,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
             response_ok=True
             part=parse(payload,kind,first,last,clock(),evidence=evidence)
+            # Explicit manual opt-in only, one additional load request when
+            # the exact civil-boundary pattern is established. Do not splice
+            # forecast editions or broaden the operational target window.
+            if (kind=="load" and extend_boundary and missing_next_civil_tail(evidence,last)
+                    and last<=now.astimezone(ROME).date()+timedelta(days=1)):
+                initial={**evidence}
+                extended={}
+                try:
+                    payload2=_json_request("GET",url,params={**params,"dateTo":(last+timedelta(days=2)).strftime("%d/%m/%Y")},headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+                    replacement=parse(payload2,kind,first,last,clock(),evidence=extended)
+                    if len(replacement)==(last-first).days+1:
+                        part=replacement
+                        evidence=extended
+                        evidence["boundary_retry"]={"outcome":"complete","initial":initial}
+                    else:
+                        evidence["boundary_retry"]={"outcome":"incomplete","extended":extended}
+                except (SourceUnavailable,ValueError,TypeError,KeyError) as error:
+                    evidence["boundary_retry"]={"outcome":"failed","http_status":getattr(error,"status",None)}
+                    if isinstance(error,TernaHTTPError) and error.status in (401,429):
+                        diagnostics["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
+                if diagnostics.get("Wind Production Forecast",{}).get("outcome")=="deferred":
+                    rows.extend(part)
+                    diagnostics[service]=service_diagnostic(service,now,outcome="partial")
+                    diagnostics[service]["forecast_diagnostic"]=evidence
+                    notes.append(kind+": copertura incompleta; quota o autenticazione")
+                    break
             if len(part)!=(last-first).days+1:notes.append(kind+": copertura zonale/temporale incompleta")
             rows.extend(part)
             diagnostics[service]=service_diagnostic(service,now,outcome="acquired" if len(part)==(last-first).days+1 else "partial")
