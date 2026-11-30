@@ -316,7 +316,10 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
     reasons=list(point_partial_reasons(pages,records))
     evidence=pagination_evidence(pages)
     if evidence["status"]!="counts_reconciled":
-        warnings.append("ENTSOG · paginazione: "+evidence["status"])
+        labels={"metadata_missing":"metadati mancanti","total_changed":"totale variabile tra pagine",
+                "duplicate_records":"record ripetuti","short_page_total_mismatch":"pagina corta, totale discordante",
+                "total_not_reached":"totale non raggiunto","refresh_failed":"aggiornamento fallito"}
+        warnings.append("ENTSOG · paginazione: "+labels.get(evidence["status"],"non verificata"))
     if no_observation:reasons.append("source_no_observation")
     partial=partial or bool(reasons)
     if failed and "page_refresh_failed" not in reasons:reasons.append("page_refresh_failed")
