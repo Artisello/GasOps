@@ -70,3 +70,36 @@ def test_forecast_and_capacity_render_partial_public_snapshots(monkeypatch):
     app.radio(key="terna_mode").set_value("Capacità e industria").run()
     assert not app.exception and len(app.get("plotly_chart"))==1
     assert any("350,00 MW" in m.value for m in app.metric)
+
+
+def test_msd1_failed_manual_attempt_preserves_archive_and_exports_metadata(monkeypatch):
+    from gasops_app.terna_power import TernaBatchError,TernaHTTPError,service_diagnostic
+    monkeypatch.setattr(forward,"credentials",lambda *a:("fixture-id","fixture-secret"))
+    monkeypatch.setattr(forward,"utc_now",lambda:NOW)
+    def denied(client,secret,first,last,now,*,service_records):
+        for service in ("Load Forecast","Wind Production Forecast"):
+            service_records[service]=service_diagnostic(service,now,
+                error=TernaHTTPError(403,service,"b57aca2f-41b8-4a6e-a43c-2fc5f8309f94"),
+                outcome="failed")
+        raise TernaBatchError(["Terna: accesso negato"],service_records)
+    monkeypatch.setattr(forward,"acquire",denied)
+    saved=[{"acquired":NOW.isoformat(),"first":"2026-11-19","last":"2026-11-19",
+        "session":"MSD1","rows":[{"day":"2026-11-19","metric":"load","gwh":168.0,"slots":24,"minutes":60}]}]
+    app=AppTest.from_string("from gasops_app.terna_forward_page import panel\npanel()")
+    app.session_state[terna_forward.STATE]=saved
+    app.run()
+    next(b for b in app.button if b.label=="Aggiorna previsioni Terna").click().run()
+    assert not app.exception
+    report=app.session_state[forward.REPORT]
+    assert report["session"]=="MSD1" and not report["operational_certification"]
+    assert all(r["http_status"]==403 and r["business_id"]=="b57aca2f-41b8-4a6e-a43c-2fc5f8309f94"
+               for r in report["services"].values())
+    assert "fixture-secret" not in str(report) and "gwh" not in str(report)
+    assert app.session_state[terna_forward.STATE]==saved
+    assert any(e.label=="Ultimo tentativo · diagnostica MSD1" for e in app.expander)
+    app.run()
+    assert not app.exception and app.session_state[forward.REPORT]==report
+    monkeypatch.setattr(forward,"credentials",lambda *a:("",""))
+    app.run()
+    assert not app.exception
+    assert not any(e.label=="Ultimo tentativo · diagnostica MSD1" for e in app.expander)
