@@ -715,6 +715,34 @@ def risk():
                     st.dataframe(rows,hide_index=True,width="stretch")
                     st.caption(f"Test: {result['test_start']} – {result['test_end']} · {result['minimum_training_changes']}/250 variazioni minime per calibrazione; {result['minimum_test_pairs']}/300 target minimi.")
                     st.caption("p-value soltanto come riferimento quando il campione lo consente. ES ratio descrittivo; N/D se supporto insufficiente. Nessuna certificazione.")
+        with st.expander("Volatilità dinamica · EWMA / GARCH"):
+            st.caption("Confronto locale a un giorno, su variazioni IGI consecutive. Nessuna selezione automatica.")
+            if st.button("Confronta volatilità",key="igi_dynamic_volatility"):
+                from .risk_volatility import evaluate as evaluate_volatility
+                v=evaluate_volatility(archive,item["segment"],product,now)
+                if v["status"]=="integrity_review":
+                    st.warning("Integrità storico da verificare: analisi sospesa.")
+                else:
+                    st.caption(f"{v['common_targets']}/{v['test_days']} target comuni · {v['fit_failures']} fit non riusciti · minimo {v['minimum_contiguous_training']} variazioni consecutive per calibrazione.")
+                    if v["models"] is None:
+                        st.info("Campione comune insufficiente: confronto non valutabile.")
+                    else:
+                        st.dataframe([{"Modello":m,"QLIKE":r["qlike"],
+                            "MSE varianza":r["variance_mse"],"Volatilità media (€/MWh)":r["mean_forecast_volatility"]}
+                            for m,r in v["models"].items()],hide_index=True,width="stretch")
+                        st.caption("Diagnostica di coda · descrittiva")
+                        st.dataframe([{"Modello":m,"Direzione":side,"Confidenza":level+"%",
+                                "Violazioni":r["exceptions"],"Attese":r["expected_exceptions"],
+                                "Pinball":r["mean_pinball"],"Residuo ES":r["mean_es_excess_residual"]}
+                                for m,metrics in v["models"].items()
+                                for side,levels in metrics["tails"].items() for level,r in levels.items()],
+                                hide_index=True,width="stretch")
+                    latest=v["next_day"]
+                    if latest["models"]:
+                        st.caption("Volatilità candidata per "+latest["target"]+" · origine "+latest["origin"]+" · non promossa.")
+                        st.dataframe([{"Modello":m,"Volatilità (€/MWh)":r["volatility_eur_mwh"]}
+                            for m,r in latest["models"].items()],hide_index=True,width="stretch")
+                    st.caption("QLIKE e MSE: minore è meglio. Media condizionale zero e code gaussiane; copie revisionabili, non vintage prospettici. Nessuna certificazione.")
         with st.expander("EVT · storico IGI acquisito"):
             st.caption(f"{len(changes)}/{expected} variazioni D−1 confrontabili · copie revisionabili, non vintage prospettici.")
             if audit["status"]=="review":st.warning("Integrità storico da verificare: stima EVT sospesa.")
