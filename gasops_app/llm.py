@@ -621,7 +621,9 @@ class CompatibleReasoner:
         original_size=len(encode(payload).encode("utf-8"))
         allowed,public=deduplicate_synthesis_evidence(allowed,public)
         payload.update(verified_tool_results=allowed,public_operational_context=public)
-        evidence=encode(payload)
+        from .synthesis_projection import compact_shared_support,SHARED_SUPPORT_HINT
+        compact_payload,shared_support=compact_shared_support(payload)
+        evidence=encode(compact_payload)
         reduced_size=len(evidence.encode("utf-8"))
         self.synthesis_preparations+=1
         self.synthesis_evidence_bytes+=reduced_size
@@ -655,6 +657,8 @@ class CompatibleReasoner:
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
             instruction+="\nFonti pertinenti obbligatorie: "+", ".join(required_codes)+". Per ognuna usa un dato specifico con periodo, unità e perimetro, oppure spiega la lacuna se non disponibile/non recente; cita il codice nei riferimenti. Non limitarti a elencare i nomi delle fonti. Non inventare correlazioni, causalità o confronti fra granularità diverse."
+        if shared_support:
+            instruction+="\n"+SHARED_SUPPORT_HINT
         messages=[{"role":"system","content":SYNTHESIS_SYSTEM}, {"role":"user","content":f"{instruction}\n{evidence}"}]
         cache=self.synthesis_cache if self.config.groq and not repair else None
         cache_key=sha256(json.dumps([resilience.identity(self.config),str(as_of),messages],ensure_ascii=False,separators=(",",":")).encode()).hexdigest() if cache is not None else None
