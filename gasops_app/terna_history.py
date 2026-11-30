@@ -7,7 +7,7 @@ import argparse,json,math,os,sqlite3,time
 
 from .data import ROME,ROOT
 from .models import utc_now
-from .terna_power import credentials,load_power,latest_day,SOURCES,expected_slot_counts
+from .terna_power import credentials,load_power,latest_day,SOURCES,expected_slot_counts,quantity_usable
 from .public_data import SourceUnavailable
 
 STATE="terna_history_v1"
@@ -60,7 +60,7 @@ def make_batch(power,completed):
         raise ValueError("Timestamp di acquisizione incoerente")
     rows=[]
     for r in power["rows"]:
-        if r["metric"] in METRICS and r["gwh"] is not None and r["valid_slots"]==r["expected_slots"]:
+        if quantity_usable(r) and r["metric"] in METRICS and r["gwh"] is not None and r["valid_slots"]==r["expected_slots"]:
             rows.append({"day":r["gas_day"],"metric":r["metric"],"gwh":float(r["gwh"]),"slots":r["valid_slots"]})
     return validate({"acquired_at":completed.astimezone(UTC).isoformat(),"first":str(power["first"]),"last":str(power["last"]),
                      "convention":CONVENTION,"rows":sorted(rows,key=lambda x:(x["day"],x["metric"]))})
@@ -100,7 +100,7 @@ def summary(batches):
     days={m:set() for m in METRICS}
     for b in batches:
         for r in b["rows"]:
-            days[r["metric"]].add(r["day"])
+            if quantity_usable(r):days[r["metric"]].add(r["day"])
     return [{"metric":m,"days":len(ds),"first":min(ds) if ds else None,"last":max(ds) if ds else None} for m,ds in days.items()]
 
 
