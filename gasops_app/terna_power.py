@@ -321,8 +321,14 @@ def _timestamp(item,minutes):
     return dt.astimezone(UTC)
 
 
+def expected_slot_counts(day,metric):
+    """Complete DST-aware days; generation accepts hourly or quarter-hourly energy."""
+    seconds=int((_start(day+timedelta(days=1))-_start(day)).total_seconds())
+    return (seconds//3600,seconds//900) if metric in SOURCES else (seconds//900,)
+
+
 def parse_power(payload,kind,first,last):
-    key,step=("actual_generation",60) if kind=="generation" else ("total_load",15)
+    key,step=("actual_generation",15) if kind=="generation" else ("total_load",15)
     if not isinstance(payload,dict) or not isinstance(payload.get("result"),dict) or payload["result"].get("status")!="Completed":
         raise SourceSchemaError("Stato risposta Terna non completato.")
     rows=payload.get(key)
@@ -358,6 +364,11 @@ def parse_power(payload,kind,first,last):
     if timestamp_errors:
         # Keep the existing fail-closed contract, but collect all timestamp reasons.
         raise TernaTimestampError(next(iter(timestamp_errors)),step,timestamp_errors)
+    # Resolve generation cadence once per requested batch, across categories.
+    # Any quarter-hour evidence requires the full quarter-hour grid for every
+    # published aggregate in that batch; never downsample a sparse day to hourly.
+    if kind=="generation" and not any(t.astimezone(ROME).minute for t,_ in groups):
+        step=60
     result=[]
     fields=SOURCES if kind=="generation" else ("load","load_forecast")
     for i in range((last-first).days+1):

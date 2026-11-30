@@ -30,8 +30,8 @@ def test_distinct_timestamp_rejection(changes, reason):
 
 def test_invalid_records_are_counted_not_used():
     rows = [ROW,dict(ROW,date_offset="+02:00"),
-            dict(ROW,date="2026-11-28 06:15:00"),
-            dict(ROW,date="2026-11-28 06:30:00")]
+            dict(ROW,date="2026-11-28 06:10:00"),
+            dict(ROW,date="2026-11-28 06:20:00")]
     with pytest.raises(power.TernaTimestampError) as err:
         power.parse_power({"result":{"status":"Completed"},"actual_generation":rows},
                           "generation",DAY,DAY)
@@ -70,7 +70,7 @@ def test_single_probe_reports_timestamp_reason(monkeypatch):
     monkeypatch.setattr(power,"get_token",lambda *a:"fixture-token")
     monkeypatch.setattr(power,"_json_request",lambda *a,**k:{
         "result":{"status":"Completed"},
-        "actual_generation":[dict(ROW,date="2026-11-28 06:15:00")]})
+        "actual_generation":[dict(ROW,date="2026-11-28 06:10:00")]})
     result=diag.probe("id","secret","Actual Generation",now=NOW)
     assert result["status"]=="HTTP 200"
     assert result["timestamp_diagnostic"]["rejected_by_reason"]=={"interval_alignment":1}

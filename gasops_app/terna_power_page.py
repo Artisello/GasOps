@@ -85,7 +85,7 @@ def _annual():
 
 
 def _daily():
-    st.caption("Italia · generazione netta oraria e carico · aggregazione sperimentale 06:00–06:00")
+    st.caption("Italia · generazione netta 15/60 min e carico · aggregazione sperimentale 06:00–06:00")
     with st.expander("Documentazione API"):
         st.markdown(f"[Actual Generation]({GEN_DOC}) · [Total Load]({LOAD_DOC}) · [Access token]({TOKEN_DOC})")
     from .terna_history_page import panel as history_panel
@@ -258,7 +258,7 @@ def _daily():
         st.caption("Minimo 7 coppie e variabilità non nulla. Correlazione descrittiva su finestra breve, non causalità né rendimento; perimetri diversi. Nessun dato assunto zero, nessun input al forecast.")
     else:
         st.caption("Confronto ENTSOG non disponibile per il periodo acquisito.")
-    with st.expander("Copertura oraria e download"):
+    with st.expander("Copertura temporale e download"):
         st.dataframe(frame.assign(metric=frame.metric.map(LABELS)).rename(columns={"gas_day":"Giorno gas","metric":"Indicatore","gwh":"GWh elettrici","valid_slots":"Intervalli validi","expected_slots":"Intervalli attesi"}),hide_index=True,width="stretch")
         st.download_button("CSV Terna con fonte",frame.assign(source="Terna",source_url=PORTAL,
             acquired_at=power["acquired"],time_convention="assumed interval start; Rome 06:00 gas day").to_csv(index=False),
