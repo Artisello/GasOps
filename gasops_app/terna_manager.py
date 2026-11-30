@@ -1,4 +1,4 @@
-"""Process-local Bronze quota guard. No payloads, secrets or disk token storage."""
+"""Bronze quota guard with host-local SQLite accounting and RAM tokens."""
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -10,6 +10,7 @@ from threading import RLock
 from time import monotonic, sleep
 
 from .public_data import SourceUnavailable
+from .terna_quota import QuotaLedger
 
 DAILY_LIMIT = 270
 WINDOW = 86400
@@ -28,13 +29,14 @@ def credential_key(client, secret):
 
 
 class TernaManager:
-    def __init__(self, *, clock=monotonic, pause=sleep, limit=DAILY_LIMIT):
+    def __init__(self, *, clock=monotonic, pause=sleep, limit=DAILY_LIMIT, ledger=None):
         if type(limit) is not int or not 1 <= limit <= DAILY_LIMIT:
             raise ValueError("Invalid Terna budget")
         self.lock = RLock()
         self.clock = clock
         self.pause = pause
         self.limit = limit
+        self.ledger = ledger
         self._starts = deque()
         self._last = None
         self._blocked_until = 0
@@ -50,6 +52,14 @@ class TernaManager:
         # Serialize HTTP exchanges, including the response body. Failures still
         # consume budget. No retries or alternate network routes.
         with self.lock:
+            if self.ledger is not None:
+                if self.clock() < self._blocked_until:
+                    raise SourceUnavailable("Terna: cooldown quota attivo.",code="deferred",
+                                            retry_after_seconds=ceil(self._blocked_until-self.clock()))
+                with self.ledger.transport_lock():
+                    self.ledger.reserve(self.limit,MIN_SPACING)
+                    yield
+                return
             now = self.clock()
             self._trim(now)
             if now < self._blocked_until:
@@ -87,6 +97,8 @@ class TernaManager:
                 except (ValueError, TypeError, OverflowError, AttributeError):
                     pass
                 self._blocked_until = max(self._blocked_until,self.clock()+delay)
+                if self.ledger is not None:
+                    self.ledger.block(delay)
 
     def token(self, key):
         with self.lock:
@@ -117,6 +129,8 @@ class TernaManager:
 
     def status(self):
         with self.lock:
+            if self.ledger is not None:
+                return self.ledger.status(self.limit,MIN_SPACING)
             now=self.clock()
             self._trim(now)
             used=len(self._starts)
@@ -125,4 +139,4 @@ class TernaManager:
                     "minimum_spacing_seconds":MIN_SPACING}
 
 
-MANAGER = TernaManager()
+MANAGER = TernaManager(ledger=QuotaLedger())
