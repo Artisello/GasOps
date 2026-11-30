@@ -122,6 +122,7 @@ def test_shared_support_is_not_a_citation_id_and_grounding_unchanged(monkeypatch
 
 
 def test_full_workflow_persists_nested_arera_as_distinct_citation():
+    from datetime import datetime,timezone
     from gasops_app.agents import Assumptions,MarketContext
     from gasops_app.data import synthetic
     from gasops_app.regulatory import Library
@@ -132,7 +133,7 @@ def test_full_workflow_persists_nested_arera_as_distinct_citation():
     saved=deepcopy(original)
     model=CompatibleReasoner(LLMConfig("fixture","http://localhost:11434/v1"))
     model._chat=lambda messages:{"content":json.dumps({"interpretation":"CMEM,m: 88,36 €/MWh.","references":["src:"+PRICE]})}
-    report=run_workflow(MarketContext(synthetic()),Library([]),Assumptions(),full=True,essential=True,
+    report=run_workflow(MarketContext(synthetic(),"Seasonal regression",datetime(2026,11,30,tzinfo=timezone.utc)),Library(),Assumptions(),full=True,essential=True,
                         planned_only=True,reasoner=model,public_context=original)
     assert original==saved
     assert report.assumptions["public_operational_context"][PRICE]==QUOTE
