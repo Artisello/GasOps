@@ -28,6 +28,41 @@ Nel mercato compaiono subito i consumi osservati. **Calcola previsione** avvia l
 
 I.G.O.R. è un prototipo indipendente, non ufficiale Snam. Gli identificatori tecnici e le configurazioni di deployment restano invariati per compatibilità.
 
+## Verifica empirica Terna — novembre 2026
+
+**Scoperta:** nel campione quartorario osservato il campo di generazione `actual_generation_GWh` si comporta come un valore energetico equivalente orario. La somma diretta sovrastima l'energia; l'integrazione con fattore **0,25** è supportata dal bilancio elettrico osservato. È un risultato empirico del progetto, non una conferma formale della definizione API da parte di Terna.
+
+Verifica del 30 novembre 2026, su export del [Download Center Terna](https://dati.terna.it/download-center): Actual Generation, Total Load, Energy Balance e Physical Foreign Flow. Intervallo: 1–28 novembre (28 giorni gas completi, 06:00–06:00 Europe/Rome). Il confronto usa produzione netta per fonte, autoconsumo separato, saldo estero e pompaggio con segno negativo; il fabbisogno in MW viene integrato su 15 minuti (× 0,25 / 1000 per GWh).
+
+| Risultato | Valore |
+| --- | ---: |
+| Giorni gas confrontati | 28/28 |
+| Generazione: osservazioni coincidenti fra Actual Generation ed Energy Balance, autoconsumo incluso | 16.704/16.704 |
+| Errore assoluto ponderato vs fabbisogno, con saldo Energy Balance | 0,01748% |
+| Errore assoluto ponderato vs fabbisogno, con scambi fisici | 0,08153% |
+
+Errore ponderato = 100 × somma degli scarti assoluti giornalieri / somma del fabbisogno osservato. Gli scambi programmati non sostituiscono gli scambi fisici. Esempio del giorno gas 28 novembre (GWh elettrici):
+
+| Componente | Somma API / riferimento | Energia normalizzata |
+| --- | ---: | ---: |
+| Termoelettrico | 1.203,68 | 300,92 |
+| Eolico | 648,52 | 162,13 |
+| Fotovoltaico | 258,76 | 64,69 |
+| Idroelettrico | 303,68 | 75,92 |
+| Geotermico | 57,60 | 14,40 |
+| Totale cinque fonti | 2.472,24 | 618,06 |
+| Autoconsumo (separato) | — | 59,761 |
+| Saldo estero Energy Balance | — | +111,380 |
+| Pompaggio | — | −14,160 |
+| Fabbisogno ricostruito | — | 775,041 |
+| Fabbisogno osservato | — | 775,235 |
+
+Scarto giornaliero: circa 0,194 GWh (0,025%). Il termoelettrico comprende tutti i combustibili e non equivale al gas consumato.
+
+**Implementazione** ([PR #321](https://github.com/Artisello/GasOps/pull/321)): somma diretta per serie orarie; fattore 0,25 applicato una sola volta alle nuove serie quartorarie complete, con marcatore `terna_qh_hour_equivalent_2026_11_v1`. I vecchi aggregati quartorari privi di marcatore restano esclusi; vanno riacquisiti, non riscalati. Il campione non certifica periodi diversi o future modifiche del provider. Gli export originali non sono redistribuiti nel repository. La verifica può essere ripetuta acquisendo gli stessi dataset, allineando i timestamp e integrando le serie complete; maggiori dettagli in [audit delle fonti live](docs/LIVE_DATA_PHASE_2_AUDIT.md).
+
+**Diagnostica live precedente alla normalizzazione**, 30 novembre 2026, 18:44 CET: OAuth riuscito, Actual Generation e Total Load HTTP 200 con 14/14 giorni (15–28 novembre); tutte le cinque categorie presenti nel giorno controllato. Anche Load Forecast e Wind Production Forecast HTTP 200, ma copertura/schema MSD1 non ancora validati. Una risposta HTTP 200 non prova correttezza quantitativa, copertura o affidabilità operativa.
+
 ## Stato di rilascio
 
 Prototipo dimostrativo indipendente, non sistema Snam certificato. [Checklist di rilascio e limiti](docs/PRODUCTION_READINESS.md) · [Demo esplorabile](DEMO.md).
