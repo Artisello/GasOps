@@ -76,3 +76,28 @@ def test_offline_or_missing_credentials_never_calls_oauth(monkeypatch):
     assert not diag.probe_all("", "", now=NOW)["coverage_passed"]
     with cached_only():
         assert not diag.probe_all("id", "secret", now=NOW)["coverage_passed"]
+
+
+@pytest.mark.parametrize("code",["invalid_json","response_too_large","schema_invalid_shape"])
+def test_probe_retains_http_200_when_transport_rejects_body(monkeypatch,code):
+    from gasops_app.public_data import SourceUnavailable
+    monkeypatch.setattr(power,"get_token",lambda *a:"fixture")
+    def invalid(*a,**kw):
+        raise SourceUnavailable("Risposta non validabile",code=code,http_status=200)
+    monkeypatch.setattr(power,"_json_request",invalid)
+    result=diag.probe("id","secret","Load Forecast",now=NOW)
+    assert result["status"]=="HTTP 200" and result["oauth"]=="OK"
+    assert result["reason_code"]==code and "coverage" not in result
+
+
+def test_invalid_oauth_body_does_not_authorize_services(monkeypatch):
+    from gasops_app.public_data import SourceUnavailable
+    def invalid(*a):
+        raise SourceUnavailable("Token non valido",code="schema_invalid_shape",http_status=200)
+    monkeypatch.setattr(power,"get_token",invalid)
+    monkeypatch.setattr(power,"_json_request",lambda *a,**k:pytest.fail("unexpected data request"))
+    report=diag.probe_all("id","secret",now=NOW)
+    assert report["services"]["OAuth"]["status"]=="HTTP 200"
+    assert report["services"]["OAuth"]["reason_code"]=="schema_invalid_shape"
+    assert all(report["services"][s]["status"]=="Non verificato" for s in diag.SERVICES[1:])
+    assert not report["coverage_passed"]

@@ -4,7 +4,7 @@ from math import isfinite
 
 from .data import ROME
 from .models import utc_now
-from .public_data import SourceUnavailable, network_allowed
+from .public_data import SourceUnavailable, network_allowed, acquisition_diagnostic_fields
 from . import terna_power as power
 
 SERVICES = ("OAuth", "Actual Generation", "Total Load", "Load Forecast", "Wind Production Forecast")
@@ -89,9 +89,14 @@ def _probe(client, secret, service, *, now=None, token=None):
         if result["oauth"] != "OK":
             result["oauth"] = "HTTP " + str(error.status)
         result.update(status="HTTP " + str(error.status), detail=str(error),
-                      business_id=error.business_id)
+                      business_id=error.business_id,reason_code=error.diagnostic_code)
     except SourceUnavailable as error:
-        result.update(status="Non disponibile", detail=str(error))
+        fields=acquisition_diagnostic_fields(error)
+        status=fields["http_status"]
+        result.update(status=f"HTTP {status}" if status is not None else "Non disponibile",
+                      detail=str(error),reason_code=fields["reason_code"])
+        if result["oauth"]!="OK" and status is not None:
+            result["oauth"]=f"HTTP {status} · non validato"
     return result
 
 
@@ -115,9 +120,10 @@ def probe_all(client, secret, *, now=None):
             with power.fresh_oauth():
                 token = power.get_token(client, secret)
         except SourceUnavailable as error:
-            status = "HTTP " + str(error.status) if isinstance(error, power.TernaHTTPError) else "Non disponibile"
-            results["OAuth"] = {**deferred("OAuth", "Autenticazione non riuscita.", status),
-                                "status": status}
+            fields=acquisition_diagnostic_fields(error)
+            status = f"HTTP {fields['http_status']}" if fields["http_status"] is not None else "Non disponibile"
+            results["OAuth"] = {**deferred("OAuth", "Autenticazione non riuscita o non validata.", status),
+                                "status": status,"reason_code":fields["reason_code"]}
             for service in SERVICES[1:]:
                 results[service] = deferred(service, "Non interrogato: OAuth non riuscito.", status)
             return report
