@@ -95,7 +95,7 @@ def _collect_context_uncached(
     if NETWORK in only:
         from .assistant_network import collect_network
         public[NETWORK]=collect_network(store,state,now,question,day=day)
-    if PRICE in only:
+    if full or PRICE in only:
         add_price_source(public)
     if not full:
         complete_requirements(public,[key for key in requested if key!=GME])
