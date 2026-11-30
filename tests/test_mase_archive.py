@@ -36,3 +36,15 @@ def test_report_missing_or_wrong_unit():
         report_rows(source, raw.replace(b"12.92,bcm", b"12.92,Sm3"))
     with pytest.raises(ValueError):
         report_rows(source, b"\n".join(raw.splitlines()[:-1]))
+
+
+def test_previous_edition_preserved_without_duplicate_active_months(tmp_path):
+    old="mase_unmig_report_2026_feb"
+    previous=report_rows(old,read_report(old))
+    assert next(r[5] for r in previous if r[0]=="2026-02" and r[1]=="IT")=="218708141"
+    active=observations()
+    assert len({(r["period"],r["geography"],r["grain"]) for r in active})==len(active)
+    w=Warehouse(tmp_path/"vintages.db")
+    assert w.ingest(old,read_report(old))["status"]=="validated"
+    assert w.ingest("mase_unmig_report_2026_mar",read_report("mase_unmig_report_2026_mar"))["status"]=="validated"
+    assert sum(r["observations"] for r in w.manifest())==15
