@@ -572,9 +572,14 @@ def overview_panel():
     if not archive:
         requested = (dict(first=anchor,last=anchor) if chosen else
                      dict(first=completed-timedelta(days=6),last=completed) if refresh else {})
+        from .weather_source import enabled as weather_enabled
         job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,
-                                   event_day=status.gas_day,include_current_iip=chosen is None,monthly=chosen is None,**requested)
+                                   event_day=status.gas_day,include_current_iip=chosen is None,monthly=chosen is None,
+                                   secondary=chosen is None,weather=weather_enabled(st.session_state),**requested)
     watch(store,job,connections)
+    if not archive and chosen is None:
+        from .terna_recovery_page import launch as recover_terna
+        recover_terna(force=refresh)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations

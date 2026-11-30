@@ -152,11 +152,14 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), monthly_work=(), monthly_force=False):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), monthly_work=(), monthly_force=False, secondary_work=()):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     if monthly_work:
         from .monthly_recovery import recover
         recover(store,monthly_work,force=monthly_force,clock=clock)
+    if secondary_work:
+        from .secondary_recovery import recover as secondary_recover
+        secondary_recover(store,secondary_work,force=monthly_force,clock=clock)
     saved = journal(store)
     from .event_recovery import provider_paused
     event_throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
@@ -317,7 +320,7 @@ _RUNNING = {}
 
 
 def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False,
-             event_day=None, include_current_iip=False, monthly=False):
+             event_day=None, include_current_iip=False, monthly=False, secondary=False, weather=False):
     if not network_allowed():
         return None
     key = store.path.resolve()
@@ -337,10 +340,13 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
                                        include_current_iip=include_current_iip)
         from .monthly_recovery import plan as monthly_plan
         monthly_work=monthly_plan(store,now,force=force) if monthly else ()
-        if not work and not event_tasks and not monthly_work:
+        from .secondary_recovery import plan as secondary_plan
+        secondary_work=secondary_plan(store,now,weather=weather,force=force) if secondary else ()
+        if not work and not event_tasks and not monthly_work and not secondary_work:
             _RUNNING.pop(key,None)
             return None
-        extras={"monthly_work":monthly_work,"monthly_force":force} if monthly_work else {}
+        extras={"monthly_work":monthly_work,"monthly_force":force} if monthly_work or secondary_work else {}
+        if secondary_work:extras["secondary_work"]=secondary_work
         job = _EXECUTOR.submit(synchronize,store,network,work,now,api_key=api_key,detail=detail,event_tasks=event_tasks,**extras)
         _RUNNING[key] = job
         return job

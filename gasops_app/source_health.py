@@ -505,6 +505,9 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
             kind="era5" if name=="Open-Meteo · ERA5" else "forecast"
             at=weather.get("attempts",{}).get(kind) if "attempts" in weather else weather.get("attempted")
             if at:records.append(("weather_"+kind,{"at":at,"outcome":"completed_unverified"}))
+        if key in ("acer","weather"):
+            secondary_key="acer" if key=="acer" else "era5" if name.endswith("ERA5") else "forecast"
+            records.append(("secondary_background",state.get("secondary_recovery",{}).get(secondary_key)))
         rows[-1].update(acquisition_diagnostic(now,*records))
         if name=="GIE · AGSI+":
             from .agsi_revisions import review as agsi_revision_review
