@@ -95,7 +95,7 @@ def _wind_shape(records):
             "field_limit_reached":truncated,"zone_label_counts":zones}
 
 
-def parse(payload,kind,first,last,acquired,*,evidence=None):
+def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None):
     """Strict MSD1 parser with bounded, value-free evidence from the same pass."""
     ev={} if evidence is None else evidence
     ev.update(schema="unverified",received=0,rejected_by_reason={},days=[])
@@ -218,8 +218,16 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
         minutes=15 if any(t.astimezone(ROME).minute for t in civil_times if a<=t<b) else 60
         slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
         counts={z:sum((t,z) in civil for t in slots) for z in sorted(REQUIRED)}
+        complete=all(n==len(slots) for n in counts.values())
         ev["civil_days"].append({"day":str(d),"minutes":minutes,"expected_slots_per_zone":len(slots),
-            "valid_slots_by_zone":counts,"complete":all(n==len(slots) for n in counts.values())})
+            "valid_slots_by_zone":counts,"complete":complete})
+        if civil_preview is not None and kind=="load" and first<=d<=last and complete:
+            # Separate local preview, never a gas-day archive entry. Require
+            # an unambiguous cadence and a clean response (except window rows).
+            if not (set(reasons)-{"outside_window"}) and not civil_invalid:
+                value=sum(civil[t,z] for t in slots for z in REQUIRED)*minutes/60000
+                civil_preview.append({"civil_day":str(d),"load_gwh":float(value),
+                    "slots_per_zone":len(slots),"minutes":minutes,"zones":len(REQUIRED)})
     out=[]
     for day in pd.date_range(first,last):
         d=day.date()
@@ -296,7 +304,7 @@ def merge(old,new,now):
     return sorted(items.values(),key=lambda b:(datetime.fromisoformat(b["acquired"]),digest(b)))
 
 
-def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=None,extend_boundary=False):
+def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=None,extend_boundary=False,civil_preview=None):
     now=now or utc_now()
     if not 0<=(last-first).days<7 or last>now.astimezone(ROME).date()+timedelta(days=2):
         raise ValueError("Intervallo massimo 7 giorni, fino a D+2")
@@ -317,25 +325,40 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
         try:
             payload=_json_request("GET",url,params=params,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
             response_ok=True
-            part=parse(payload,kind,first,last,clock(),evidence=evidence)
+            acquired=clock()
+            preview=[]
+            part=parse(payload,kind,first,last,acquired,evidence=evidence,
+                       **({"civil_preview":preview} if kind=="load" and civil_preview is not None else {}))
+            if kind=="load" and civil_preview is not None:
+                civil_preview.update(acquired=acquired.isoformat(),rows=preview)
             # Explicit manual opt-in only, one additional load request when
             # the exact civil-boundary pattern is established. Do not splice
             # forecast editions or broaden the operational target window.
+            if kind=="load" and extend_boundary and len(part)!=(last-first).days+1:
+                evidence["boundary_retry"]={"outcome":"not_attempted","reason":
+                    "horizon_limit" if last>now.astimezone(ROME).date()+timedelta(days=1)
+                    else "missing_tail_pattern_not_established"}
             if (kind=="load" and extend_boundary and missing_next_civil_tail(evidence,last)
                     and last<=now.astimezone(ROME).date()+timedelta(days=1)):
-                initial={**evidence}
+                initial={k:v for k,v in evidence.items() if k!="boundary_retry"}
                 extended={}
                 try:
                     payload2=_json_request("GET",url,params={**params,"dateTo":(last+timedelta(days=2)).strftime("%d/%m/%Y")},headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
-                    replacement=parse(payload2,kind,first,last,clock(),evidence=extended)
+                    extended_at=clock()
+                    extended_preview=[]
+                    replacement=parse(payload2,kind,first,last,extended_at,evidence=extended,
+                        **({"civil_preview":extended_preview} if civil_preview is not None else {}))
                     if len(replacement)==(last-first).days+1:
                         part=replacement
+                        if civil_preview is not None:
+                            civil_preview.update(acquired=extended_at.isoformat(),rows=extended_preview)
                         evidence=extended
                         evidence["boundary_retry"]={"outcome":"complete","initial":initial}
                     else:
                         evidence["boundary_retry"]={"outcome":"incomplete","extended":extended}
                 except (SourceUnavailable,ValueError,TypeError,KeyError) as error:
-                    evidence["boundary_retry"]={"outcome":"failed","http_status":getattr(error,"status",None)}
+                    evidence["boundary_retry"]={"outcome":"failed","http_status":getattr(error,"http_status",getattr(error,"status",None)),
+                        "reason_code":getattr(error,"diagnostic_code",None),"extended":extended}
                     if isinstance(error,TernaHTTPError) and error.status in (401,429):
                         diagnostics["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
                 if diagnostics.get("Wind Production Forecast",{}).get("outcome")=="deferred":
