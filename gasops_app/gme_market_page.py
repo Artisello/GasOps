@@ -578,7 +578,7 @@ def settlement(balance):
 
 
 def risk():
-    from .gme_analysis import price_backtest
+    from .gme_analysis import price_backtest,price_evt
     st.subheader("Rischio prezzo IGI")
     _automatic_sources((_headline_windows(closed_gas_day(utc_now()))[0],))
     item = snapshot("igi", api_only=True)
@@ -588,6 +588,14 @@ def risk():
     _credit(item)
     product = st.selectbox("Prodotto IGI", sorted({row["Product"] for row in item["rows"]}), key="gme_risk_product")
     try:
+        evt=price_evt(item,product)
+        n=evt["observed_changes"]
+        required=evt["buy_price_increase"]["minimum_observations"]
+        if n<required:
+            st.caption(f"EVT/POT · {n}/{required} variazioni giornaliere originali. Storico insufficiente: nessuna stima estrema.")
+        else:
+            with st.expander("Diagnostica EVT dei movimenti IGI"):
+                st.json(evt,expanded=False)
         result = price_backtest(item, product)
     except ValueError as error:
         st.info(str(error))
