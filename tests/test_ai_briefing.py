@@ -548,3 +548,25 @@ def test_full_context_targets_daily_sources_without_rewriting_monthly_or_forecas
     assert result[DAILY]["period"]==result["AGSI+"]["gas_day"]==str(target)
     assert result["Open-Meteo"]["points"][0]["day"]=="2026-11-18"
     assert result["Terna · outlook"]["period"]=="2026-11-19"
+
+
+def test_operational_day_only_targets_daily_market_context(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    from gasops_app import briefing_market_sources as m
+    from gasops_app.assistant_sources import DAILY,MONTHLY
+    from gasops_app.models import Kind
+    target=date(2026,11,15)
+    selected=SimpleNamespace(origin=SimpleNamespace(grain="monthly",kind=Kind.HISTORICAL,archive=False))
+    daily=SimpleNamespace(origin=SimpleNamespace(grain="daily"))
+    monkeypatch.setattr(m,"load_daily",lambda *a,**kw:(daily,None))
+    seen={}
+    def context(bundle,now,**kw):
+        seen[bundle.origin.grain]=kw
+        return {"source":bundle.origin.grain,"status":"available","values":{"demand_gwh":100}}
+    monkeypatch.setattr(m,"market_context",context)
+    result=m.collect_market_sources(None,selected,NOW,{},clock=lambda:NOW,
+                                    only={MONTHLY,DAILY},operational_day=target)
+    assert seen=={"monthly":{},"daily":{"day":target}}
+    assert result[DAILY]["values"]["demand_gwh"]==100
+    assert result[MONTHLY]["values"]["demand_gwh"]==100
