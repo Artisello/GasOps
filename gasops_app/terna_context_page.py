@@ -8,7 +8,7 @@ from .visuals import plot, info
 from .italiano import numero
 from .data import ROME
 from .models import utc_now
-from .terna_power import credentials,PORTAL
+from .terna_power import session_credentials as credentials,PORTAL
 from .terna_context import STATE,ATTEMPT,SELECT,MAX_BYTES,DOCS,UNITS,acquire,merge,scopes,latest_rows,import_exchange,exchange_payload
 from .public_data import SourceUnavailable, SourceSchemaError
 
