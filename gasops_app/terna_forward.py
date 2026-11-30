@@ -1,5 +1,5 @@
 """Terna market-session forecasts. No use of realised future electricity."""
-from datetime import date,datetime,timedelta,timezone
+from datetime import date,datetime,time,timedelta,timezone
 from hashlib import sha256
 import json,re
 import pandas as pd
@@ -49,22 +49,38 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
     if payload["result"].get("status")!="Completed":
         ev["schema"]="not_completed"
         raise SourceSchemaError("Risposta Terna non completata",code="invalid_status")
+    required=("reference_date","date_tz","session_type","zone","load_MW") + (
+        ("offset",) if kind=="load" else ("prevision_date","publication_date"))
     raw=payload.get("forecast_load")
+    schema="documented_array"
     if not isinstance(raw,list):
         ev["schema"]="missing_or_invalid_array"
-        # Only known field presence and a count; never export arbitrary provider keys.
-        ev["other_array_count"]=sum(isinstance(v,list) for k,v in payload.items() if k!="forecast_load")
-        raise SourceSchemaError("Array previsioni Terna non riconosciuto",code="schema_missing_field")
+        others=[v for k,v in payload.items() if k!="forecast_load" and isinstance(v,list)]
+        ev["other_array_count"]=len(others)
+        # Wind's authenticated endpoint may use a different envelope key.
+        # Only the single alternative array with the entire documented
+        # record contract is eligible. No guessing a numeric field or unit.
+        if kind=="wind" and len(others)==1 and "forecast_load" not in payload:
+            candidate=others[0]
+            if 0<len(candidate)<=24000:
+                ev["alternate_array_records"]=len(candidate)
+                known=(*required,"offset","wind_MW","production_MW","forecast_wind_MW")
+                ev["alternate_known_field_counts"]={k:sum(isinstance(r,dict) and k in r for r in candidate) for k in known}
+                if all(isinstance(r,dict) and set(required)<=set(r) for r in candidate):
+                    raw=candidate
+                    schema="alternate_array_documented_records"
+        if not isinstance(raw,list):
+            raise SourceSchemaError("Array previsioni Terna non riconosciuto",code="schema_missing_field")
     ev["received"]=len(raw)
     if not raw or len(raw)>24000:
         ev["schema"]="empty_array" if not raw else "array_too_large"
         raise SourceSchemaError("Previsioni Terna assenti o oltre limite")
-    ev["schema"]="documented_array"
-    required=("reference_date","date_tz","session_type","zone","load_MW") + (
-        ("offset",) if kind=="load" else ("prevision_date","publication_date"))
+    ev["schema"]=schema
     ev["missing_fields"]={k:0 for k in required}
     ev["minute_counts"]={str(i):0 for i in (0,15,30,45)}
     hourly={}
+    civil={}
+    civil_invalid=set()
     seen_times=set()
     start,end=_start(first),_start(last+timedelta(days=1))
     invalid=set()
@@ -74,7 +90,10 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
         missing=[k for k in required if k not in row or row[k] is None or row[k]==""]
         if missing:
             for k in missing:ev["missing_fields"][k]+=1
-            reject("missing_field");continue
+            # Still retain the timestamp cadence when only the value or
+            # publication metadata is missing, never downgrade to hourly.
+            if any(k in missing for k in ("reference_date","date_tz","session_type","zone","offset") if k in required):
+                reject("missing_field");continue
         if row.get("date_tz")!="Europe/Rome":
             reject("timezone");continue
         if row.get("session_type")!=SESSION:
@@ -92,12 +111,15 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
                     reject("interval_alignment");continue
         except (ValueError,TypeError,OverflowError):
             reject("reference_timestamp");continue
-        if not start<=t<end:
-            reject("outside_window");continue
-        # Do not silently downgrade sparse subhourly responses to hourly.
-        seen_times.add(t)
-        minute=str(t.astimezone(ROME).minute)
-        ev["minute_counts"][minute]+=1
+        in_window=start<=t<end
+        if in_window:
+            seen_times.add(t)
+            minute=str(t.astimezone(ROME).minute)
+            ev["minute_counts"][minute]+=1
+        else:
+            reject("outside_window")
+        if missing:
+            reject("missing_field");continue
         if kind=="wind":
             try:
                 issue=stamp_local(row["prevision_date"])
@@ -113,11 +135,28 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
         except (ValueError,TypeError,ArithmeticError):
             reject("invalid_value");continue
         key=(t,zone)
+        civil_day=t.astimezone(ROME).date()
+        if first<=civil_day<=last+timedelta(days=1):
+            if key in civil and civil[key]!=value:civil_invalid.add(key)
+            civil[key]=value
+        if not in_window:continue
         if key in hourly and hourly[key]!=value:invalid.add(key)
         hourly[key]=value
     for key in invalid:hourly.pop(key,None)
     ev["conflicting_slots"]=len(invalid)
     ev["accepted_zone_slots"]=len(hourly)
+    for key in civil_invalid:civil.pop(key,None)
+    # Civil-day coverage is a separate diagnostic: never an operational row.
+    ev["civil_days"]=[]
+    for i in range((last-first).days+2):
+        d=first+timedelta(days=i)
+        a=datetime.combine(d,time.min,ROME).astimezone(timezone.utc)
+        b=datetime.combine(d+timedelta(days=1),time.min,ROME).astimezone(timezone.utc)
+        minutes=15 if any(t.astimezone(ROME).minute for t,z in civil if a<=t<b) else 60
+        slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
+        counts={z:sum((t,z) in civil for t in slots) for z in sorted(REQUIRED)}
+        ev["civil_days"].append({"day":str(d),"minutes":minutes,"expected_slots_per_zone":len(slots),
+            "valid_slots_by_zone":counts,"complete":all(n==len(slots) for n in counts.values())})
     out=[]
     for day in pd.date_range(first,last):
         d=day.date()
@@ -126,8 +165,14 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
         slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
         in_day={t for t,z in hourly if a<=t<b}
         by_zone={z:sum((t,z) in hourly for t in slots) for z in sorted(REQUIRED)}
+        prefix=[t for t in slots if t.astimezone(ROME).date()==d]
+        suffix=[t for t in slots if t.astimezone(ROME).date()!=d]
         coverage={"day":str(d),"minutes":minutes,"expected_slots_per_zone":len(slots),
-                  "valid_slots_by_zone":by_zone,"complete":False}
+                  "valid_slots_by_zone":by_zone,"complete":False,
+                  "same_civil_day_slots_per_zone":len(prefix),
+                  "next_civil_day_slots_per_zone":len(suffix),
+                  "same_civil_day_valid_by_zone":{z:sum((t,z) in hourly for t in prefix) for z in sorted(REQUIRED)},
+                  "next_civil_day_valid_by_zone":{z:sum((t,z) in hourly for t in suffix) for z in sorted(REQUIRED)}}
         ev["days"].append(coverage)
         if in_day!=set(slots) or any(n!=len(slots) for n in by_zone.values()):continue
         val=sum(hourly[t,z] for t in slots for z in REQUIRED)*minutes/60000
