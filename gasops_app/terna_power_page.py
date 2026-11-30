@@ -7,7 +7,7 @@ from .visuals import TEAL, BLUE, kpi_grid, plot, info
 from .terna_charts import comparison_bars, timeseries, day_label, acquisition_label
 
 from .terna_power import (ANNUAL_URL,CATALOG,PORTAL,GEN_DOC,LOAD_DOC,TOKEN_DOC,
-    annual_rows,credentials,latest_day,load_power,load_gas,paired,correlation,power_attempt,remember_previous_power)
+    annual_rows,session_credentials as credentials,latest_day,load_power,load_gas,paired,correlation,power_attempt,remember_previous_power)
 from .models import utc_now
 from .public_data import SourceUnavailable, SourceSchemaError
 from .session import database
