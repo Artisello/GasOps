@@ -41,6 +41,9 @@ D1_REASONS={
 
 def price_change(item,row,field,day,kind):
     """Compare exact D−1 and all dataset identity dimensions."""
+    current=row.get(field)
+    if not isinstance(current,Decimal) or not current.is_finite() or row.get("FlowDate")!=day.isoformat():
+        return ("D−1 non disponibile","neutral")
     previous,status=previous_price(item,row,field,day,kind)
     if status!="available":
         return ("D−1 non disponibile","neutral")
@@ -61,6 +64,42 @@ def _failed_refresh(attempts,kind,segment,day,acquired,as_of):
     return False
 
 
+def price_observation(item,attempts,day,as_of,kind,field):
+    """Same local evidence gate for cards and frozen briefing. Never fetch."""
+    result={"status":"missing","value":None,"acquired":None,"product":None,"change":None,"d1_reason":None}
+    spec=g.DATASETS[kind]
+    segment=spec.segments[0]
+    if timestamp(as_of) is None or not g.FIRST_DAY<=day<=closed_gas_day(as_of):
+        return {**result,"status":"outside_snapshot"}
+    if not item or item.get("origin")!="api" or item.get("kind")!=kind or item.get("segment")!=segment:
+        return result
+    acquired=timestamp(item.get("acquired"))
+    if acquired is None or acquired>as_of:
+        return {**result,"status":"outside_snapshot"}
+    try:
+        g.validate_window(kind,segment,item["first"],item["last"],closed_gas_day(acquired))
+        if not item["first"]<=day<=item["last"]:return result
+        current=[r for r in item["rows"] if r["FlowDate"]==day.isoformat()]
+        # Count every row, including null prices; never select a sole nonnull
+        # product out of an ambiguous headline day.
+        if item.get("ambiguous") or len(current)>1:
+            return {**result,"status":"ambiguous"}
+        if not current:return result
+        observation=current[0]
+        if any(not isinstance(observation.get(k),str) or not observation[k].strip() for k in spec.dimensions):
+            return {**result,"status":"ambiguous"}
+        value=observation.get(field)
+        if not isinstance(value,Decimal) or not value.is_finite():return result
+        ttl=RECENT_TTL if day>=closed_gas_day(as_of)-timedelta(days=6) else HISTORICAL_TTL
+        stale=as_of-acquired>ttl or _failed_refresh(attempts,kind,segment,day,acquired,as_of)
+        _,reason=previous_price(item,observation,field,day,kind)
+        return {**result,"status":"stale" if stale else "available","value":value,
+                "acquired":acquired,"product":observation.get("Product"),
+                "change":price_change(item,observation,field,day,kind),"d1_reason":reason}
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        return {**result,"status":"outside_snapshot"}
+
+
 def project(cache,attempts,day,as_of):
     if (not isinstance(day,date) or isinstance(day,datetime) or as_of.utcoffset() is None
         or not g.FIRST_DAY<=day<=closed_gas_day(as_of)):
@@ -69,32 +108,8 @@ def project(cache,attempts,day,as_of):
     for kind,field,label in FIELDS:
         spec=g.DATASETS[kind]
         segment=spec.segments[0]
-        row={"label":label,"dataset":spec.name,"source_url":spec.source_url(segment),
-             "status":"missing","value":None,"acquired":None,"product":None,"change":None}
-        rows.append(row)
-        item=cache.get((kind,segment))
-        if not item or item.get("origin")!="api" or item.get("kind")!=kind or item.get("segment")!=segment:
-            continue
-        acquired=timestamp(item.get("acquired"))
-        if acquired is None or acquired>as_of:
-            row["status"]="outside_snapshot"
-            continue
-        if not item["first"]<=day<=item["last"]:
-            continue
-        current=[r for r in item["rows"] if r["FlowDate"]==day.isoformat()]
-        if len(current)>1:
-            row["status"]="ambiguous"
-            continue
-        if not current or not isinstance(current[0].get(field),Decimal) or not current[0][field].is_finite():
-            continue
-        observation=current[0]
-        ttl=RECENT_TTL if day>=closed_gas_day(as_of)-timedelta(days=6) else HISTORICAL_TTL
-        stale=as_of-acquired>ttl or _failed_refresh(attempts,kind,segment,day,acquired,as_of)
-        change=("D−1 non disponibile","neutral")
-        if item["first"]<=day-timedelta(days=1):
-            change=price_change(item,observation,field,day,kind)
-        row.update(status="stale" if stale else "available",value=observation[field],
-                   acquired=acquired,product=observation.get("Product"),change=change)
+        rows.append({"label":label,"dataset":spec.name,"source_url":spec.source_url(segment),
+                     **price_observation(cache.get((kind,segment)),attempts,day,as_of,kind,field)})
     return {"day":day,"as_of":as_of,"rows":rows}
 
 
