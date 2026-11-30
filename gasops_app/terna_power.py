@@ -539,16 +539,28 @@ def load_gas(store,first,last,*,now=None):
 
 
 def paired(rows,gas):
-    result=[]
+    """Match one valid thermal aggregate to one SRG withdrawal on the same gas day."""
     by={}
     for row in rows:
-        if quantity_usable(row):
-            by.setdefault(row["gas_day"],{})[row["metric"]]=row["gwh"]
-    for day,v in sorted(by.items()):
-        thermal=v.get("Thermal")
-        observed=gas.get(day)
-        if thermal is not None and observed is not None and math.isfinite(observed):
-            result.append({"gas_day":day,"thermal_gwh":float(thermal),"sr_gas_gwh":float(observed)})
+        if row.get("metric")!="Thermal":continue
+        try:day=date.fromisoformat(row["gas_day"])
+        except (ValueError,TypeError,KeyError):continue
+        by.setdefault(day,[]).append(row)
+    result=[]
+    for day,entries in sorted(by.items()):
+        if len(entries)!=1:continue
+        row=entries[0]
+        if not quantity_usable(row):continue
+        slots=row.get("expected_slots")
+        if type(slots) is not int or type(row.get("valid_slots")) is not int:continue
+        if row["valid_slots"]!=slots or slots not in expected_slot_counts(day,"Thermal"):continue
+        thermal=row.get("gwh")
+        observed=gas.get(str(day))
+        try:
+            if isinstance(thermal,bool) or isinstance(observed,bool):continue
+            if not (math.isfinite(thermal) and math.isfinite(observed) and thermal>=0 and observed>=0):continue
+        except (ValueError,TypeError,OverflowError,ArithmeticError):continue
+        result.append({"gas_day":str(day),"thermal_gwh":float(thermal),"sr_gas_gwh":float(observed)})
     return result
 
 
@@ -563,3 +575,33 @@ def correlation(rows):
     if denom==0:
         return None
     return sum(a*b for a,b in zip(dx,dy,strict=True))/denom
+
+
+def power_gas_review(power,gas):
+    """One read-only comparison gate for UI and KPIs; not a forecast test."""
+    result={"pairs":[],"level_r":None,"change_r":None,"change_n":0,
+            "expected_days":0,"missing_days":[],"reason":"missing_source",
+            "predictive_validated":False,"publication_verified":False}
+    if not power or not gas:return result
+    try:
+        first,last=(date.fromisoformat(str(power[k])) for k in ("first","last"))
+        if not 0<=(last-first).days<14:return result
+    except (ValueError,TypeError,KeyError):return result
+    days=[str(first+timedelta(days=i)) for i in range((last-first).days+1)]
+    result.update(expected_days=len(days),missing_days=days)
+    if gas.get("failed") is not False or gas.get("metadata_warning") is not False:
+        result["reason"]="gas_source_not_clear"
+        return result
+    if not isinstance(gas.get("gas"),dict) or not isinstance(power.get("rows"),list):return result
+    pairs=[p for p in paired(power["rows"],gas["gas"]) if first<=date.fromisoformat(p["gas_day"])<=last]
+    present={p["gas_day"] for p in pairs}
+    changes=[]
+    for a,b in zip(pairs,pairs[1:]):
+        if date.fromisoformat(b["gas_day"])-date.fromisoformat(a["gas_day"])!=timedelta(days=1):continue
+        changes.append({"thermal_gwh":b["thermal_gwh"]-a["thermal_gwh"],
+                        "sr_gas_gwh":b["sr_gas_gwh"]-a["sr_gas_gwh"]})
+    r=correlation(pairs)
+    result.update(pairs=pairs,level_r=r,change_r=correlation(changes),change_n=len(changes),
+                  missing_days=[d for d in days if d not in present],
+                  reason="descriptive_only" if r is not None else "insufficient_or_constant")
+    return result
