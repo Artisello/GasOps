@@ -12,16 +12,17 @@ from .freshness import timestamp
 
 
 def _chronology(day,acquired,published):
-    if acquired is None or acquired.utcoffset() is None:return False
+    acquired,published=timestamp(acquired),timestamp(published)
+    if acquired is None or published is None:return False
     closed=gas_day_bounds(day)[1]
-    return published is not None and closed<=published<=acquired
+    return closed<=published<=acquired
 
 
 def sector_state(result,day):
     keys=[(day,field) for field in FIELDS]
     if any(result.values.get(k) is None for k in keys):return "missing"
     if result.failed:return "refresh_failed"
-    if any(result.publications.get(k)!="confirmed" for k in keys):return "review"
+    if getattr(result,"metadata_warning",False) or any(result.publications.get(k)!="confirmed" for k in keys):return "review"
     if not all(_chronology(day,result.retrieved_at,result.revisions.get(k)) for k in keys):
         return "chronology_unverified"
     return "confirmed"
