@@ -281,16 +281,43 @@ def get_token(client,secret):
     return token
 
 
+TIMESTAMP_REASONS=("timezone_label","timestamp_format","offset_format","invalid_datetime",
+                   "rome_offset_mismatch","interval_alignment")
+
+
+class TernaTimestampError(SourceSchemaError):
+    """Fixed diagnostic vocabulary; never include a provider record or value."""
+    def __init__(self,reason,minutes,counts=None):
+        self.timestamp_reason=reason
+        self.expected_minutes=minutes
+        self.counts=dict(counts or {reason:1})
+        super().__init__("Timestamp Terna non conforme: "+reason+".",code="invalid_date")
+
+
+def timestamp_diagnostic(error):
+    if not isinstance(error,TernaTimestampError):
+        return None
+    return {"expected_minutes":error.expected_minutes,
+            "rejected_by_reason":{k:error.counts[k] for k in TIMESTAMP_REASONS if k in error.counts}}
+
+
 def _timestamp(item,minutes):
     stamp,offset,tz=(item.get(k) for k in ("date","date_offset","date_tz"))
-    if (tz!="Europe/Rome" or not isinstance(stamp,str) or
-        not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00",stamp) or
-        not isinstance(offset,str) or not re.fullmatch(r"\+[0-9]{2}:[0-9]{2}",offset)):
-        raise SourceSchemaError("Timestamp Terna non riconosciuto.")
-    dt=datetime.fromisoformat(stamp+offset)
-    local=dt.astimezone(ROME)
-    if local.replace(tzinfo=None)!=dt.replace(tzinfo=None) or local.utcoffset()!=dt.utcoffset() or dt.minute%minutes:
-        raise SourceSchemaError("Timestamp Terna incompatibile con Europe/Rome o granularità.")
+    if tz!="Europe/Rome":
+        raise TernaTimestampError("timezone_label",minutes)
+    if not isinstance(stamp,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00",stamp):
+        raise TernaTimestampError("timestamp_format",minutes)
+    if not isinstance(offset,str) or not re.fullmatch(r"\+[0-9]{2}:[0-9]{2}",offset):
+        raise TernaTimestampError("offset_format",minutes)
+    try:
+        dt=datetime.fromisoformat(stamp+offset)
+        local=dt.astimezone(ROME)
+    except (ValueError,OverflowError):
+        raise TernaTimestampError("invalid_datetime",minutes) from None
+    if local.replace(tzinfo=None)!=dt.replace(tzinfo=None) or local.utcoffset()!=dt.utcoffset():
+        raise TernaTimestampError("rome_offset_mismatch",minutes)
+    if dt.minute%minutes:
+        raise TernaTimestampError("interval_alignment",minutes)
     return dt.astimezone(UTC)
 
 
@@ -302,11 +329,17 @@ def parse_power(payload,kind,first,last):
     if not isinstance(rows,list) or not rows or len(rows)>12000:
         raise SourceSchemaError("Array Terna assente o troppo grande.")
     groups={}
+    timestamp_errors={}
     start,end=_start(first),_start(last+timedelta(days=1))
     for item in rows:
         if not isinstance(item,dict):
             raise SourceSchemaError("Record Terna non valido.")
-        stamp=_timestamp(item,step)
+        try:
+            stamp=_timestamp(item,step)
+        except TernaTimestampError as error:
+            reason=error.timestamp_reason
+            timestamp_errors[reason]=timestamp_errors.get(reason,0)+1
+            continue
         if kind=="generation":
             field=item.get("primary_source")
             if field=="Self-consumption":
@@ -322,6 +355,9 @@ def parse_power(payload,kind,first,last):
             continue
         for field,value in vals.items():
             groups.setdefault((stamp,field),set()).add(value)
+    if timestamp_errors:
+        # Keep the existing fail-closed contract, but collect all timestamp reasons.
+        raise TernaTimestampError(next(iter(timestamp_errors)),step,timestamp_errors)
     result=[]
     fields=SOURCES if kind=="generation" else ("load","load_forecast")
     for i in range((last-first).days+1):
@@ -377,6 +413,8 @@ def load_power(client,secret,first,last,*,now=None):
             diagnostics[service]=service_diagnostic(service,now,error=error,outcome=outcome)
             if response_ok:
                 diagnostics[service]["http_status"]=200
+            if detail:=timestamp_diagnostic(error):
+                diagnostics[service]["timestamp_diagnostic"]=detail
             if isinstance(error,TernaHTTPError) and error.status in (401,429):
                 if kind=="generation":
                     diagnostics["Total Load"]=service_diagnostic("Total Load",now,outcome="deferred")
