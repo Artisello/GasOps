@@ -244,7 +244,7 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
                 for c in response.iter_content(16384):
                     body.extend(c)
                     if len(body)>MAX_BYTES:
-                        raise SourceUnavailable("Terna: risposta superiore a 2 MB.",code="response_too_large")
+                        raise SourceUnavailable("Terna: risposta superiore a 2 MB.",code="response_too_large",http_status=200)
                 payload=json.loads(body.decode("utf-8-sig"))
     except requests.RequestException as error:
         raise SourceUnavailable(f"Terna · {_SERVICES[url]}: connessione non riuscita.",code=acquisition_diagnostic_fields(error)["reason_code"]) from None
