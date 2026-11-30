@@ -7,7 +7,7 @@ from .terna_charts import day_label, acquisition_label, timeseries
 from .visuals import plot, kpi_grid, info
 from .data import ROME
 from .models import utc_now
-from .terna_power import credentials,CATALOG
+from .terna_power import session_credentials as credentials,CATALOG
 from .terna_forward import STATE,ATTEMPT,MAX_BYTES,DOCS,acquire,merge,outlook
 from .public_data import SourceUnavailable, SourceSchemaError
 
