@@ -14,6 +14,7 @@ from .public_data import SourceUnavailable, SourceSchemaError
 
 REPORT="terna_forward_manual_report_v1"
 CIVIL_PREVIEW="terna_civil_load_preview_v1"
+WIND_PREVIEW="terna_civil_wind_preview_v1"
 
 
 def manual_report(first,last,now,records):
@@ -35,7 +36,7 @@ def panel():
         first=a.date_input("Dal giorno gas",value=today,min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
         last=b.date_input("Al giorno gas",value=today,min_value=today-timedelta(days=365),max_value=today+timedelta(days=2))
         st.caption("Seleziona fino a 7 giorni, orizzonte massimo D+2.")
-        extend=st.checkbox("Recupera le ore 00–06 mancanti se disponibile",value=True,help="Al massimo una richiesta aggiuntiva al Load Forecast, solo se è verificata una giornata civile completa e manca l’intera coda del giorno gas.")
+        extend=st.checkbox("Recupera le ore 00–06 mancanti se disponibile",value=False,help="Al massimo una richiesta aggiuntiva al Load Forecast, solo se è verificata una giornata civile completa e manca l’intera coda del giorno gas.")
         wind_file=st.file_uploader("Riferimento eolico MSD1 in MW (CSV facoltativo)",type=["csv"],help="Un giorno civile completo, 7 zone e Italia; colonne reference_date,session,zone,forecast_MW. Confronto locale, senza promozione nei modelli.")
         clicked=st.form_submit_button("Aggiorna previsioni Terna",disabled=not bool(client and secret))
     if not client or not secret:st.caption("Configura le credenziali Terna sul server; puoi comunque ripristinare un archivio.")
@@ -49,11 +50,13 @@ def panel():
             st.session_state[ATTEMPT]=now
             records={}
             preview={}
+            wind_preview={}
             st.session_state.pop(CIVIL_PREVIEW,None)
+            st.session_state.pop(WIND_PREVIEW,None)
             try:
                 with st.spinner("Terna · acquisizione delle previsioni…"):
                     batch,notes=acquire(client,secret,first,last,now,service_records=records,extend_boundary=extend,civil_preview=preview,
-                                        wind_reference=wind_file.getvalue() if wind_file is not None else None)
+                                        wind_reference=wind_file.getvalue() if wind_file is not None else None,wind_preview=wind_preview)
                     st.session_state[STATE]=merge(st.session_state.get(STATE,[]),[batch],utc_now())
                 if notes:st.caption(" · ".join(notes))
             except (SourceUnavailable,SourceSchemaError) as error:
@@ -63,6 +66,7 @@ def panel():
             finally:
                 st.session_state[REPORT]=manual_report(first,last,now,records)
                 if preview.get("rows"):st.session_state[CIVIL_PREVIEW]=preview
+                if wind_preview.get("rows"):st.session_state[WIND_PREVIEW]=wind_preview
     if client and secret and (report:=st.session_state.get(REPORT)):
         with st.expander("Ultimo tentativo · diagnostica MSD1"):
             st.caption("Giorni gas "+report["first_gas_day"]+" → "+report["last_gas_day"]+
@@ -98,6 +102,14 @@ def panel():
         st.dataframe([{"Giorno civile":r["civil_day"],"Carico previsto (GWh)":round(r["load_gwh"],3),
                        "Intervalli per zona":r["slots_per_zone"],"Zone":r["zones"]}
                        for r in preview["rows"]],hide_index=True,width="stretch")
+    if client and secret and (wind_preview:=st.session_state.get(WIND_PREVIEW)):
+        st.markdown("**Eolico previsto · giorno civile (00–24)**")
+        st.caption("MSD1 · "+acquisition_label(wind_preview["acquired"])+
+                   " · metodo MW empirico v1, non certificato da Terna. Emissione non verificata; escluso dai modelli giorno gas.")
+        st.dataframe([{"Giorno civile":r["civil_day"],"Eolico previsto (GWh)":round(r["wind_gwh"],3),
+                       "Intervalli per zona":r["slots_per_zone"],
+                       "Verifica MW":"Confronto esatto corrente" if r["reference_exact_match"] else "Metodo empirico"}
+                       for r in wind_preview["rows"]],hide_index=True,width="stretch")
     with st.expander("Archivio versionato"):
         f=st.file_uploader("Ripristina JSON dello storico previsionale",type=["json"],key="terna_forward_file")
         st.caption("Archivio locale autorizzato · timestamp dichiarati, non autenticati. Non redistribuire senza verificare i termini della fonte.")
