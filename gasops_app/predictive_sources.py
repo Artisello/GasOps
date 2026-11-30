@@ -24,11 +24,12 @@ def session_features(state):
         rows=[r for r in network.rows if r["indicator"]=="Physical Flow" and r["quality"]=="valido"]
         result["flow"]=Covariate("Flusso interconnessione "+network.point,series_from_rows(rows,"gas_day","value_gwh_d"),
                "GWh/d",network.point,ENTSOG,"Singolo punto/direzione · acquisizione "+network.acquired.isoformat())
+    from .terna_power import quantity_usable
     terna=state.get("terna_power_v1")
     if terna and terna.get("power"):
         power=terna["power"]
         for metric,label in (("Thermal","Termoelettrico Terna (tutti i combustibili)"),("Wind","Eolico Terna"),("Photovoltaic","Fotovoltaico Terna"),("load","Fabbisogno Terna")):
-            rows=[r for r in power["rows"] if r["metric"]==metric and r["gwh"] is not None]
+            rows=[r for r in power["rows"] if quantity_usable(r) and r["metric"]==metric and r["gwh"] is not None]
             if rows:
                 result["terna_"+metric]=Covariate(label,series_from_rows(rows,"gas_day","gwh"),"GWh elettrici","Italia",PORTAL,
                     "Agg. gas day sperimentale, timestamp assunto inizio intervallo · "+power["acquired"])
