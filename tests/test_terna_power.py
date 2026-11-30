@@ -61,7 +61,12 @@ def test_quarter_hour_conversion():
 
 
 def test_pairs_and_bounds():
-    rows=[{"gas_day":str(DAY+timedelta(days=i)),"metric":"Thermal","gwh":D(i+1)} for i in range(7)]
+    rows=[]
+    for i in range(7):
+        day=DAY+timedelta(days=i)
+        slots=t.expected_slot_counts(day,"Thermal")[0]
+        rows.append({"gas_day":str(day),"metric":"Thermal","gwh":D(i+1),
+                     "valid_slots":slots,"expected_slots":slots})
     gas={r["gas_day"]:float(r["gwh"])*2 for r in rows}
     pairs=t.paired(rows,gas)
     assert t.correlation(pairs)==pytest.approx(1)
@@ -83,3 +88,13 @@ def test_no_redirect_or_token_leak(monkeypatch):
     assert t.get_token("id","secret")=="abc"
     assert calls[0][1]==t.TOKEN
     assert calls[0][2]["data"]["grant_type"]=="client_credentials"
+
+
+@pytest.mark.parametrize("coverage",[{},{"valid_slots":96,"expected_slots":96},
+                                      {"valid_slots":100,"expected_slots":100}])
+def test_pairs_exclude_unverified_generation_basis(coverage):
+    rows=[{"gas_day":str(DAY+timedelta(days=i)),"metric":"Thermal","gwh":D(i+1),**coverage}
+          for i in range(7)]
+    gas={r["gas_day"]:float(r["gwh"])*2 for r in rows}
+    assert t.paired(rows,gas)==[]
+    assert t.correlation(t.paired(rows,gas)) is None
