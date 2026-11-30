@@ -34,6 +34,7 @@ LOAD="https://api.terna.it/load/v2.0/total-load"
 SOURCES=("Thermal","Wind","Photovoltaic","Hydro","Geothermal")
 _TOKEN_BATCH=ContextVar("terna_token_batch",default=None)
 _BATCH_RATE_LIMIT=object()
+_FRESH_OAUTH=ContextVar("terna_fresh_oauth",default=False)
 POWER_DIAGNOSTICS="terna_power_diagnostics_v1"
 _SERVICES={
     TOKEN:"autenticazione OAuth",
@@ -254,6 +255,16 @@ def _json_request(method,url,*,data=None,params=None,headers=None):
     return payload
 
 
+@contextmanager
+def fresh_oauth():
+    """Explicit diagnostic must test OAuth, not merely an existing token."""
+    marker=_FRESH_OAUTH.set(True)
+    try:
+        yield
+    finally:
+        _FRESH_OAUTH.reset(marker)
+
+
 def get_token(client,secret):
     # A shared reentrant lock coalesces concurrent OAuth exchanges. The
     # network and credential checks still run before accessing cached tokens.
@@ -276,14 +287,14 @@ def _get_token(client,secret,managed):
     if managed:
         denied=manager.denial(shared_key)
         if denied is not None:
-            raise TernaHTTPError(denied,_SERVICES[TOKEN])
+            raise SourceUnavailable("Terna: recente rifiuto OAuth; nuova richiesta sospesa.",code="deferred",http_status=None)
         shared=manager.token(shared_key)
-        if shared is not None:return shared
+        if shared is not None and not _FRESH_OAUTH.get():return shared
     if cache is not None and key in cache:
         cached,expiry=cache[key]
         if isinstance(cached,TernaHTTPError):
             raise TernaHTTPError(cached.status,cached.service)
-        if not managed and expiry>monotonic():
+        if not managed and not _FRESH_OAUTH.get() and expiry>monotonic():
             return cached
     started=manager.clock() if managed else monotonic()
     try:
