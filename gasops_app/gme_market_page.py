@@ -219,6 +219,10 @@ def _history_panel(kind,segment):
     st.caption(f"Storico privato di sessione · {e['requested']}/{e['expected']} giorni richiesti · {e['windows']} finestre. Non equivale a giorni osservati.")
     if e["coverage"]:st.dataframe(e["coverage"],hide_index=True,width="stretch")
     if e["conflicting_days"]:st.caption(f"{e['conflicting_days']} edizioni ambigue escluse.")
+    from .gme_history_validation import validate
+    audit=validate(archive,kind,segment,now)
+    st.caption(f"Validazione locale: {audit['status']} · {audit['invalid_windows']} finestre non valide · {audit['ambiguous_windows']} ambigue.")
+    if audit["series"]:st.dataframe(audit["series"],hide_index=True,width="stretch")
     window=history.next_window(archive,kind,segment,cutoff)
     last_error=st.session_state.get("gme_backfill_error_at")
     cooling=last_error is not None and now-last_error<ERROR_TTL
@@ -665,9 +669,14 @@ def risk():
     product = st.selectbox("Prodotto IGI", sorted({row["Product"] for row in item["rows"]}), key="gme_risk_product")
     if _history_allowed():
         from .risk_evt import diagnose
-        changes,expected=history.price_movements(st.session_state.get(history.STATE,{}),item["segment"],product,closed_gas_day(utc_now()))
+        from .gme_history_validation import validate
+        archive=st.session_state.get(history.STATE,{})
+        now=utc_now()
+        audit=validate(archive,"igi",item["segment"],now)
+        changes,expected=history.price_movements(archive,item["segment"],product,closed_gas_day(now)) if audit["status"]!="review" else ([],audit["expected_days"]-1)
         with st.expander("EVT · storico IGI acquisito"):
             st.caption(f"{len(changes)}/{expected} variazioni D−1 confrontabili · copie revisionabili, non vintage prospettici.")
+            if audit["status"]=="review":st.warning("Integrità storico da verificare: stima EVT sospesa.")
             buy=diagnose(changes,expected=expected)
             sell=diagnose([-x for x in changes],expected=expected)
             st.caption("Acquisto: "+buy["status"]+" · Vendita: "+sell["status"])
