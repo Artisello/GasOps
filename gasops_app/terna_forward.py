@@ -36,6 +36,65 @@ def stamp_local(value):
     return a.astimezone(timezone.utc)
 
 
+# Diagnostic vocabulary only, not a schema alias or authorization to use a value.
+# Do not export arbitrary keys: provider objects could include identifiers.
+_SHAPE_WORDS=set("""wind forecast forecasts forecasting prevision previsione previsioni prediction
+production generation power energy quantity value amount volume load consumption mw mwh gw gwh kw kwh
+reference publication published issue issued date time datetime timestamp offset tz timezone
+session type zone area code name id bidding market delivery target start end period
+day hour minute interval resolution cadence step duration version revision update updated
+creation created actual expected estimated estimate net gross total average mean
+eolic eolico eolica potenza produzione prevista previsto data italian italy
+unit units measurement measure uom utc local status""".split())
+
+
+def _schema_label(key):
+    if not isinstance(key,str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}",key):
+        return False
+    # Handle snake_case and camelCase, including MW/MWh acronyms.
+    split=re.sub(r"([a-z0-9])([A-Z])",r"\1_\2",key)
+    return all(word.lower() in _SHAPE_WORDS for word in split.split("_"))
+
+
+def _wind_shape(records):
+    """Bounded structural metadata, never record values or arbitrary keys."""
+    fields={}
+    redacted=0
+    truncated=False
+    zones={z:0 for z in sorted(REQUIRED)}
+    zones.update(national_label=0,unmapped=0,missing=0)
+    for row in records:
+        if not isinstance(row,dict):continue
+        # A provider field name is only exposed if composed of approved words.
+        for key,value in row.items():
+            if not _schema_label(key):
+                redacted+=1
+                continue
+            if key not in fields:
+                if len(fields)>=32:
+                    truncated=True
+                    continue
+                fields[key]={"present":0,"types":{}}
+            typ=("null" if value is None else "boolean" if isinstance(value,bool)
+                 else "number" if isinstance(value,(int,float)) else "string" if isinstance(value,str)
+                 else "array" if isinstance(value,list) else "object" if isinstance(value,dict) else "other")
+            counter=fields[key]
+            counter["present"]+=1
+            counter["types"][typ]=counter["types"].get(typ,0)+1
+        zone=row.get("zone")
+        if not isinstance(zone,str) or not zone.strip():
+            zones["missing"]+=1
+        else:
+            normalized=re.sub(r"[^a-z]","",zone.lower())
+            known=ZONES.get(normalized)
+            if known:zones[known]+=1
+            elif normalized in ("it","italia","italy","national","nazionale","total","totale"):
+                zones["national_label"]+=1
+            else:zones["unmapped"]+=1
+    return {"fields":fields,"redacted_field_occurrences":redacted,
+            "field_limit_reached":truncated,"zone_label_counts":zones}
+
+
 def parse(payload,kind,first,last,acquired,*,evidence=None):
     """Strict MSD1 parser with bounded, value-free evidence from the same pass."""
     ev={} if evidence is None else evidence
@@ -66,6 +125,7 @@ def parse(payload,kind,first,last,acquired,*,evidence=None):
                 ev["alternate_array_records"]=len(candidate)
                 known=(*required,"offset","wind_MW","production_MW","forecast_wind_MW")
                 ev["alternate_known_field_counts"]={k:sum(isinstance(r,dict) and k in r for r in candidate) for k in known}
+                ev["alternate_schema_shape"]=_wind_shape(candidate)
                 if all(isinstance(r,dict) and set(required)<=set(r) for r in candidate):
                     raw=candidate
                     schema="alternate_array_documented_records"
