@@ -692,6 +692,29 @@ def risk():
                 ])
                 st.caption(f"Violazioni inferiori: {m['below_interval']} · superiori: {m['above_interval']} · nessuna promozione automatica.")
             st.caption("Copie revisionabili, non vintage prospettici. Validazione locale, non backtest VaR/ES o segnale di trading.")
+        with st.expander("Backtesting VaR / Expected Shortfall"):
+            st.caption("IGI · variazioni avverse giornaliere · storico revisionabile, non perdite di portafoglio.")
+            if st.button("Valida rischio di coda",key="igi_tail_backtest"):
+                from .risk_backtest import evaluate as evaluate_tail
+                result=evaluate_tail(archive,item["segment"],product,now)
+                if result["status"]=="integrity_review":
+                    st.warning("Integrità storico da verificare: validazione sospesa.")
+                else:
+                    rows=[]
+                    for side,levels in result["sides"].items():
+                        for level,r in levels.items():
+                            uc=r["kupiec"] or {}
+                            ind=r["christoffersen"] or {}
+                            es=r["es_excess_diagnostic"] or {}
+                            cc=r["conditional_coverage"] or {}
+                            rows.append({"Direzione":"Acquisto" if side=="buy" else "Vendita",
+                                "Confidenza":level+"%","Giorni":r["n"],"Violazioni":r["exceptions"],
+                                "Attese":r["expected_exceptions"],"Stato":r["status"],
+                                "Kupiec p":uc.get("p_value"),"Christoffersen p":ind.get("p_value"),
+                                "Congiunto p":cc.get("p_value"),"ES ratio":es.get("excess_ratio")})
+                    st.dataframe(rows,hide_index=True,width="stretch")
+                    st.caption(f"Test: {result['test_start']} – {result['test_end']} · {result['minimum_training_changes']}/250 variazioni minime per calibrazione; {result['minimum_test_pairs']}/300 target minimi.")
+                    st.caption("p-value soltanto come riferimento quando il campione lo consente. ES ratio descrittivo; N/D se supporto insufficiente. Nessuna certificazione.")
         with st.expander("EVT · storico IGI acquisito"):
             st.caption(f"{len(changes)}/{expected} variazioni D−1 confrontabili · copie revisionabili, non vintage prospettici.")
             if audit["status"]=="review":st.warning("Integrità storico da verificare: stima EVT sospesa.")
