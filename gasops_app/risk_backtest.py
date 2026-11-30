@@ -106,9 +106,12 @@ def score(points,confidence,*,expected):
     # Christoffersen joint LR requires the same uninterrupted sequence for
     # unconditional and transition tests. Never bridge calendar gaps.
     if ind["statistic"] is not None and ind["adjacent_pairs"]==n-1:
-        lr=uc["statistic"]+ind["statistic"]
-        conditional={"statistic":lr,"p_value":float(chi2.sf(lr,2)) if
-                     uc["p_value"] is not None and ind["p_value"] is not None else None}
+        # Condition on the first observation: both likelihoods evaluate the
+        # same n-1 transitions. Standalone Kupiec still uses all n targets.
+        conditional_uc=coverage_test(list(hits.values())[1:],alpha,allow_reference=reference)
+        lr=conditional_uc["statistic"]+ind["statistic"]
+        conditional={"statistic":lr,"n":n-1,"p_value":float(chi2.sf(lr,2)) if
+                     conditional_uc["p_value"] is not None and ind["p_value"] is not None else None}
     loss=np.asarray([p.actual for p in rows])
     q=np.asarray([p.var for p in rows]);es=np.asarray([p.es for p in rows])
     excess=np.maximum(loss-q,0.)
