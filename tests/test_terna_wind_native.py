@@ -165,3 +165,45 @@ def test_zero_comparable_slots_is_not_a_numeric_mismatch():
     assert report["reference_format_counts"]["date_tz"]=={"UTC":768}
     assert report["rejected_by_reason"]=={"timezone_label":768}
     assert report["mw_reference_comparison"]["outcome"]=="no_comparable_slots"
+
+
+def test_civil_preview_integrates_national_once_with_empirical_basis():
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    preview=[]
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=reference_csv(rows),civil_preview=preview)
+    assert preview==[{"civil_day":str(DAY),"wind_gwh":16.8,"slots_per_zone":96,"zones":7,
+        "quantity_basis":n.WIND_MW_BASIS_V1,"reference_exact_match":True,"issue_timestamp_verified":False}]
+    assert not report["operational_eligible"]
+    assert "wind_gwh" not in json.dumps(report)
+    preview=[]
+    n.inspect(rows,DAY,DAY,NOW,f.ZONES,civil_preview=preview)
+    assert preview[0]["wind_gwh"]==16.8 and not preview[0]["reference_exact_match"]
+
+
+@pytest.mark.parametrize("defect",["missing","duplicate","national","reference","offset"])
+def test_civil_wind_preview_fail_closed(defect):
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    raw=reference_csv(rows) if defect=="reference" else None
+    if defect=="missing":rows.pop()
+    elif defect=="duplicate":rows.append(dict(rows[0]))
+    elif defect=="national":rows[-1]["forecast"]="701"
+    elif defect=="reference":
+        for r in rows:r["forecast"]="1400" if r["zone"]=="Italy" else "200"
+    else:rows[0]["date_offset"]="+03:00"
+    preview=[]
+    n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=raw,civil_preview=preview)
+    assert preview==[]
+
+
+def test_native_wind_preview_does_not_create_gas_day_rows():
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    preview=[];ev={}
+    with pytest.raises(ValueError):
+        f.parse({"result":{"status":"Completed"},"native_unknown_array":rows},"wind",
+            DAY,DAY,NOW,evidence=ev,civil_preview=preview)
+    assert preview[0]["wind_gwh"]==16.8
+    assert ev["native_wind_diagnostic"]["civil_preview_available"]
+    assert not ev["native_wind_diagnostic"]["operational_eligible"]
