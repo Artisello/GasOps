@@ -59,4 +59,4 @@ def srg_chronology_verified(flags):
     """Legacy rows cannot prove chronology of individual source revisions."""
     tokens=set(str(flags).split())
     return ("srg_chronology_verified" in tokens and "srg_chronology_unverified" not in tokens
-            and not tokens.intersection({"versioni_in_conflitto","metadati_totale_discordante","aggregati_incompleti"}))
+            and not tokens.intersection({"versioni_in_conflitto","metadati_totale_discordante","metadati_mancanti","record_duplicati","aggregati_incompleti"}))
