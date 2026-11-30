@@ -16,7 +16,11 @@ INTERRUPTIONS_URL = "https://transparency.entsog.eu/api/v1/interruptions"
 
 def parse_interruptions(text, acquired, binding, first, last, *, cached=False, failed=False):
     payload = json.loads(text)
+    if not isinstance(payload,dict):
+        raise SourceSchemaError("Risposta interruzioni ENTSOG non valida",code="schema_invalid_shape")
     rows, meta = payload.get("interruptions"), payload.get("meta", {})
+    if not isinstance(meta,dict):
+        raise SourceSchemaError("Metadati interruzioni ENTSOG non validi",code="pagination_invalid")
     if not isinstance(rows, list) or len(rows) > 200 or integer(meta.get("offset", 0)) != 0:
         raise SourceSchemaError("Pagina interruzioni ENTSOG non valida")
     if integer(meta.get("count", len(rows))) != len(rows):
@@ -25,6 +29,9 @@ def parse_interruptions(text, acquired, binding, first, last, *, cached=False, f
     if total is not None and total < len(rows):
         raise SourceSchemaError("Totale interruzioni ENTSOG incoerente")
     records = {}
+    if any(not isinstance(row,dict) for row in rows):
+        raise SourceSchemaError("Record interruzioni ENTSOG non validi",code="schema_invalid_shape")
+    duplicate_records=len({json.dumps(row,sort_keys=True,separators=(",",":")) for row in rows})!=len(rows)
     for row in rows:
         identity = "".join(str(row.get(k, "")) for k in ("operatorKey", "pointKey", "directionKey"))
         if identity != binding.point_direction or str(row.get("unit", "")).lower() != "kwh/d":
@@ -60,7 +67,8 @@ def parse_interruptions(text, acquired, binding, first, last, *, cached=False, f
         records[identifier] = event
     return {"records":tuple(records.values()), "acquired":acquired, "first":first, "last":last,
             "point_direction":binding.point_direction, "cached":cached, "failed":failed,
-            "partial":len(rows) == 200 or meta.get("count") is None or total is None or total != len(rows),
+            "partial":len(rows) == 200 or meta.get("count") is None or total is None or total != len(rows) or duplicate_records,
+            "duplicate_records":duplicate_records,
             "received_records":len(rows),"reported_total":total}
 
 
