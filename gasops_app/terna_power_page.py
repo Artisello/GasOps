@@ -7,7 +7,7 @@ from .visuals import TEAL, BLUE, kpi_grid, plot, info
 from .terna_charts import comparison_bars, timeseries, day_label, acquisition_label
 
 from .terna_power import (ANNUAL_URL,CATALOG,PORTAL,GEN_DOC,LOAD_DOC,TOKEN_DOC,
-    annual_rows,session_credentials as credentials,latest_day,load_power,load_gas,paired,correlation,power_attempt,remember_previous_power)
+    annual_rows,session_credentials as credentials,latest_day,load_power,load_gas,power_gas_review,power_attempt,remember_previous_power)
 from .models import utc_now
 from .public_data import SourceUnavailable, SourceSchemaError
 from .session import database
@@ -325,16 +325,22 @@ def _daily():
             st.warning("ENTSOG: totale dichiarato discordante; completezza delle revisioni non certificata.")
         if gas["failed"] or gas["metadata_warning"]:
             st.caption("Confronto sospeso fino alla verifica della fonte ENTSOG.")
-        pairs=[] if gas["failed"] or gas["metadata_warning"] else paired(power["rows"],gas["gas"])
-        r=correlation(pairs)
+        review=power_gas_review(power,gas)
+        pairs=review["pairs"]
+        r=review["level_r"]
         a,b=st.columns(2)
-        a.metric("Giorni confrontabili",len(pairs))
+        a.metric("Giorni confrontabili",f"{len(pairs)}/{review['expected_days']}")
         b.metric("Correlazione Pearson",numero(r,2) if r is not None else "Non calcolabile")
         if pairs:
             pair=pd.DataFrame(pairs)
             st.scatter_chart(pair,x="thermal_gwh",y="sr_gas_gwh",x_label="Terna · termoelettrico GWh elettrici",
                              y_label="ENTSOG · prelievi SRG GWh gas")
-        st.caption("Minimo 7 coppie e variabilità non nulla. Correlazione descrittiva su finestra breve, non causalità né rendimento; perimetri diversi. Nessun dato assunto zero, nessun input al forecast.")
+        with st.expander("Qualità del confronto Power–Gas"):
+            st.metric("Correlazione variazioni giornaliere",numero(review["change_r"],2) if review["change_r"] is not None else "Non calcolabile")
+            st.caption(str(review["change_n"])+" variazioni tra giorni consecutivi; minimo 7. Nessun collegamento attraverso giorni mancanti.")
+            if review["missing_days"]:st.caption("Giorni non confrontabili: "+", ".join(review["missing_days"]))
+            st.caption("Correlazione descrittiva, non prova predittiva. Pubblicazione originaria dei prelievi non verificata. Thermal include tutti i combustibili; perimetri diversi.")
+        st.caption("Minimo 7 coppie valide. Nessun dato assunto zero, nessun input al forecast.")
     else:
         st.caption("Confronto ENTSOG non disponibile per il periodo acquisito.")
     with st.expander("Copertura temporale e download"):
