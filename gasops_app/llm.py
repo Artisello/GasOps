@@ -33,6 +33,11 @@ SOURCE_ROUTER = ("Select up to four relevant read-only sources. Return JSON {\"s
 SUMMARY = """Rispondi subito al quesito, in italiano, con periodo, area e unità. Usa solo le evidenze pertinenti. Distingui osservazioni, stime, simulazioni e archivi. Zero non significa dato mancante. IIP conta solo record UMM restituiti: zero record, fonti assenti o copertura parziale non dimostrano assenza di eventi, manutenzioni o indisponibilità. Eurostat misura il bilancio mensile; SRG i prelievi giornalieri di tre aggregati, non il totale nazionale. CMEM,m è un riferimento mensile del gas; PSV/TTF sono hub gas; ACER GNL valuta prezzi GNL e il differenziale GNL–TTF, non quotazioni elettriche. Terna misura energia elettrica, non prezzi. Se manca il PUN Index GME o altro prezzo elettrico, dichiaralo. Non suggerire PSV come fonte elettrica. Non confondere GWh/mese con GWh/giorno né bcm con Sm3. MASE è storico. Non inventare causalità, confronti, dati mancanti o norme. Cita edizione e pagina quando disponibili."""
 EXECUTIVE_BRIEFING = """Briefing per il responsabile Balancing, Settlement & Market Operations. Rispondi con una conclusione breve, massimo tre segnali materiali e massimo tre Priorità di verifica. Integra soltanto fonti pertinenti, riportando il periodo e il perimetro di ogni dato. Niente ripetizioni tra sezioni o titoli nel testo. Il bilancio nazionale mensile Eurostat è contabile, non prova equilibrio fisico; ENTSOG SRG misura tre aggregati di prelievi, non domanda netta o totale nazionale. ARERA CMEM,m è un riferimento mensile, non spot; ACER EU/NWE/South sono valutazioni di prezzo GNL, benchmark è differenziale GNL–TTF, non scorte né riserve. Non dedurre un trend da una singola quotazione o da benchmark storici non comparabili. AGSI+ e ALSI misurano scorte e flussi, non capacità libera. Non confrontare flussi in GWh/g con scorte o percentuali di riempimento per affermare adeguatezza o assenza di tensioni. Non qualificare scorte come robuste senza benchmark documentato; importazioni e variazione scorte non certificano sicurezza delle forniture. ENTSOG: variazione tra medie di due finestre di sette giorni, non ultimo giorno vs media. Scrivi ARERA, non ARARA. Distingui forecast della domanda da bilanciamento; priorità specifiche, una per riga. Non riconciliare direttamente importazioni mensili e prelievi giornalieri. IIP conta record UMM restituiti nella finestra dichiarata, non eventi, capacità persa o rischio; anche zero record non prova assenza di indisponibilità; valuta separatamente lo stato di ogni fonte. Meteo è una previsione territoriale; Terna misura energia elettrica, non gas combustibile. La previsione della domanda non è previsione del saldo fisico. Le simulazioni e il settlement sono volutamente esclusi da questa sintesi, consultabili separatamente: non stimare probabilità di deficit, CVaR, costi di emergenza, garanzie o esposizioni reali. Non inventare causalità, soglie o valori. Non ripetere codici A1/S1 nel testo; usarli solo nei riferimenti."""
 
+# The essential briefing already renders its numeric tables locally. Ask for
+# concise interpretation rather than another transcription of every metric.
+ESSENTIAL_BRIEFING = """Briefing gas essenziale. Massimo tre segnali e due verifiche, con riferimenti. Una sola misura per frase, periodo e perimetro espliciti. Preferisci interpretazione prudente alle ripetizioni dei numeri già nel report locale. Se un dato è ambiguo, omettilo. SRG: prelievi di tre aggregati, non totale nazionale; Eurostat: bilancio contabile mensile, non bilancio fisico. CMEM,m ARERA: riferimento mensile gas, non spot; ACER: GNL o differenziale GNL–TTF, non TTF diretto; Terna: GWh elettrici, non gas. AGSI+/ALSI: scorte e flussi, non capacità libera. IIP: record UMM nella finestra, non eventi distinti né prova di assenza. Distingui previsioni, provvisorio, stime e osservazioni. Nessuna causalità, adeguatezza o equilibrio non dimostrati; nessuna simulazione o settlement. Priorità di verifica specifiche."""
+
+
 @dataclass(frozen=True)
 class LLMConfig:
     model: str
@@ -245,6 +250,7 @@ class CompatibleReasoner:
         self.format_retries = 0
         self.validation_rejections=0
         self.validation_switches=0
+        self.same_provider_repair_skipped=0
         self._repair_code=None
         self._briefing_schema=None
         self.summary_only_full = True
@@ -334,11 +340,11 @@ class CompatibleReasoner:
                 body["response_format"]={"type":"json_object"}
         if not tools and "EXECUTIVE_BRIEFING_V1" in messages[-1].get("content",""):
             if self.config.groq:
-                body["max_completion_tokens"]=3072
+                body["max_completion_tokens"]=2048 if "ESSENTIAL_BRIEFING_V1" in messages[-1].get("content","").split("\n{",1)[0] else 3072
                 if self._briefing_schema is not None and self.config.model in ("openai/gpt-oss-120b","openai/gpt-oss-20b"):
                     body["response_format"]=self._briefing_schema
             else:
-                body["max_tokens"]=2048
+                body["max_tokens"]=1024 if "ESSENTIAL_BRIEFING_V1" in messages[-1].get("content","").split("\n{",1)[0] else 2048
         # A router only returns source IDs, not an analytical answer.
         if not tools and messages[0].get("content")==SOURCE_ROUTER:
             if self.config.groq:
@@ -437,6 +443,8 @@ class CompatibleReasoner:
         if self.fallback_successes:out["fallback_responses"]=self.fallback_successes
         if self.validation_rejections:out["validation_rejections"]=self.validation_rejections
         if self.validation_switches:out["validation_switches"]=self.validation_switches
+        out["configured_fallbacks"]=len(self.fallbacks)
+        if self.same_provider_repair_skipped:out["same_provider_repair_skipped"]=self.same_provider_repair_skipped
         if self.synthesis_cache_hits:out["synthesis_cache_hits"]=self.synthesis_cache_hits
         if self.completion_budget:out["completion_budget"]=self.completion_budget
         if self.usage_reports:
@@ -525,7 +533,7 @@ class CompatibleReasoner:
         return tuple(dict.fromkeys(codes[code] for code in selected))
 
     def interpret(self, question: str, results: Mapping[Agent, Result], *, context=None, executive=False, repair=False,
-                  source_requirements=(), as_of=None, source_grain=None) -> tuple[str | None, list[Agent]]:
+                  source_requirements=(), as_of=None, source_grain=None, essential=False) -> tuple[str | None, list[Agent]]:
         # Synthesis is standalone: executed evidence already contains the tool results.
         # Do not resend routing history, tool schemas, or duplicate tool messages.
         self.last_sections=[]
@@ -591,11 +599,11 @@ class CompatibleReasoner:
         self.synthesis_preparations+=1
         self.synthesis_evidence_bytes+=reduced_size
         self.synthesis_evidence_saved_bytes+=original_size-reduced_size
-        target=1350 if executive else 650 if narrow else min(1600,600+150*len(required))
+        target=850 if executive and essential else 1350 if executive else 650 if narrow else min(1600,600+150*len(required))
         # The provider completion cap already bounds the response. A stricter
         # editorial target should not discard an otherwise valid answer.
         limit=6000
-        template="EXECUTIVE_BRIEFING_V1\n"+EXECUTIVE_BRIEFING if executive else SUMMARY
+        template=("EXECUTIVE_BRIEFING_V1\nESSENTIAL_BRIEFING_V1\n"+ESSENTIAL_BRIEFING if essential else "EXECUTIVE_BRIEFING_V1\n"+EXECUTIVE_BRIEFING) if executive else SUMMARY
         ids=("summary","market","supply","balancing","risk","priorities") if executive else ("answer","evidence","limits","next")
         instruction=(template+"\nRispondi in JSON: {\"sections\":[{\"id\":\""+ids[0]+"\",\"text\":\"...\",\"references\":[\""+next(iter(codes))+"\"]}]}."
                      " Sezioni pertinenti (preferisci questo ordine): "+", ".join(ids)+
@@ -748,6 +756,7 @@ class CompatibleReasoner:
         from .gas_calendar import ROME
         args={"as_of":run.started_at.astimezone(ROME).date(),"context":run.assumptions.get("public_operational_context"),
               "executive":bool(run.assumptions.get("full_briefing")),
+              "essential":bool(run.assumptions.get("essential_briefing")),
               "source_requirements":run.assumptions.get("assistant_source_requirements",[]),"source_grain":run.source.grain}
         try:
             answer=self.interpret(run.question,run.results,**args)
@@ -760,6 +769,11 @@ class CompatibleReasoner:
             if self.fallback_index<len(self.fallbacks) and not self.fallback_failed:
                 self.fallback_index+=1
                 self.validation_switches+=1
+            elif args["executive"] and not self.config.local:
+                # A rejected full briefing is not a transient HTTP failure.
+                # Do not send the large context again to the same remote model.
+                self.same_provider_repair_skipped+=1
+                raise InvalidSynthesis(f"Sintesi respinta dai controlli ({code}); nessun altro provider AI autorizzato disponibile. Seconda richiesta allo stesso provider evitata.") from None
             self.format_retries+=1
             self._repair_code=code
             try:
