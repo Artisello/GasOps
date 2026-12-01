@@ -370,6 +370,18 @@ def revision_reconciliation(status):
                            "Diagnosi":r["reason"].replace("_"," ")+(" · ultimo refresh fallito" if r["latest_refresh_failed"] else "")} for r in visible],hide_index=True,width="stretch")
         elif not data["compared"]:st.caption("Nessun confronto qualificato: mancano due edizioni confrontabili.")
         else:st.caption("Nessuna variazione documentata nelle edizioni confrontabili.")
+        preliminary=[r for r in data["rows"] if r["state"]=="unknown" and (r.get("documentary") or {}).get("available")]
+        if preliminary:
+            st.markdown("**Variazioni documentarie · non qualificate**")
+            st.caption("Due valori positivamente documentati nelle copie conservate; completezza delle revisioni non verificata. Nessuna rettifica commerciale.")
+            st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),"Indicatore":names[r["indicator"]],
+                           "Esito":labels[r["documentary"]["state"]],
+                           "Prima (GWh/d)":n(r["documentary"]["before"]["value"]),
+                           "Dopo (GWh/d)":n(r["documentary"]["after"]["value"]),
+                           "Δ (GWh/d)":n(r["documentary"]["delta_gwh_d"],True),
+                           "Pubblicato prima":r["documentary"]["before"]["published"],
+                           "Pubblicato dopo":r["documentary"]["after"]["published"]}
+                          for r in preliminary],hide_index=True,width="stretch")
         st.caption(data["limitation"]+" I dati storici possono essere stati rettificati dopo il giorno gas.")
         payload={**data,"snapshot_id":status.snapshot_id,"snapshot_scope":status.snapshot_scope}
         st.download_button("Scarica riconciliazione JSON",json.dumps(payload,ensure_ascii=False,indent=2),
