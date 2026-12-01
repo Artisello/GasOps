@@ -167,3 +167,65 @@ def test_weather_missing_days_are_not_imputed(monkeypatch):
     monkeypatch.setattr(sources,"fetch",lambda *a:(weather.iloc[1:],now,True,False))
     with pytest.raises(ValueError,match="Copertura"):
         sources.historical_weather(None,frame,now)
+
+
+@pytest.mark.parametrize("horizon",[1,7])
+def test_hdd_ablation_uses_identical_training_and_other_features(horizon):
+    from gasops_app import predictive as p
+    frame=fixture(250)
+    idx=frame.index
+    hdd=pd.Series(np.sin(np.arange(len(idx))/9)+8,index=idx)
+    hdd.iloc[180]=np.nan
+    cov=[Covariate("Other",frame.power_gwh,"GWh","IT","fixture","test"),
+         Covariate("HDD",hdd,"C","IT","fixture","test")]
+    result=p.evaluate(frame,cov,horizon,hdd_index=1)
+    comparison=result["hdd_comparison"]
+    features,ar,multi,last,ref=p.origin_frame(frame,cov,horizon)
+    eligible=features.dropna(subset=["actual","weekly",*multi])
+    without=[k for k in multi if k!="external_1"]
+    assert "external_0" in without
+    assert comparison["n"]==result["test_n"]
+    assert not comparison["operational_skill_verified"]
+    for row in result["records"]:
+        origin=pd.Timestamp(row["origin"])
+        train=eligible.loc[eligible.index<=origin-pd.Timedelta(horizon+p.GAS_LAG,unit="D")]
+        point=eligible.loc[[origin]]
+        assert row["train_n"]==len(train)
+        assert row["ridge_without_hdd"]==pytest.approx(p._fit(train,point,without))
+        assert row["bayes_without_hdd"]==pytest.approx(p.posterior_regression(train,point,without)["estimate"])
+    for model,with_key,without_key in (("ridge","multivariate","ridge_without_hdd"),
+                                        ("bayes","bayesian_multi","bayes_without_hdd")):
+        actual=np.array([r["actual"] for r in result["records"]])
+        for scenario,key in (("with_hdd",with_key),("without_hdd",without_key)):
+            error=np.array([r[key] for r in result["records"]])-actual
+            scores=comparison["models"][model][scenario]
+            assert scores["mae"]==pytest.approx(np.abs(error).mean())
+            assert scores["rmse"]==pytest.approx(np.sqrt(np.mean(error**2)))
+            assert scores["wape"]==pytest.approx(100*np.abs(error).sum()/actual.sum())
+
+
+def test_hdd_ablation_future_weather_cannot_change_earlier_predictions():
+    from gasops_app import predictive as p
+    frame=fixture(250)
+    hdd=pd.Series(np.sin(np.arange(len(frame))/9)+8,index=frame.index)
+    make=lambda values:Covariate("HDD",values,"C","IT","fixture","test")
+    before=p.evaluate(frame,[make(hdd)],1,hdd_index=0)
+    changed=hdd.copy()
+    cut=frame.index[-15]
+    changed.loc[cut:]+=1000
+    after=p.evaluate(frame,[make(changed)],1,hdd_index=0)
+    earlier=lambda r:[x for x in r["records"] if pd.Timestamp(x["origin"])<=cut]
+    assert earlier(before) and earlier(before)==earlier(after)
+
+
+def test_hdd_ablation_is_opt_in_and_zero_denominators_are_unavailable():
+    from gasops_app import predictive as p
+    assert p.evaluate(fixture())["hdd_comparison"] is None
+    with pytest.raises(ValueError,match="Indice covariata HDD"):
+        p.evaluate(fixture(),hdd_index=0)
+    rows=[{"actual":0.,"target":"2026-01-01","train_n":45,
+           "multivariate":1.,"ridge_without_hdd":0.,"bayesian_multi":1.,"bayes_without_hdd":0.}]
+    result=p._hdd_comparison(rows)
+    for scores in result["models"].values():
+        assert scores["with_hdd"]["wape"] is None
+        assert scores["relative_change_pct"]=={"mae":None,"rmse":None,"wape":None}
