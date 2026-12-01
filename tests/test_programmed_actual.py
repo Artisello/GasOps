@@ -205,3 +205,50 @@ def test_tied_copy_hole_blocks_strict_pair(network):
     b,rows=fixture(network)
     n=select(compare(network,rows,[snapshot(b,rows),snapshot(b,rows[1:])],DAY,NOW),b)
     assert n["state"]=="unknown" and n["reason"]=="edizione_ambigua"
+
+
+def bulk_copy(b,flow,**kw):
+    d=dict(acquired=ACQUIRED+timedelta(minutes=10),partial=True,
+           partial_reasons=("bulk_flow_only","pagination_unverified"),
+           acquisition_mode="bulk_flow_documentary")
+    d.update(kw)
+    return snapshot(b,[replace(flow,retrieved_at=d["acquired"])],**d)
+
+
+@pytest.mark.parametrize("publication",["Provisional","Confirmed"])
+def test_newer_bulk_does_not_hide_coherent_original_pair(network,publication):
+    b,rows=fixture(network)
+    rows[0]=replace(rows[0],publication_status=publication)
+    bulk=bulk_copy(b,rows[0])
+    result=compare(network,bulk.records+tuple(rows[1:]),[snapshot(b,rows,partial=True),bulk],DAY,NOW)
+    n=select(result,b)
+    assert n["state"]=="unknown" and n["delta_gwh_d"] is None
+    p=n["preliminary"]
+    assert p["available"] and D(p["delta_gwh_d"])==30 and D(p["delta_pct"])==30
+    assert "copia_massiva_coerente" in p["flags"]
+    assert p["copy_acquired_at"]==ACQUIRED.isoformat()
+    assert p["bulk_checked_at"]==bulk.acquired.isoformat()
+    assert {e["acquired"] for e in p["evidence"]}=={ACQUIRED.isoformat()}
+
+
+@pytest.mark.parametrize("changes",[{"value":D(140)},{"publication_status":"Provisional"},
+    {"observed_at":(STOP+timedelta(hours=2)).isoformat()},{"quality_status":"conflict"}])
+def test_changed_bulk_cannot_resurrect_old_pair(network,changes):
+    b,rows=fixture(network)
+    bulk=bulk_copy(b,replace(rows[0],**changes))
+    n=select(compare(network,bulk.records+tuple(rows[1:]),[snapshot(b,rows),bulk],DAY,NOW),b)
+    assert n["state"]=="unknown" and not n["preliminary"]["available"]
+
+
+def test_newer_detailed_hole_is_not_resurrected_by_bulk(network):
+    b,rows=fixture(network)
+    copies=[snapshot(b,rows),snapshot(b,rows[:1],acquired=ACQUIRED+timedelta(minutes=5),partial=True),
+            bulk_copy(b,rows[0])]
+    n=select(compare(network,rows,copies,DAY,NOW),b)
+    assert n["state"]=="unknown" and not n["preliminary"]["available"]
+
+
+def test_coherent_bulk_does_not_override_failed_refresh(network):
+    b,rows=fixture(network)
+    n=select(compare(network,rows,[snapshot(b,rows),bulk_copy(b,rows[0])],DAY,NOW,failures={b.point_direction}),b)
+    assert not n["preliminary"]["available"]
