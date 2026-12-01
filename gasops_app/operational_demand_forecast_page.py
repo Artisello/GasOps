@@ -63,7 +63,9 @@ def recovery_control(store,now,recovery):
         # concurrent sessions and honors all ordinary retry policies.
         job=schedule(store,None,now,sources=("srg",),maintain_current=True,forecast_history=True)
         if job is None:st.caption("Nessuna acquisizione SRG eleggibile in questo momento.")
-        else:watch(store,job,journal(store).get("connections",{}))
+        else:
+            watch(store,job,journal(store).get("connections",{}))
+            return True
     elif busy:
         st.caption("Acquisizione ENTSOG in corso; le copie disponibili restano consultabili.")
 
@@ -71,7 +73,9 @@ def recovery_control(store,now,recovery):
 def panel(store,now):
     st.subheader("Previsione fabbisogno gas · SRG")
     report=current_report(store,now)
-    recovery_control(store,now,report["history_recovery"])
+    if recovery_control(store,now,report["history_recovery"]):
+        st.caption("Aggiornamento richiesto; il report sarà rivalutato al termine del lavoro condiviso.")
+        return
     if not report["available"]:
         st.info(report["reason"])
         n=report.get("observed_days_last_730",0)
