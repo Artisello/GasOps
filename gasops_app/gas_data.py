@@ -26,8 +26,11 @@ MAX_EXPORT_ROWS=5000
 MAX_CACHE_BYTES=8_000_000
 MAX_CACHE_ENTRIES=96
 # A 14-day recovery may produce fourteen exact-day pages per point.
-# Retain the existing byte ceiling; the independent page cap bounds CPU/I/O.
+# The independent page cap bounds CPU/I/O. A shared network byte budget
+# avoids the old 375 kB fixed slice starving points with larger responses.
 MAX_NETWORK_PAGES_PER_POINT=24
+MAX_NETWORK_CACHE_BYTES=16_000_000
+MAX_NETWORK_POINT_BYTES=2_000_000
 LABELS={**NAMES,"Storage inventory":"Giacenza stoccaggi","LNG send-out":"Send-out GNL",
         "Interruptions":"Capacità interrotta pubblicata"}
 GIE_INDICATORS={
@@ -140,7 +143,10 @@ def _alsi_national_copies(store,now,first,last):
 
 
 def cached_sources(store,network,now,first,last,*,inventory_platform=None,network_audit=None):
-    """Bounded known-key reads: 8 MB general and 2 MB national ALSI budget."""
+    """Bounded sequential reads: 16 MB network, 2 MB other when mapped,
+    or 8 MB general without mapped points; national ALSI remains independent.
+    Byte limits measure cumulative payload reads, not resident memory.
+    """
     snapshots, inventories, interruptions, notices=[],[],[],[]
     if store is None:return snapshots,inventories,interruptions,notices
     bindings={} if inventory_platform else {b.point_direction:b for b in verified_bindings(network)}
@@ -168,16 +174,20 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None,networ
         candidates=sorted(sorted((*primary,*review),key=lambda r:r[0]),key=lambda r:r[1],reverse=True)
         audit[point]={"candidate_pages":len(candidates),"metadata_limit_reached":len(primary)==100 or len(review)==100,
                       "selected_pages":min(len(candidates),MAX_NETWORK_PAGES_PER_POINT),
+                      "candidate_bytes":sum(r[2] for r in candidates),
+                      "selected_bytes":sum(r[2] for r in candidates[:MAX_NETWORK_PAGES_PER_POINT]),
                       "parsed_pages":0,"bytes_read":0,"byte_budget_skipped":0,
+                      "byte_budget_skipped_bytes":0,"point_budget_skipped":0,"shared_budget_skipped":0,"page_size_skipped":0,
                       "invalid_pages":0,"unavailable_pages":0}
         points.append(candidates[:MAX_NETWORK_PAGES_PER_POINT])
     network_entries=MAX_NETWORK_PAGES_PER_POINT*len(points)
-    batches=(("network",list(_fair_entries(points)),network_entries,3*MAX_CACHE_BYTES//4),
+    batches=(("network",list(_fair_entries(points)),network_entries,MAX_NETWORK_CACHE_BYTES if points else 0),
              ("other",list(_fair_entries(groups)),MAX_CACHE_ENTRIES//4 if points else MAX_CACHE_ENTRIES,
               MAX_CACHE_BYTES//4 if points else MAX_CACHE_BYTES))
     remaining={family:budget for family,_,_,budget in batches}
-    point_budget=remaining["network"]//max(1,len(points))
-    per_point=dict.fromkeys(bindings,point_budget)
+    # Round-robin order gives every point an opportunity before subsequent
+    # pages. Unused capacity remains shared instead of stranded in fixed slices.
+    per_point=dict.fromkeys(bindings,MAX_NETWORK_POINT_BYTES)
     if any(len(entries)>limit for _,entries,limit,_ in batches) or any(r["candidate_pages"]>r["selected_pages"] or r["metadata_limit_reached"] for r in audit.values()):
         notices.append("Lettura cache limitata per fonte e punto. Lo storico resta disponibile nelle viste della fonte.")
     ranged_ops=("italian-map-ops-v1","italian-map-ops-review-v1")
@@ -190,7 +200,12 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None,networ
             continue
         available=min(2_000_000,remaining[family],per_point.get(parts[1],2_000_000) if family=="network" else 2_000_000)
         if size>available:
-            if entry_audit is not None:entry_audit["byte_budget_skipped"]+=1
+            if entry_audit is not None:
+                entry_audit["byte_budget_skipped"]+=1
+                entry_audit["byte_budget_skipped_bytes"]+=size
+                if size>2_000_000:entry_audit["page_size_skipped"]+=1
+                elif size>per_point[parts[1]]:entry_audit["point_budget_skipped"]+=1
+                else:entry_audit["shared_budget_skipped"]+=1
             notices.append("Cache oltre il limite di lettura: sono disponibili altre estrazioni nelle viste della fonte.")
             continue
         try:
@@ -387,6 +402,8 @@ def entsog_cache_audit(context,network,journal,day,now,*,days=14):
                      "missing_projected_days":sorted(expected-numeric)})
     return {"version":1,"checked_at":now.isoformat(),"first":str(first),"last":str(last),
             "scope":"Bounded cache projection, not provider or revision certification",
+            "limits":{"network_bytes":MAX_NETWORK_CACHE_BYTES,"point_bytes":MAX_NETWORK_POINT_BYTES,
+                      "pages_per_point":MAX_NETWORK_PAGES_PER_POINT,"page_bytes":2_000_000},
             "points":rows,"expected":sum(r["expected_days"] for r in rows),
             "projected":sum(len(r["projected_days"]) for r in rows),
             "journal_observed_not_projected":sum(len(r["journal_observed_not_projected"]) for r in rows),
