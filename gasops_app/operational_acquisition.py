@@ -504,12 +504,13 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                        daily_request_failures={key:daily_failures},
                        publication_attempts={key:publication_attempts[key]} if key in publication_attempts else {},
                        connections={source:health[source]},tally=(family,not ok))
-    if event_tasks:
-        throttled.update(execute(store,event_tasks,saved,api_key=api_key,clock=clock,
-                                 verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
     if history_work and "entsog" not in throttled:
         from .srg_history import recover as recover_history
         recover_history(store,history_work,clock=clock)
+        if provider_paused(journal(store),"entsog",clock()):throttled.add("entsog")
+    if event_tasks:
+        throttled.update(execute(store,event_tasks,journal(store),api_key=api_key,clock=clock,
+                                 verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
     if detail and family_name not in throttled:
         return _map_detail(store,network,detail,catalog or network.sources["opd"],api_key,now,family_name)
 
