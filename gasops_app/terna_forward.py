@@ -416,18 +416,21 @@ def acquire(client,secret,first,last,now=None,clock=utc_now,*,service_records=No
 
 
 
-def probe_next_civil(client,secret,day,now=None,clock=utc_now):
+def probe_next_civil(client,secret,day,now=None,clock=utc_now,*,selected=("load","wind")):
     """Explicit, independent same-day query. No archive or forecast splicing.
 
     Return sanitized evidence plus local civil previews only. A 200 response
     with data for another date is not evidence that the requested day exists.
     """
     now=now or utc_now()
+    if not selected or len(set(selected))!=len(selected) or not set(selected)<=set(DOCS):
+        raise ValueError("Seleziona almeno un servizio valido.")
     target=day+timedelta(days=1)
     if not now.astimezone(ROME).date()<=target<=now.astimezone(ROME).date()+timedelta(days=2):
         raise ValueError("Il giorno civile successivo deve essere fra oggi e D+2.")
     result={"schema_version":1,"checked_at":now.isoformat(),"requested_civil_day":str(target),
             "query_mode":"same_day_bounds","session":SESSION,"services":{},
+            "requested_services":list(selected),
             "operational_certification":False,"archive_modified":False}
     previews={}
     try:token=get_token(client,secret)
@@ -437,6 +440,7 @@ def probe_next_civil(client,secret,day,now=None,clock=utc_now):
         return result,previews
     params={"dateFrom":target.strftime("%d/%m/%Y"),"dateTo":target.strftime("%d/%m/%Y"),"sessionType":SESSION}
     for kind,url in (("load",LOAD),("wind",WIND)):
+        if kind not in selected:continue
         service="Load Forecast" if kind=="load" else "Wind Production Forecast"
         evidence={};preview=[];response_ok=False
         error=None
@@ -461,7 +465,7 @@ def probe_next_civil(client,secret,day,now=None,clock=utc_now):
         if evidence:record["forecast_diagnostic"]=evidence
         result["services"][service]=record
         if isinstance(error,TernaHTTPError) and error.status in (401,429):
-            if kind=="load":result["services"]["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
+            if kind=="load" and "wind" in selected:result["services"]["Wind Production Forecast"]=service_diagnostic("Wind Production Forecast",now,outcome="deferred")
             break
     return result,previews
 
