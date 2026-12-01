@@ -92,7 +92,7 @@ def _models(train):
 
 def _predict(train,dates,model):
     if model==ANNUAL:
-        if not _annual_ready(train,historical=True):
+        if not (_annual_ready(train) or _annual_ready(train,historical=True)):
             return np.full(len(dates),np.nan)
         # Reuse the production seasonal regression with calendar and annual
         # harmonics. No new estimator or provider call.
