@@ -454,28 +454,50 @@ def verify_event_semantics(sections, public):
                     raise InvalidSynthesis("La copertura degli avvisi non dimostra l’assenza di eventi o indisponibilità.")
 
 
-def verify_observation_semantics(sections,tools,public):
-    """Narrow guard against promoting explicitly labelled model outputs to observations."""
-    nonobserved={"forecast","estimated","simulation","synthetic"}
+NONOBSERVED_KINDS={"forecast","estimated","simulation","synthetic"}
+
+
+def nonobserved_kind(ref,public):
+    if ref.startswith("src:"):
+        kind=str(public.get(ref[4:],{}).get("kind","")).casefold()
+        return kind if kind in NONOBSERVED_KINDS else None
+    if ref==Agent.FORECAST.value:return "forecast"
+    if ref==Agent.SCENARIO.value:return "simulation"
+    return None
+
+
+def verify_observation_semantics(sections,tools,public,measurements):
+    """Conservative guard for explicit observed claims, including mixed citations.
+
+    A forecast citation cannot be made observational by adding an unrelated
+    observed source. Numerical support alone is not general semantic proof.
+    """
     for section in sections:
         refs=section["references"]
-        if not refs:continue
-        def not_observed(ref):
-            if ref.startswith("src:"):
-                return str(public.get(ref[4:],{}).get("kind","")).casefold() in nonobserved
-            return ref in (Agent.FORECAST.value,Agent.SCENARIO.value)
-        if not all(not_observed(ref) for ref in refs):continue
+        blocked={ref:kind for ref in refs if (kind:=nonobserved_kind(ref,public))}
+        if not blocked:continue
+        observed=set().union(*(measurements.get(ref,set()) for ref in refs if ref not in blocked))
         for match in _CLAIM.finditer(section["text"]):
             prefix=section["text"][max(0,match.start()-120):match.start()]
-            if re.search(r"\b(?:consum[oi]|preliev[oi]|domanda|carico|produzione|valore)\s+(?:effettiv[oaie]|osservat[oaie]|consuntiv[oaie]|real[ei])\s*(?:(?:è|sono)\s*(?:pari\s+a\s*)?|[:=])?\s*$",prefix,re.I):
-                raise InvalidSynthesis("Una previsione o simulazione non è un’osservazione consuntiva.")
+            if not re.search(r"\b(?:consum[oi]|preliev[oi]|domanda|carico|produzione|valore)\s+(?:effettiv[oaie]|osservat[oaie]|consuntiv[oaie]|real[ei])\s*(?:(?:è|sono)\s*(?:pari\s+a\s*)?|[:=])?\s*$",prefix,re.I):
+                continue
+            unit,grain=_unit(match["unit"]),_grain(match["unit"])
+            try:forms=_decimal_forms(match["number"])
+            except InvalidOperation:continue
+            if any(u==unit and (not grain or g==grain) and
+                   any(abs(amount-value)<=Decimal("0.5").scaleb(-places) for amount,places in forms)
+                   for u,value,g in observed):continue
+            detail=_rejection_detail("nonobserved_claim",section,match)
+            detail["nonobserved_kinds"]=sorted(set(blocked.values()))
+            detail["cited_agents"]=sorted({ref for ref in refs if ref in {a.value for a in Agent}})[:12]
+            detail["observational_numeric_support"]=False
+            raise InvalidSynthesis("Una previsione o simulazione non è un’osservazione consuntiva.",detail=detail)
 
 
 def verify_measurements(sections, tools, public):
     """Check unit-bearing figures against the sources cited in each section."""
     verify_price_semantics(sections,public)
     verify_event_semantics(sections,public)
-    verify_observation_semantics(sections,tools,public)
     verify_metric_bindings(sections,public)
     measurements={"src:"+name:_source_measurements(name,item) for name,item in public.items()}
     for agent,item in tools.items():
@@ -489,6 +511,7 @@ def verify_measurements(sections, tools, public):
             values.update(_statement_measurements(ref["support"]))
         values.update(_measurements(item.get("projection",{}),grain=grain))
         measurements[agent]=values
+    verify_observation_semantics(sections,tools,public,measurements)
     for section in sections:
         allowed=set().union(*(measurements.get(ref,set()) for ref in section["references"]))
         for pattern in (_CLAIM,_LOWER_UPPER):
