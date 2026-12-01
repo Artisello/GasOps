@@ -305,11 +305,12 @@ def programmed_actual(status):
         rows=[r for r in data["rows"] if r["basis"]==basis]
         c=data["counts"][basis]
         st.caption(f'Qualificati: {c["high"]} sopra soglia alta · {c["watch"]} attenzione · {c["unknown"]} non qualificati · {c["normal"]} entro soglia')
-        preliminary=st.checkbox(f'Mostra confronti preliminari ({preliminary_counts.get(basis,0)})',key="programmed_actual_preliminary")
+        preliminary=st.checkbox(f'Mostra confronti preliminari ({preliminary_counts.get(basis,0)})',value=bool(preliminary_counts.get(basis,0)),key="programmed_actual_preliminary")
         if preliminary:
             descriptive=[r for r in rows if (r.get("preliminary") or {}).get("available")]
             flags={"copia_parziale":"Copia parziale","flusso_provvisorio":"Flusso provvisorio",
-                   "programma_aggiornato_dopo_cutoff":"Programma aggiornato oltre cutoff"}
+                   "programma_aggiornato_dopo_cutoff":"Programma aggiornato oltre cutoff",
+                   "copia_massiva_coerente":"Coppia originale; flusso massivo coerente"}
             st.caption("PRELIMINARE · "+data.get("preliminary_limitation",""))
             if descriptive:
                 st.dataframe([{"Punto":r["label"],"Direzione":arrow_text(r["direction"]),
@@ -317,6 +318,7 @@ def programmed_actual(status):
                                "Flusso pubblicato (GWh/d)":n(r["preliminary"]["actual"]),
                                "Δ (GWh/d)":n(r["preliminary"]["delta_gwh_d"],signed=True),
                                "Δ %":n(r["preliminary"]["delta_pct"],2,True),
+                               "Copia della coppia":r["preliminary"].get("copy_acquired_at"),
                                "Limiti":" · ".join(flags.get(flag,flag) for flag in r["preliminary"]["flags"])}
                               for r in descriptive],hide_index=True,width="stretch")
             else:st.caption("Nessuna coppia preliminare confrontabile nella copia disponibile.")
