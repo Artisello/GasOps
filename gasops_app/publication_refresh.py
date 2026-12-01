@@ -27,6 +27,18 @@ def acer_publication_check(now):
     return datetime.combine(day, time(18, 30), CET)
 
 
+def monthly_cache_ttl(source,now,ttl,latest=None):
+    """Same bounded monthly policy for loader, recovery and health display."""
+    today=now.astimezone(ROME).date()
+    if source=="eurostat":
+        return ttl if today.day>=20 else 24*HOUR
+    if source=="arera":
+        prior=(today.replace(day=1)-timedelta(days=1)).replace(day=1)
+        if latest==prior.isoformat():
+            return 24*HOUR
+    return ttl
+
+
 def reusable(source, result, at, now, ttl):
     """Only valid parsed cache can be reused; all extensions are bounded."""
     age = now - at
@@ -35,11 +47,11 @@ def reusable(source, result, at, now, ttl):
     if source == "arera":
         prior = (now.astimezone(ROME).date().replace(day=1) - timedelta(days=1)).replace(day=1)
         # Once the preceding month is present, allow one daily revision check.
-        return age < (24 * HOUR if prior.isoformat() in result.rows else ttl)
+        return age < monthly_cache_ttl(source,now,ttl,prior.isoformat() if prior.isoformat() in result.rows else None)
     if source == "eurostat":
         # Monthly submissions are due within 55 days, not a publication SLA.
         # Poll more frequently near month end; retain a daily revision check.
-        return age < (ttl if now.astimezone(ROME).day >= 20 else 24 * HOUR)
+        return age < monthly_cache_ttl(source,now,ttl)
     if source == "acer":
         slot = acer_publication_check(now)
         expected = slot.date().isoformat()
