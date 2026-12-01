@@ -106,3 +106,24 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'feat/acer-market-intelligence-step5'
         continue-on-error: true
         run: python -m gasops_app.acer_probe
+  entsog-contract-probe:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/p1-1-entsog-live-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Bounded public provider diagnostic
+        run: python -m scripts.entsog_contract_probe --day 2026-11-28
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: igor-entsog-contract-probe
+          path: igor-entsog-contract-probe.json
+          retention-days: 7
+          if-no-files-found: warn
