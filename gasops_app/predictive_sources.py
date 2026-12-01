@@ -99,7 +99,7 @@ def historical_weather(store,frame,now,*,snapshot=None):
     acquired=[p[1] for p in chunks]
     provenance=("ERA5 storico realizzato · giorno gas 06–06 Europe/Rome · ritardo modellistico di 7 giorni"
                 f" · {int(values.notna().sum())}/{len(values)} giorni HDD validi"
-                f" · {common} giorni comuni non traslati con SRG"
+                f" · {common} giorni comuni non traslati con la domanda"
                 f" · acquisizioni {min(acquired).isoformat()} – {max(acquired).isoformat()}")
     if any(p[3] for p in chunks):provenance+=" · cache dopo errore"
     elif all(p[2] for p in chunks):provenance+=" · cache"
