@@ -7,7 +7,7 @@ import pandas as pd
 from sklearn.linear_model import BayesianRidge
 
 QUANTILE_90 = NormalDist().inv_cdf(0.90)
-FIXED_HOLIDAYS = (101, 106, 425, 501, 602, 815, 1101, 1208, 1225, 1226)
+from .forecast_calendar import holidays
 
 
 def _calendar(index: pd.DatetimeIndex, daily: bool) -> np.ndarray:
@@ -20,7 +20,7 @@ def _calendar(index: pd.DatetimeIndex, daily: bool) -> np.ndarray:
     if daily:
         columns.extend((index.dayofweek == day).astype(float) for day in range(7))
         month_day = 100 * index.month.to_numpy() + index.day.to_numpy()
-        columns.extend((np.isin(month_day, FIXED_HOLIDAYS), (month_day >= 1224) | (month_day <= 106)))
+        columns.extend((holidays(index), (month_day >= 1224) | (month_day <= 106)))
     return np.column_stack(columns)
 
 
