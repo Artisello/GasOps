@@ -103,3 +103,16 @@ def test_inventory_recovery_prioritizes_historical_gaps_over_due_revisions(sourc
 def test_legacy_inventory_timeout_enables_bounded_recovery(source):
     saved={"connections":{source:{"failed":True,"reason_code":"timeout"}}}
     assert ops._inventory_recovery(saved,source)=={"active":True,"window_days":7}
+
+
+@pytest.mark.parametrize("source,label",[("agsi","GIE · AGSI+"),("alsi","GIE · ALSI")])
+def test_inventory_recovery_diagnostics_distinguish_missing_and_failed(source,label):
+    at=NOW.isoformat()
+    saved={source+"_recovery":{"active":True,"window_days":1},
+           "attempts":{source:{str(DAY):[at,False,False],
+                               str(DAY-timedelta(days=1)):[at,True,False],
+                               str(DAY-timedelta(days=2)):[at,True,True]}}}
+    row=next(r for r in session_health({"operational_acquisition":saved},NOW) if r["source"]==label)
+    assert row["recovery"]["unresolved_failed_days"]==1
+    assert row["recovery"]["unobserved_attempted_days"]==1
+    assert row["recovery"]["unattempted_days"]==11
