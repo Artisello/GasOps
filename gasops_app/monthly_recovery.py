@@ -41,6 +41,13 @@ def plan(store,now,*,force=False):
         wait=(DENIED if item.get("http_status") in (400,401,403,404,405,410,422) else
               FAILURE if outcome in ("failed","no_observation") else
               MANUAL if force else ttl)
+        # A cache hit is not a new acquisition. Keep the loader's freshness
+        # clock tied to the stored edition, with a bounded minimum retry delay.
+        if outcome=="cached" and not force and wait==ttl:
+            acquired=timestamp(item.get("acquired"))
+            if acquired is not None and acquired<=at:
+                if now-at>=MANUAL and now-acquired>=ttl:work.append(name)
+                continue
         if now-at>=wait:work.append(name)
     return tuple(work)
 
