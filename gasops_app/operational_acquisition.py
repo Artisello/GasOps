@@ -284,17 +284,34 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     deferred_inventory=set()
     if bulk_day is not None and "entsog" not in throttled:
         from .entsog_bulk import recover
+        catalog_started=monotonic()
+        catalog_record={"last":str(bulk_day),"outcome":"failed","verified_directions":0}
         try:
             catalog=load_catalog(store)
+            catalog_record.update(cached=bool(catalog.get("cached")),
+                verified_directions=sum(_verified(binding,catalog) and binding.point_direction not in catalog.get("conflicts",())
+                                        for binding in verified_bindings(network)))
             if catalog.get("failed"):
+                catalog_record.update(refresh_diagnostic_fields(catalog))
                 if throttle(store,saved,"entsog",clock(),refresh_diagnostic_fields(catalog)):
                     throttled.add("entsog")
-            elif recover(store,network,catalog,bulk_day,now,clock=clock,pause=sleep):
-                throttled.add("entsog")
+            else:
+                catalog_record["outcome"]="received"
         except FAILURES as error:
+            catalog_record.update(acquisition_diagnostic_fields(error))
             if throttle(store,saved,"entsog",clock(),acquisition_diagnostic_fields(error)):
                 throttled.add("entsog")
             catalog=None
+        at=clock()
+        catalog_record.update(at=at.isoformat(),duration_seconds=round(monotonic()-catalog_started,3))
+        checkpoint(store,at.isoformat(),replace={"bulk_flow_catalog":catalog_record})
+        if catalog_record["outcome"]=="received":
+            try:
+                if recover(store,network,catalog,bulk_day,now,clock=clock,pause=sleep):
+                    throttled.add("entsog")
+            except FAILURES as error:
+                if throttle(store,saved,"entsog",clock(),acquisition_diagnostic_fields(error)):
+                    throttled.add("entsog")
     # Secondary documentary request never precedes the fast physical-flow bootstrap.
     if quantity_day is not None and "entsog" not in throttled:
         from .piombino_quantities import recover
