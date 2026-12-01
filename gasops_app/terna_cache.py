@@ -10,6 +10,8 @@ from .terna_manager import credential_key
 
 TTL_SECONDS=600
 MAX_ENTRIES=8
+DISPLAY_TTL_SECONDS=12*3600
+MAX_DISPLAY_ENTRIES=4
 
 
 def enabled():
@@ -53,6 +55,50 @@ class ObservedCache:
         self.clock=clock
         self.lock=RLock()
         self.entries=OrderedDict()
+        # Independent lock: readers must not wait on a network call held by
+        # acquire(). Only complete current-window aggregates are retained.
+        self.display_lock=RLock()
+        self.display_entries=OrderedDict()
+
+    def _trim_display(self,tick):
+        for key,(at,_) in list(self.display_entries.items()):
+            if tick-at>=DISPLAY_TTL_SECONDS:self.display_entries.pop(key,None)
+
+    def remember_current(self,client,secret,item,first,last,*,now):
+        from .terna_power import latest_day
+        if not enabled() or not client or not secret or last!=latest_day(now) or first!=last-timedelta(days=13):
+            return False
+        if not complete(item,first,last):return False
+        try:
+            acquired=datetime.fromisoformat(item["acquired"])
+            if acquired.utcoffset() is None or not timedelta(0)<=now-acquired<=timedelta(seconds=DISPLAY_TTL_SECONDS):
+                return False
+        except (KeyError,ValueError,TypeError):return False
+        key=(credential_key(client,secret),first,last)
+        with self.display_lock:
+            tick=self.clock()
+            self._trim_display(tick)
+            prior=self.display_entries.get(key)
+            if prior and datetime.fromisoformat(prior[1]["acquired"])>=acquired:return False
+            self.display_entries[key]=(tick,deepcopy(item))
+            self.display_entries.move_to_end(key)
+            while len(self.display_entries)>MAX_DISPLAY_ENTRIES:self.display_entries.popitem(last=False)
+        return True
+
+    def current(self,client,secret,*,now):
+        """Read an existing complete edition; caller must enforce session access."""
+        from .terna_power import latest_day
+        if not enabled() or not client or not secret:return None
+        last=latest_day(now);first=last-timedelta(days=13)
+        key=(credential_key(client,secret),first,last)
+        with self.display_lock:
+            self._trim_display(self.clock())
+            entry=self.display_entries.get(key)
+            if entry is None:return None
+            item=entry[1]
+            at=datetime.fromisoformat(item["acquired"])
+            if not timedelta(0)<=now-at<timedelta(seconds=DISPLAY_TTL_SECONDS):return None
+            return deepcopy(item)
 
     def acquire(self,loader,client,secret,first,last,*,now,reuse=True):
         if not enabled() or not client or not secret:
@@ -82,6 +128,7 @@ class ObservedCache:
                     self.entries.move_to_end(key)
                     while len(self.entries)>MAX_ENTRIES:
                         self.entries.popitem(last=False)
+                    self.remember_current(client,secret,item,first,last,now=now)
             return item,True
 
 
