@@ -50,7 +50,7 @@ def panel(store,now):
             st.caption(f"Lotto in corso: {batch.get('attempted',0)}/{batch.get('planned',0)} mesi tentati.")
         elif recovery.get("provider_pause"):
             st.caption("Pausa del provider registrata; verifica il dettaglio nell’export.")
-        st.caption("La Panoramica rimane disponibile durante il recupero; nessun forecast o rischio pubblicato su uno storico insufficiente.")
+        st.caption("Il recupero continua attraverso lo scheduler esistente; nessun forecast o rischio pubblicato su uno storico insufficiente.")
         st.download_button("Scarica diagnostica SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
             "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
         return
