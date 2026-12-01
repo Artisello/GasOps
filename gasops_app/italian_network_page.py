@@ -649,6 +649,15 @@ def overview_panel():
         system.programmed_actual(status)
         system.revision_reconciliation(status)
         system.storage_intelligence(status)
+        if not archive:
+            from .gas_data import entsog_cache_audit
+            audit=entsog_cache_audit(context,network,data["operational_acquisition"],day,now)
+            with st.expander("Audit cache ENTSOG"):
+                st.caption(f"Flussi numerici proiettati: {audit['projected']}/{audit['expected']} · "
+                           f"Giorni registrati ma non proiettati: {audit['journal_observed_not_projected']}")
+                st.caption("Audit della cache letta entro i limiti applicativi, non certificazione della disponibilità del provider.")
+                st.download_button("Esporta audit cache ENTSOG",json.dumps(audit,ensure_ascii=False,indent=2),
+                    "igor-entsog-cache-audit.json","application/json",key="entsog_cache_audit_export",on_click="ignore")
     with st.expander("Segnalazioni operative · "+str(len(status.attention))):
         system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
