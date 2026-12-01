@@ -94,7 +94,7 @@ def test_srg_browser_sample_has_complete_numeric_coverage_not_final_publications
                        day,day,datetime(2026,12,1,10,tzinfo=timezone.utc))
     assert all(result.values[(day,field)] is not None for field in FIELDS)
     assert abs(sum(result.values.values())-2058.434065)<1e-9
-    assert result.metadata_warning and sector_state(result,day)=="review"
+    assert result.metadata_warning and sector_state(result,day)=="revision_scope_unverified"
     assert set(result.publications.values())=={"provisional"}
 
 
