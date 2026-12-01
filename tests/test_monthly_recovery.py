@@ -83,3 +83,18 @@ def test_monthly_success_does_not_repeat_within_interval(tmp_path,monkeypatch):
     assert not r.plan(store,NOW+timedelta(minutes=30))
     assert r.plan(store,NOW+timedelta(hours=8))==("eurostat",)
     assert r.plan(store,NOW+timedelta(minutes=2),force=True)==("eurostat","arera")
+
+
+def test_cache_hit_does_not_restart_monthly_freshness_clock(tmp_path):
+    import json
+    store=Store(tmp_path/"db.sqlite3")
+    saved={"eurostat":{"at":NOW.isoformat(),"outcome":"cached",
+                       "acquired":(NOW-timedelta(hours=7)).isoformat()},
+           "arera":{"at":NOW.isoformat(),"outcome":"acquired"}}
+    store.cache(r.JOURNAL,NOW.isoformat(),json.dumps(saved))
+    assert not r.plan(store,NOW+timedelta(minutes=30))
+    assert r.plan(store,NOW+timedelta(hours=1))==("eurostat",)
+    saved["eurostat"]["acquired"]=(NOW-timedelta(hours=9)).isoformat()
+    store.cache(r.JOURNAL,NOW.isoformat(),json.dumps(saved))
+    assert not r.plan(store,NOW)
+    assert r.plan(store,NOW+timedelta(minutes=1))==("eurostat",)
