@@ -488,6 +488,17 @@ def _inventory(state,now,platform,field,name):
     missing=latest is None or latest<end
     if diagnostic.get("outcome") in ("no_observation","partial") and missing and not result["refresh_failed"]:
         result["publication_status"]="Ultimo giorno non restituito"
+    source_key="agsi" if platform=="AGSI+" else "alsi"
+    recovery=state.get("operational_acquisition",{}).get(source_key+"_recovery",{})
+    if recovery.get("active") is True:
+        history=state.get("operational_acquisition",{}).get("attempts",{}).get(source_key,{})
+        window=[history.get(str(d)) for d in expected]
+        result["recovery"]={"active":True,"window_days":1 if recovery.get("window_days")==1 else 7,
+                            "max_requests_per_cycle":2,
+                            "unresolved_failed_days":sum(bool(v and not v[1]) for v in window),
+                            "unobserved_attempted_days":sum(bool(v and v[1] and len(v)>=3 and not v[2]) for v in window),
+                            "unattempted_days":sum(v is None for v in window)}
+        result["note"]+=" · Recupero "+platform+" a finestre ridotte"
     if platform=="AGSI+":
         metrics={}
         for name,column in (("stock","stock_twh"),("withdrawal","withdrawal_gwh_d"),("injection","injection_gwh_d")):
@@ -508,19 +519,7 @@ def _inventory(state,now,platform,field,name):
         result["metric_coverage"]=metrics
         from .agsi_flow_audit import audit_window
         result["flow_consistency_audit"]=audit_window(r,expected,now)
-        recovery=state.get("operational_acquisition",{}).get("agsi_recovery",{})
-        if recovery.get("active") is True:
-            result["recovery"]={"active":True,"window_days":1 if recovery.get("window_days")==1 else 7,
-                                "max_requests_per_cycle":2,
-                                "unresolved_failed_days":sum(not v[1] for d,v in state.get("operational_acquisition",{}).get("attempts",{}).get("agsi",{}).items() if d in {x.isoformat() for x in expected})}
-            result["note"]+=" · Recupero AGSI+ a finestre ridotte"
         result["note"]+=" · Erogazione "+str(metrics["withdrawal"]["available"])+"/"+str(len(expected))+" · iniezione "+str(metrics["injection"]["available"])+"/"+str(len(expected))
-    if platform=="ALSI":
-        recovery=state.get("operational_acquisition",{}).get("alsi_recovery",{})
-        if recovery.get("active") is True:
-            result["recovery"]={"active":True,"window_days":1 if recovery.get("window_days")==1 else 7,
-                                "max_requests_per_cycle":2}
-            result["note"]+=" · Recupero ALSI a finestre ridotte"
     result["refresh_outcome"]=diagnostic.get("outcome")
     from .public_data import DIAGNOSTIC_CODES, safe_http_status
     code=diagnostic.get("reason_code") or (r or {}).get("refresh_reason_code")
