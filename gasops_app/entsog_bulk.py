@@ -99,6 +99,7 @@ def recover(store,network,catalog,day,now,*,clock,pause):
     if provider_paused(saved,"entsog",clock()):return True
     first=day-timedelta(days=13)
     for group in groups(network):
+        if provider_paused(journal(store),"entsog",clock()):return True
         if not all(_verified(b,catalog) and b.point_direction not in catalog.get("conflicts",()) for b in group):continue
         key=prefix(group)+str(day)
         previous=saved.get("bulk_flow_attempts",{}).get(key,{})
