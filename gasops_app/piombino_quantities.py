@@ -13,6 +13,10 @@ from .public_data import retrieve,SourceSchemaError,SourceUnavailable,acquisitio
 from .unit_period import convert_prefix
 
 INDICATORS=("Firm Interruption Planned - Interrupted","Firm Interruption Unplanned - Interrupted")
+# Exact aliases observed in CI #809, not fuzzy indicator matching.
+ALIASES={INDICATORS[0]:INDICATORS[0],INDICATORS[1]:INDICATORS[1],
+         "Planned interruption of firm capacity":INDICATORS[0],
+         "Unplanned interruption of firm capacity":INDICATORS[1]}
 PREFIX="entsog-piombino-quantities-v1:"
 TTL=timedelta(hours=12)
 
@@ -35,7 +39,8 @@ def parse(text,binding,day,acquired,*,cached=False,failed=False):
     for row in rows:
         if not isinstance(row,dict):raise SourceSchemaError("Record capacità non valido")
         identity="".join(str(row.get(k,"")) for k in ("operatorKey","pointKey","directionKey"))
-        indicator=row.get("indicator")
+        provider_indicator=row.get("indicator")
+        indicator=ALIASES.get(provider_indicator) if isinstance(provider_indicator,str) else None
         if identity!=PIOMBINO or identity!=binding.point_direction or indicator not in INDICATORS:
             raise SourceSchemaError("Identità o indicatore capacità inatteso")
         if str(row.get("unit","")).lower()!="kwh/d" or str(row.get("periodType","")).lower()!="day":
@@ -46,7 +51,7 @@ def parse(text,binding,day,acquired,*,cached=False,failed=False):
         if amount is not None and amount<0:raise SourceSchemaError("Capacità negativa")
         published=timestamp(row["lastUpdateDateTime"]) if row.get("lastUpdateDateTime") else None
         if published is not None and published>acquired:raise SourceSchemaError("Pubblicazione successiva all'acquisizione")
-        item={"indicator":indicator,"value_gwh_d":str(convert_prefix(amount,"kWh/d","GWh/d")) if amount is not None else None,
+        item={"indicator":indicator,"provider_indicator":provider_indicator,"value_gwh_d":str(convert_prefix(amount,"kWh/d","GWh/d")) if amount is not None else None,
               "period_from":a.isoformat(),"period_to":z.isoformat(),"published_at":published.isoformat() if published else None,
               "source_id":str(row.get("id") or "")[:400],"publication_status":str(row.get("flowStatus") or "Non indicato")[:80],
               "exact_gas_day":a==start and z==stop}
@@ -64,6 +69,8 @@ def parse(text,binding,day,acquired,*,cached=False,failed=False):
             "acquired":acquired,"cached":cached,"failed":failed,"records":records,
             "received":len(rows),"reported_total":integer(meta["total"]),
             "pagination_verified":integer(meta["total"])==len(rows) and sum(len(v) for v in versions.values())==len(rows),
+            "numeric_records":sum(r["state"]=="numeric" for r in records),
+            "unavailable_records":sum(r["state"]=="unavailable" for r in records),
             "event_coverage_certified":False,"outage_certified":False}
 
 
@@ -131,6 +138,7 @@ def cached_report(store,network,day,now):
     attempt=journal(store).get("piombino_quantity_attempts",{}).get(str(day),{})
     attempted=stamp(attempt.get("at"))
     report["failed"]=bool(attempted and at<=attempted<=now and attempt.get("outcome")=="failed")
+    report["last_attempt"]=attempt if attempted and attempted<=now else None
     report["stale"]=now-at>TTL
     report["acquired"]=at.isoformat()
     return report
