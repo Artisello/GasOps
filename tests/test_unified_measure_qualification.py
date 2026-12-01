@@ -86,3 +86,49 @@ def test_aggregate_assistant_never_exposes_hard_invalid_values(monkeypatch,chang
     result=assistant_network.collect_network(None,{},NOW,"Flussi alle frontiere italiane",day=DAY)
     assert result["status"]=="unavailable" and "values" not in result
     assert not result["qualification"]["qualified"]
+
+
+def test_partial_srg_day_keeps_two_sectors_without_inventing_total():
+    from gasops_app.entsog import Month, FIELDS, combine
+    from gasops_app.balancing_cockpit import inventory_state
+    from gasops_app.live_sources import BUNDLES, validated_inspection
+    from gasops_app.public_data import SourceUnavailable
+    from gasops_app.gas_calendar import gas_day_bounds
+    previous=DAY-timedelta(days=1)
+    values={(previous,f):1 for f in FIELDS}
+    values.update({(DAY,"distribution_gwh"):Decimal("10"),(DAY,"industry_gwh"):Decimal("0")})
+    month=Month(values,{previous:set(),DAY:{"copertura_parziale"}},NOW,False,False,
+                revisions={k:gas_day_bounds(k[0])[1] for k in values},
+                publications={k:"provisional" for k in values})
+    with pytest.raises(SourceUnavailable):
+        combine([month],DAY,DAY)
+    state=inventory_state({"inventory":[],"srg":[(previous,DAY,month)],"first":previous,"last":DAY},{},DAY)
+    assert "daily" not in state.get(BUNDLES,{})
+    documentary=state["srg_documentary_daily"]
+    with pytest.raises(ValueError):
+        validated_inspection(documentary,NOW,"daily")
+    (total,conventional,power),_=system_status._demand(state,DAY,NOW,{},StatusPolicy())
+    assert total.value is None and total.coverage==Coverage(2,3)
+    assert conventional.value==10 and conventional.coverage==Coverage(2,2)
+    assert power.value is None
+    assert not classify(total,DAY,NOW,"GWh/d")["qualified"]
+    assert not classify(conventional,DAY,NOW,"GWh/d")["qualified"]
+
+
+def test_kpi_caption_shows_actual_acquisition_and_partial_coverage():
+    from gasops_app.system_status_page import kpi_detail
+    incomplete=measure(value=None,coverage=Coverage(2,3),status="unavailable",freshness="partial")
+    detail=kpi_detail(incomplete,DAY,NOW,classify(incomplete,DAY,NOW,"GWh/d"))
+    assert "2/3" in detail and "Totale non disponibile" in detail and "Acq." in detail
+    forecast=measure(status="estimated")
+    detail=kpi_detail(forecast,DAY,NOW,classify(forecast,DAY,NOW,"GWh/d"),observed_coverage=incomplete.coverage)
+    assert "Osservati 2/3" in detail and "Stimato" in detail
+
+
+def test_kpi_caption_does_not_confuse_provisional_with_stale():
+    from gasops_app.system_status_page import kpi_detail
+    m=measure(freshness="partial",warnings=("Stato pubblicazione aggregati SRG non confermato",))
+    detail=kpi_detail(m,DAY,NOW,classify(m,DAY,NOW,"GWh/d"))
+    assert "Pubblicazione non confermata" in detail and "Copia da aggiornare" not in detail
+    stale=replace(m,freshness="stale")
+    assert "Copia da aggiornare" in kpi_detail(stale,DAY,NOW,classify(stale,DAY,NOW,"GWh/d"))
