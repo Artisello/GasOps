@@ -33,6 +33,8 @@ FIELDS = tuple(POINTS.values())
 # direction remains lowercase. Normalization is for matching responses only.
 QUERY_POINTS = tuple(point[:-4].upper() + point[-4:] for point in POINTS)
 MAX_MONTHS = 13
+# Preserve the existing interactive loader default and bound.
+FORECAST_MONTHS = 37  # current partial month plus 36 previous calendar months
 
 
 @dataclass
@@ -206,13 +208,42 @@ def _last_completed(now: datetime) -> date:
 
 
 def month_windows(last: date, months: int=MAX_MONTHS):
-    if not 1<=months<=MAX_MONTHS:
+    if not 1<=months<=FORECAST_MONTHS:
         raise SourceSchemaError("Numero di mesi fuori limite.")
     start=last.replace(day=1)
     for _ in range(months):
         end=min(last,start.replace(day=monthrange(start.year,start.month)[1]))
         yield start,end
         start=(start-timedelta(days=1)).replace(day=1)
+
+
+def monthly_key(first):
+    return f"entsog-srg-three-v4-{first:%Y-%m}"
+
+
+def cached_month(store,first,last,now):
+    """Bounded raw monthly cache read with the original acquisition date."""
+    try:
+        entry=store.cached_bounded(monthly_key(first),max_bytes=1_000_000)
+        if entry is None:return None
+        stamp,raw=entry
+        at=datetime.fromisoformat(stamp)
+        if at.utcoffset() is None or at>now:return None
+        end=min(last,_last_completed(at))
+        if end<first:return None
+        return parse_month(json.loads(raw),first,end,at,cached=True,allow_partial=True)
+    except (ValueError,TypeError,KeyError,SourceUnavailable):return None
+
+
+def load_history_month(store,first,last,*,now,refresh=False):
+    if first.day!=1 or first.month!=last.month or first.year!=last.year or last>_last_completed(now):
+        raise SourceSchemaError("Finestra mensile SRG non valida.")
+    def parse(text,at,**kwargs):
+        return parse_month(json.loads(text),first,last,at,allow_partial=True,**kwargs)
+    return retrieve(store,key=monthly_key(first),name="ENTSOG · storico SRG",
+        url=URL,parse=parse,ttl=timedelta(days=30),attempts=1,
+        timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh,
+        params=query_params(first,last))
 
 
 def combine(months: list[Month], first: date, last: date, *, documentary_only=False) -> Bundle:
@@ -326,6 +357,8 @@ def load(store: Store, *, refresh=False, now: datetime|None=None, months=MAX_MON
     Refresh current and preceding month only. Stop after an unavailable older
     month rather than hammering the public API. No silent synthetic fallback.
     """
+    if not 1<=months<=MAX_MONTHS:
+        raise SourceSchemaError("Numero di mesi fuori limite per il caricamento interattivo.")
     now = now or utc_now()
     last=_last_completed(now)
     loaded=[]
