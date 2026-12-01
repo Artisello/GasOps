@@ -53,7 +53,7 @@ def benchmark(store,network,day,*,sha,clock=utc_now,elapsed=monotonic):
             "full_numeric_grid":expected==224 and numeric==expected and bulk_cells==expected,
             "group_attempts_recorded":sum(r["outcome"]!="not_recorded" for r in groups),
             "group_fresh_successes":sum(r["outcome"]=="complete" and r.get("cache_reused") is False for r in groups),
-            "groups":groups,"provider_paused":ops.journal(reopened).get("provider_retry_at",{}).get("entsog"),
+            "catalog":attempts["catalog"],"groups":groups,"provider_paused":ops.journal(reopened).get("provider_retry_at",{}).get("entsog"),
             "cache_audit":audit,"qualification_changed":False,"operational_certification":False,
             "limitation":"End-to-end bootstrap and cache projection only; not Streamlit UI latency or a comparison against an identical sequential run."}
 
