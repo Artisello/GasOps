@@ -114,6 +114,8 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     work = []
     from .entsog_confirmation import priority_keys
     confirmation_keys=priority_keys(saved,now,closed,TTL["srg"]) if automatic and not force else frozenset()
+    confirmation_only=[]
+    coverage_pending=False
     from .event_recovery import provider_paused,retry_delay
     from .agsi_revisions import due as agsi_due,TARGETED
     agsi_days=agsi_due(saved,now,max(first,cutoff),last) if automatic and not force else ()
@@ -134,6 +136,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                 at = timestamp(status[0]) if status else None
                 if at is None:
                     needed.append(day)
+                    if source in ("srg","network"):coverage_pending=True
                     continue
                 ok = status[1]
                 observed = len(status)<3 or status[2]
@@ -155,8 +158,11 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     request=saved.get("request_attempts",{}).get(key,{})
                 if not ok and request.get("at")==status[0]:
                     delay=max(delay,retry_delay(request,force=force))
-                if now-at>=delay or (source in ("srg","network") and day==closed and key in confirmation_keys):
+                if now-at<delay and source in ("srg","network") and day==closed and key in confirmation_keys:
+                    confirmation_only.append((source,key,binding,day,day,True))
+                if now-at>=delay:
                     needed.append(day)
+                    if source in ("srg","network") and (not ok or not observed):coverage_pending=True
                     if source in ("srg","network") and not ok and request.get("at")==status[0] and request.get("reason_code") in ("timeout","connection"):
                         previous_size=request.get("window_days")
                         if type(previous_size) is not int:
@@ -196,6 +202,8 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     windows.extend(sorted(recovery_windows,key=lambda w:w[1],reverse=True)[:2])
             for a,b in windows:
                 work.append((source,key,binding,a,b,force or any(d.isoformat() in history for d in _days(a,b))))
+    # Spend the optional confirmation budget only when no due ENTSOG coverage gaps exist.
+    if not coverage_pending:work.extend(confirmation_only)
     return tuple(sorted(work,key=lambda item:(-item[4].toordinal(),list(TTL).index(item[0]),item[3])))
 
 
