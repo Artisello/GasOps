@@ -244,3 +244,51 @@ def test_empty_array_has_scoped_diagnostic():
     with pytest.raises(entsog.SourceSchemaError) as err:
         entsog.parse_month({"operationaldatas":[]},date(2026,11,1),date(2026,11,30),NOW)
     assert err.value.diagnostic_code=="no_observation"
+
+
+@pytest.mark.parametrize("clicked,paused,cooling,allowed,expected",[
+    (False,False,False,True,False),
+    (True,False,False,True,True),
+    (True,True,False,True,False),
+    (True,False,True,True,False),
+    (True,False,False,False,False),
+])
+def test_lab_recovery_control_is_explicit_and_respects_limits(monkeypatch,clicked,paused,cooling,allowed,expected):
+    from types import SimpleNamespace
+    from gasops_app import operational_demand_forecast_page as page,operational_progress
+    calls=[]
+    captions=[]
+    watched=[]
+    store=object()
+    job=object()
+    def button(*args,**kwargs):
+        assert kwargs["disabled"]==(paused or cooling or not allowed)
+        return clicked and not kwargs["disabled"]
+    def schedule(*args,**kwargs):
+        calls.append((args,kwargs))
+        return job
+    monkeypatch.setattr(page,"st",SimpleNamespace(button=button,caption=captions.append))
+    monkeypatch.setattr(ops,"network_allowed",lambda:allowed)
+    monkeypatch.setattr(ops,"schedule",schedule)
+    monkeypatch.setattr(ops,"journal",lambda _:{"connections":{}})
+    monkeypatch.setattr(operational_progress,"watch",lambda *a:watched.append(a))
+    recovery={"provider_pause_active":paused,"provider_retry_at":(NOW+timedelta(minutes=30)).isoformat(),
+        "last_batch":NOW.isoformat() if cooling else None}
+    assert bool(page.recovery_control(store,NOW,recovery))==expected
+    if expected:
+        assert calls==[((store,None,NOW),{"sources":("srg",),"maintain_current":True,"forecast_history":True})]
+        assert watched==[(store,job,{})]
+    else:assert not calls and not watched
+
+
+def test_expired_provider_pause_is_not_presented_as_active(monkeypatch,tmp_path):
+    from gasops_app import operational_demand_forecast_page as page
+    store=Store(tmp_path/"history.sqlite3")
+    old=NOW-timedelta(hours=2)
+    ops.checkpoint(store,old.isoformat(),provider_throttle={"entsog":old.isoformat()},
+                   provider_retry_at={"entsog":(old+timedelta(minutes=30)).isoformat()})
+    monkeypatch.setattr(page,"cached_bundle",lambda *a:None)
+    r=page.current_report(store,NOW)["history_recovery"]
+    assert r["provider_pause"]==old.isoformat()
+    assert not r["provider_pause_active"]
+    assert r["provider_retry_at"]==(old+timedelta(minutes=30)).isoformat()

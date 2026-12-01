@@ -1,4 +1,4 @@
-"""On-demand SRG forecast and diagnostics; no external request."""
+"""On-demand SRG forecast and diagnostics; acquisition only on explicit request."""
 import json
 import streamlit as st
 import plotly.graph_objects as go
@@ -17,6 +17,7 @@ def _computed(fingerprint,closed,acquired,failed,history_in_progress,_bundle,_no
 def current_report(store,now):
     """Same cache-only report and derived computation for forecast laboratory and assistant."""
     from .operational_acquisition import journal,acquisition_progress
+    from .event_recovery import provider_paused,provider_retry_at
     with read_view(store) as view:
         bundle=cached_bundle(view,now)
         saved=journal(view)
@@ -32,13 +33,49 @@ def current_report(store,now):
     return {**report,"history_recovery":{"last_batch":saved.get("srg_history_last_batch"),
             "attempts":saved.get("srg_history_attempts",{}),
             "batch":batch,"batch_active":active,
-            "lane":saved.get("cycle",{}).get("entsog",{}),
-            "provider_pause":saved.get("provider_throttle",{}).get("entsog")}}
+            "lane":lane,
+            "provider_pause":saved.get("provider_throttle",{}).get("entsog"),
+            "provider_pause_active":provider_paused(saved,"entsog",now),
+            "provider_retry_at":retry.isoformat() if (retry:=provider_retry_at(saved,"entsog")) else None}}
+
+
+def recovery_control(store,now,recovery):
+    """Explicit continuation through the existing single shared worker."""
+    from .operational_acquisition import schedule,journal,network_allowed
+    from .operational_progress import watch
+    from .srg_history import INTERVAL
+    from .freshness import timestamp
+    from .visuals import local_time
+    paused=recovery.get("provider_pause_active",False)
+    previous=timestamp(recovery.get("last_batch"))
+    cooling=previous is not None and previous<=now<previous+INTERVAL
+    lane=recovery.get("lane",{})
+    busy=recovery.get("batch_active",False) or lane.get("state") in ("queued","running")
+    if paused:
+        retry=timestamp(recovery.get("provider_retry_at"))
+        st.caption("Pausa ENTSOG attiva"+(" fino alle "+local_time(retry) if retry else "")+".")
+    elif cooling:
+        st.caption("Prossimo lotto eleggibile dopo "+local_time(previous+INTERVAL)+".")
+    if st.button("Recupera storico SRG",key="srg_history_recover",
+                 disabled=paused or cooling or not network_allowed()):
+        # No network map, GIE or secondary jobs: only the existing SRG
+        # recent window and due historical months. schedule deduplicates
+        # concurrent sessions and honors all ordinary retry policies.
+        job=schedule(store,None,now,sources=("srg",),maintain_current=True,forecast_history=True)
+        if job is None:st.caption("Nessuna acquisizione SRG eleggibile in questo momento.")
+        else:
+            watch(store,job,journal(store).get("connections",{}))
+            return True
+    elif busy:
+        st.caption("Acquisizione ENTSOG in corso; le copie disponibili restano consultabili.")
 
 
 def panel(store,now):
     st.subheader("Previsione fabbisogno gas · SRG")
     report=current_report(store,now)
+    if recovery_control(store,now,report["history_recovery"]):
+        st.caption("Aggiornamento richiesto; il report sarà rivalutato al termine del lavoro condiviso.")
+        return
     if not report["available"]:
         st.info(report["reason"])
         n=report.get("observed_days_last_730",0)
@@ -48,8 +85,8 @@ def panel(store,now):
         batch=recovery.get("batch",{})
         if recovery.get("batch_active"):
             st.caption(f"Lotto in corso: {batch.get('attempted',0)}/{batch.get('planned',0)} mesi tentati.")
-        elif recovery.get("provider_pause"):
-            st.caption("Pausa del provider registrata; verifica il dettaglio nell’export.")
+        elif recovery.get("provider_pause_active"):
+            st.caption("Recupero sospeso per rispettare la pausa del provider.")
         st.caption("Il recupero continua attraverso lo scheduler esistente; nessun forecast o rischio pubblicato su uno storico insufficiente.")
         with st.expander("Copertura mensile SRG"):
             attempts=recovery.get("attempts",{})
