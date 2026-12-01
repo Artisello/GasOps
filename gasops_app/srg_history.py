@@ -9,8 +9,8 @@ from .models import utc_now
 from .public_data import SourceUnavailable,acquisition_diagnostic_fields,refresh_diagnostic_fields
 from .event_recovery import provider_paused,throttle,retry_delay
 
-BATCH=3
-INTERVAL=timedelta(minutes=10)
+BATCH=6
+INTERVAL=timedelta(minutes=2)
 PARTIAL_RETRY=timedelta(days=1)
 
 
@@ -44,8 +44,19 @@ def recover(store,work,*,clock=utc_now,pause=sleep):
     now=clock()
     saved=journal(store)
     if provider_paused(saved,"entsog",now):return
-    checkpoint(store,now.isoformat(),replace={"srg_history_last_batch":now.isoformat()})
-    for first,end in tuple(work)[:BATCH]:
+    work=tuple(work)[:BATCH]
+    batch={"state":"running","started_at":now.isoformat(),"planned":len(work),"attempted":0}
+    checkpoint(store,now.isoformat(),replace={"srg_history_last_batch":now.isoformat(),"srg_history_batch":batch})
+    try:
+        _recover_batch(store,work,batch,clock=clock,pause=pause)
+    finally:
+        end=clock()
+        checkpoint(store,end.isoformat(),replace={"srg_history_batch":{**batch,"state":"finished","finished_at":end.isoformat()}})
+
+
+def _recover_batch(store,work,batch,*,clock,pause):
+    from .operational_acquisition import checkpoint,journal
+    for first,end in work:
         now=clock()
         saved=journal(store)
         if provider_paused(saved,"entsog",now):break
@@ -65,7 +76,8 @@ def recover(store,work,*,clock=utc_now,pause=sleep):
         attempts=dict(saved.get("srg_history_attempts",{}))
         attempts[str(first)]=row
         attempts=dict(sorted(attempts.items())[-entsog.FORECAST_MONTHS:])
-        checkpoint(store,at.isoformat(),replace={"srg_history_attempts":attempts},tally=("entsog",row["outcome"]=="failed"))
+        batch["attempted"]+=1
+        checkpoint(store,at.isoformat(),replace={"srg_history_attempts":attempts,"srg_history_batch":dict(batch)},tally=("entsog",row["outcome"]=="failed"))
         if throttle(store,saved,"entsog",at,row):break
         if row["outcome"]=="failed":break
         pause(.5)
