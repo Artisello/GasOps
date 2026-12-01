@@ -179,6 +179,7 @@ def _calibration_pool(rows,dates):
                  "seasonal_nonoverlapping_paths":nearby_disjoint,
                  "minimum_paths":MIN_PATHS,"minimum_nonoverlapping_paths":MIN_SEASON_NONOVERLAP,
                  "used_paths":len(used),"used_nonoverlapping_paths":_nonoverlap(used),
+                 "used_midpoint_years":sorted({(r[0]+timedelta(days=HORIZON//2)).year for r in used}),
                  "first_path":used[0][0].date().isoformat() if used else None,
                  "last_path":used[-1][0].date().isoformat() if used else None,
                  "seasonal_skill_verified":False}
