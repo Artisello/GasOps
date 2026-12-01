@@ -1,6 +1,5 @@
 """Gas-first overview context. No acquisition, forecast promotion or balance mutation."""
 from datetime import date,timedelta
-from decimal import Decimal
 from math import isfinite
 
 from .data import ROME
@@ -117,7 +116,6 @@ def civil_preview(state,kind,today,now):
     rows=[r for r in item.get("rows",[]) if r.get("civil_day")==str(today)]
     if len(rows)!=1:return None
     r=rows[0]
-    from .gas_calendar import gas_day_bounds
     # Civil day length is computed separately from the gas day.
     from datetime import datetime,time,timezone
     a=datetime.combine(today,time.min,ROME).astimezone(timezone.utc)
