@@ -166,3 +166,29 @@ def test_interruption_probe_keeps_event_identity_and_quantity():
     evidence=p.summarize(json.dumps(sample).encode(),"interruptions")
     assert evidence["received"]==1 and evidence["records"][0]["id"]=="fixture"
     assert evidence["records"][0]["value"]==0 and evidence["records"][0]["interruptionType"]=="Planned"
+
+
+def test_bulk_flow_probe_covers_exact_224_cells_without_default_expansion():
+    from scripts import entsog_contract_probe as p
+    from datetime import date
+    day=date(2026,11,29)
+    cases=p.bulk_flow_cases(day)
+    assert len(cases)==2 and len(p.cases(day))==9
+    points=[point for _,_,params in cases for point in params["pointDirection"].split(",")]
+    assert len(points)==len(set(points))==16
+    assert all(params["from"]=="2026-11-16" and params["to"]==str(day)
+               and params["indicator"]=="Physical Flow" for _,_,params in cases)
+    assert sum(p.bulk_coverage([],params)["expected"] for _,_,params in cases)==224
+
+
+def test_bulk_numeric_candidates_distinguish_zero_na_and_conflict():
+    from scripts import entsog_contract_probe as p
+    from datetime import date
+    params=p.bulk_flow_cases(date(2026,11,29))[0][2]
+    base={"operatorKey":"IT-TSO-0001","pointKey":"ITP-00008","directionKey":"entry",
+          "periodFrom":"2026-11-29T06:00:00+01:00","periodTo":"2026-11-30T06:00:00+01:00",
+          "periodType":"day","indicator":"Physical Flow","unit":"kWh/d","value":0}
+    assert p.bulk_coverage([base,dict(base),{**base,"value":2,"isNA":True}],params)["numeric_candidates"]==1
+    conflict=p.bulk_coverage([base,{**base,"value":2}],params)
+    assert conflict["numeric_candidates"]==0 and conflict["conflicting_cells"]==1
+    assert not conflict["qualified"]
