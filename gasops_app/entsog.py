@@ -20,6 +20,9 @@ from .store import Store
 
 URL = "https://transparency.entsog.eu/api/v1/operationaldatas"
 SOURCE = "https://transparency.entsog.eu/"
+# Live browser and hosted probes measured 29–40 s for narrow requests.
+# Provider server execution cap: 60 s; retain a bounded read margin.
+READ_TIMEOUT = 65
 POINTS = {
     "it-tso-0001dis-00005exit": "distribution_gwh",
     "it-tso-0001fnc-00006exit": "power_gwh",
@@ -294,7 +297,7 @@ def load_range(store, first, last, *, now=None, refresh=False):
         return parse_month(json.loads(text),first,last,acquired,allow_partial=True,**kwargs)
     return retrieve(store,key=f"{RANGE_CACHE}{first}:{last}",name="ENTSOG · prelievi SRG",
         url=URL,params=query_params(first,last),parse=parse,ttl=timedelta(hours=12),
-        attempts=1,timeout=(5,20),diagnostics=True,refresh=refresh)
+        attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh)
 
 
 def cached_ranges(store, first, last, now):
@@ -334,7 +337,7 @@ def load(store: Store, *, refresh=False, now: datetime|None=None, months=MAX_MON
         try:
             month=retrieve(store,key=f"entsog-srg-three-v4-{first:%Y-%m}",name="ENTSOG",
                 url=URL,parse=parse,ttl=timedelta(hours=12 if i<2 else 24*30),
-                refresh=refresh and i<2,attempts=1,timeout=(5,20),diagnostics=True,
+                refresh=refresh and i<2,attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,
                 params=query_params(first,end))
         except SourceUnavailable as exc:
             warnings.append(f"{first:%m/%Y}: {exc}")
