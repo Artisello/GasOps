@@ -236,3 +236,26 @@ jobs:
           path: igor-piombino-quantities-acceptance.json
           retention-days: 7
           if-no-files-found: warn
+  entsog-bulk-benchmark:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/p0-38-entsog-bulk-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Cold production bootstrap and reopened SQLite coverage
+        run: python -m scripts.entsog_bulk_benchmark --day 2026-11-29 --sha "$(git rev-parse HEAD)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: igor-entsog-bulk-benchmark
+          path: igor-entsog-bulk-benchmark.json
+          retention-days: 14
+          if-no-files-found: warn
