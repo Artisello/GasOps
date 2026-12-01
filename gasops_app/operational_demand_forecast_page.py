@@ -9,22 +9,29 @@ from .gas_calendar import closed_gas_day
 from .operational_snapshot import read_view
 
 @st.cache_data(show_spinner=False,max_entries=8)
-def _computed(fingerprint,closed,acquired,failed,_bundle,_now):
+def _computed(fingerprint,closed,acquired,failed,history_in_progress,_bundle,_now):
     # Cache only the bounded derived report; fingerprint and original
     # acquisition distinguish changed data and provenance.
-    return build(_bundle,_now)
+    return build(_bundle,_now,require_annual=True,history_in_progress=history_in_progress)
 
 def current_report(store,now):
     """Same cache-only report and derived computation for overview and assistant."""
-    from .operational_acquisition import journal
+    from .operational_acquisition import journal,acquisition_progress
     with read_view(store) as view:
         bundle=cached_bundle(view,now)
         saved=journal(view)
+    batch=saved.get("srg_history_batch",{})
+    lane=acquisition_progress(saved,now)["lanes"].get("entsog",{})
+    # A crashed worker's old running marker must not suspend the next
+    # process forever; it must belong to the current running lane.
+    active=bool(batch.get("state")=="running" and lane.get("state")=="running"
+                and batch.get("started_at","")>=lane.get("queued_at","~"))
     report=({"available":False,"reason":"Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio."}
-            if bundle is None else _computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,bundle,now))
+            if bundle is None else _computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,active,bundle,now))
     # Operational diagnostics are not cached with the numerical model.
     return {**report,"history_recovery":{"last_batch":saved.get("srg_history_last_batch"),
             "attempts":saved.get("srg_history_attempts",{}),
+            "batch":batch,"batch_active":active,
             "lane":saved.get("cycle",{}).get("entsog",{}),
             "provider_pause":saved.get("provider_throttle",{}).get("entsog")}}
 
@@ -33,13 +40,23 @@ def panel(store,now):
     st.subheader("Previsione fabbisogno gas · SRG")
     report=current_report(store,now)
     if not report["available"]:
-        st.caption(report["reason"]+" · "+str(report.get("observed_days",0))+" giorni completi nella finestra massima di 36 mesi.")
+        st.info(report["reason"])
+        n=report.get("observed_days_last_730",0)
+        st.progress(min(1.,n/650),text=f"Storico biennale: {n}/650 giorni validi minimi (su 730), con copertura di tutte le stagioni.")
+        st.caption(str(report.get("observed_days",0))+"/1.096 giorni completi nella finestra triennale.")
+        recovery=report["history_recovery"]
+        batch=recovery.get("batch",{})
+        if recovery.get("batch_active"):
+            st.caption(f"Lotto in corso: {batch.get('attempted',0)}/{batch.get('planned',0)} mesi tentati.")
+        elif recovery.get("provider_pause"):
+            st.caption("Pausa del provider registrata; verifica il dettaglio nell’export.")
+        st.caption("La Panoramica rimane disponibile durante il recupero; nessun forecast o rischio pubblicato su uno storico insufficiente.")
         st.download_button("Scarica diagnostica SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
             "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
         return
-    reference=report.get("reference_only",False)
+    reference=report.get("reference_only",False) or report.get("publication_state")=="evaluated_reference"
     if reference:
-        st.warning("Storico insufficiente per selezionare un modello: la linea tratteggiata ripete la settimana precedente. È solo un riferimento, non una previsione stagionale validata.")
+        st.warning("Il riferimento settimanale ha prevalso nel confronto cronologico: ripete la settimana precedente, non è una previsione stagionale validata.")
     historical=report["history"];points=report["points"]
     fig=go.Figure()
     fig.add_trace(go.Scatter(x=[r["day"] for r in historical],y=[r["value"] for r in historical],
@@ -53,7 +70,7 @@ def panel(store,now):
     fig.add_trace(go.Scatter(x=x,y=[r["estimate"] for r in points],mode="lines+markers",
         name="Riferimento settimanale" if reference else "Previsione / stima",
         line=dict(color="#D29637",dash="dash"),customdata=[r["period_state"] for r in points],
-        hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>"+("Riferimento non validato" if reference else "Previsione o stima")+"</extra>"))
+        hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>"+("Riferimento settimanale" if reference else "Previsione o stima")+"</extra>"))
     fig.update_layout(height=310,yaxis_title="GWh/d",xaxis_title=None,
         margin=dict(l=12,r=18,t=42,b=58),legend=dict(orientation="h",x=0,y=1.03,yanchor="bottom",traceorder="normal"),
         xaxis=dict(type="date",tickformat="%d/%m",nticks=7,automargin=True))
