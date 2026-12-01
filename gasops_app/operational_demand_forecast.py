@@ -3,7 +3,6 @@
 No network, no national balance or price/settlement implication.
 """
 from datetime import timedelta
-import json
 import numpy as np
 import pandas as pd
 
@@ -16,7 +15,11 @@ from . import entsog
 from .risk import tail_metrics
 from .forecast_calendar import seasonal_reference
 
-WINDOW=365
+WINDOW=1096
+ANNUAL_MIN_DAYS=730
+ANNUAL_MIN_OBS=650
+ANNUAL_BACKTEST_DAYS=180
+ANNUAL="Seasonal regression"
 HORIZON=7
 MIN_TRAIN=14
 MIN_SELECTION=14
@@ -35,18 +38,10 @@ def cached_bundle(store,now):
     last=closed_gas_day(now)
     first=last-timedelta(days=WINDOW-1)
     months=[m for _,_,m in entsog.cached_ranges(store,last-timedelta(days=89),last,now)]
-    for left,right in entsog.month_windows(last):
+    for left,right in entsog.month_windows(last,entsog.FORECAST_MONTHS):
         if right<first:break
-        try:
-            entry=store.cached_bounded(f"entsog-srg-three-v4-{left:%Y-%m}",max_bytes=1_000_000)
-            if entry is None:continue
-            stamp,raw=entry
-            at=pd.Timestamp(stamp).to_pydatetime()
-            if at.utcoffset() is None or at>now:continue
-            end=min(right,closed_gas_day(at))
-            if end<left:continue
-            months.append(entsog.parse_month(json.loads(raw),left,end,at,cached=True,allow_partial=True))
-        except (ValueError,TypeError,KeyError,SourceUnavailable):continue
+        month=entsog.cached_month(store,left,right,now)
+        if month is not None:months.append(month)
     try:return entsog.combine(months,first,last)
     except SourceUnavailable:return None
 
@@ -81,7 +76,28 @@ def history(bundle,now):
     return series,flags
 
 
+def _annual_ready(train,*,historical=False):
+    """Require coverage across all seasons, not merely a distant first date."""
+    days=365 if historical else ANNUAL_MIN_DAYS
+    minimum=330 if historical else ANNUAL_MIN_OBS
+    if len(train)<days:return False
+    recent=train.iloc[-days:].dropna()
+    per_month=recent.groupby(recent.index.month).size()
+    return len(recent)>=minimum and all(per_month.get(m,0)>=(20 if historical else 40) for m in range(1,13))
+
+
+def _models(train):
+    return (BASELINE,ANNUAL) if _annual_ready(train) else (BASELINE,CHALLENGER)
+
+
 def _predict(train,dates,model):
+    if model==ANNUAL:
+        if not _annual_ready(train,historical=True):
+            return np.full(len(dates),np.nan)
+        # Reuse the production seasonal regression with calendar and annual
+        # harmonics. No new estimator or provider call.
+        from .forecast import _baseline
+        return _baseline(train,dates,True,ANNUAL)
     if model==BASELINE:
         return seasonal_reference(train,dates,True,allow_older=False)
     values=[]
@@ -92,14 +108,18 @@ def _predict(train,dates,model):
     return np.asarray(values,dtype=float)
 
 
-def _paths(series):
+def _paths(series,models=None):
     """Same calendar, all seven outcomes present; no compressed-time lag."""
+    models=models or _models(series)
     result=[]
-    for i in range(MIN_TRAIN,len(series)-HORIZON+1):
+    # Only recent origins; the training prefix still contains the entire
+    # available history. Keep page computation bounded even at 36 months.
+    replay_days=ANNUAL_BACKTEST_DAYS if ANNUAL in models else 365
+    for i in range(max(MIN_TRAIN,len(series)-replay_days),len(series)-HORIZON+1):
         train=series.iloc[:i]
         actual=series.iloc[i:i+HORIZON]
         if train.notna().sum()<MIN_TRAIN or not actual.notna().all():continue
-        predictions={m:_predict(train,actual.index,m) for m in (BASELINE,CHALLENGER)}
+        predictions={m:_predict(train,actual.index,m) for m in models}
         if not all(np.isfinite(p).all() for p in predictions.values()):continue
         result.append((actual.index[0],actual.to_numpy(),predictions))
     return result
@@ -127,6 +147,9 @@ def build(bundle,now):
     last=series.last_valid_index()
     observed=series.dropna()
     report={"available":False,"expected_days":WINDOW,"observed_days":len(observed),
+            "history_first":observed.index[0].date().isoformat() if len(observed) else None,
+            "history_last":observed.index[-1].date().isoformat() if len(observed) else None,
+            "observed_days_last_730":int(series.iloc[-730:].notna().sum()),
             "source":"ENTSOG · prelievi SRG","source_fingerprint":bundle.fingerprint,
             "source_acquired":bundle.origin.retrieved_at.isoformat(),
             "refresh_failed":bundle.origin.refresh_failed,"historical_vintages_verified":False}
@@ -136,26 +159,39 @@ def build(bundle,now):
         return {**report,"reason":"Ultima osservazione SRG troppo distante dal giorno gas chiuso."}
     series=series.loc[series.first_valid_index():last]
     dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
-    candidates={m:_predict(series,dates,m) for m in (BASELINE,CHALLENGER)}
+    models=_models(series)
+    challenger=models[1]
+    candidates={m:_predict(series,dates,m) for m in models}
     if not np.isfinite(candidates[BASELINE]).all():
         return {**report,"reason":"Settimana di riferimento incompleta; nessuna imputazione."}
     # Reserve the last 60% of the observed calendar (minimum 28 days)
     # for calibration; eliminate selection paths overlapping these targets.
     # A short history cannot promote a challenger or certify the tails.
-    split=last-timedelta(days=max(27,int(len(series)*.60)-1))
-    paths=_paths(series)
+    split=last-timedelta(days=89 if ANNUAL in models else max(27,int(min(len(series),365)*.60)-1))
+    paths=_paths(series,models)
     selection=[r for r in paths if r[0]+timedelta(days=HORIZON-1)<split]
     calibration=[r for r in paths if r[0]>=split]
     scores={m:_score(selection,m) for m in candidates}
     selected=BASELINE
     if len(selection)>=MIN_SELECTION and scores[BASELINE]["mae"]>0 and (
-        scores[CHALLENGER]["mae"]<=.95*scores[BASELINE]["mae"] and
-        scores[CHALLENGER]["rmse"]<=scores[BASELINE]["rmse"] and
-        scores[CHALLENGER]["mae_path"]<=scores[BASELINE]["mae_path"] and
-        scores[CHALLENGER]["rmse_path"]<=scores[BASELINE]["rmse_path"] and
-        np.isfinite(candidates[CHALLENGER]).all()):
-        selected=CHALLENGER
+        scores[challenger]["mae"]<=.95*scores[BASELINE]["mae"] and
+        scores[challenger]["rmse"]<=scores[BASELINE]["rmse"] and
+        scores[challenger]["mae_path"]<=scores[BASELINE]["mae_path"] and
+        scores[challenger]["rmse_path"]<=scores[BASELINE]["rmse_path"] and
+        np.isfinite(candidates[challenger]).all()):
+        selected=challenger
     estimates=candidates[selected]
+    train=series if selected==ANNUAL else series.iloc[-7 if selected==BASELINE else -28:]
+    used=train.dropna()
+    # Actual input span of the published point model, separate from the
+    # broader data available for retrospective comparison and risk.
+    report.update(annual_candidate_ready=ANNUAL in models,
+        model_training_first=used.index[0].date().isoformat(),
+        model_training_last=used.index[-1].date().isoformat(),
+        model_training_days=len(used),
+        annual_candidate_training_days=len(observed) if ANNUAL in models else 0,
+        annual_candidate_min_observations=ANNUAL_MIN_OBS,
+        annual_candidate_min_calendar_days=ANNUAL_MIN_DAYS)
     errors=np.asarray([a-p[selected] for _,a,p in calibration],dtype=float)
     points=[{"day":d.date().isoformat(),"estimate":float(v),"lower_80":None,"upper_80":None,
              "period_state":"closed_unobserved" if d.date()<=closed_gas_day(now) else "forecast"}
