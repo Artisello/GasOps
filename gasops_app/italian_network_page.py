@@ -650,6 +650,8 @@ def overview_panel():
         system.revision_reconciliation(status)
         system.storage_intelligence(status)
         if not archive:
+            from .piombino_quantities_page import panel as piombino_quantities_panel
+            piombino_quantities_panel(store,network,day,now)
             from .gas_data import entsog_cache_audit
             audit=entsog_cache_audit(context,network,data["operational_acquisition"],day,now)
             with st.expander("Audit cache ENTSOG"):

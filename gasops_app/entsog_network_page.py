@@ -54,6 +54,8 @@ def programme_recovery_panel(binding,day):
 def piombino_probe_panel(network,day):
     import json
     from .piombino_probe import probe,REPORT,ATTEMPT as PROBE_ATTEMPT
+    from .piombino_quantities_page import panel as quantities_panel
+    quantities_panel(database(),network,day,utc_now(),key="desk")
     with st.expander("Diagnostica interruzioni Piombino"):
         st.caption("Confronto con Ravenna per il giorno gas "+str(day)+". Un HTTP 404 non significa zero interruzioni.")
         if st.button("Verifica endpoint",key="piombino_probe_run"):
