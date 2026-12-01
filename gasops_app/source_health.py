@@ -497,9 +497,19 @@ def _inventory(state,now,platform,field,name):
     if diagnostic.get("outcome") in ("no_observation","partial") and missing and not result["refresh_failed"]:
         result["publication_status"]="Ultimo giorno non restituito"
     source_key="agsi" if platform=="AGSI+" else "alsi"
-    recovery=state.get("operational_acquisition",{}).get(source_key+"_recovery",{})
+    acquisition=state.get("operational_acquisition",{})
+    history=acquisition.get("attempts",{}).get(source_key,{})
+    result["coverage_gaps"]=[]
+    for d in expected:
+        if d in vals:continue
+        attempt_day=history.get(str(d))
+        at=stamp(attempt_day[0]) if attempt_day else None
+        outcome=("not_attempted" if not attempt_day else "refresh_failed" if not attempt_day[1] else
+                 "not_observed" if len(attempt_day)>=3 and not attempt_day[2] else "metric_missing")
+        result["coverage_gaps"].append({"gas_day":str(d),"outcome":outcome,
+                                        "last_attempt":at.isoformat() if at is not None and at<=now else None})
+    recovery=acquisition.get(source_key+"_recovery",{})
     if recovery.get("active") is True:
-        history=state.get("operational_acquisition",{}).get("attempts",{}).get(source_key,{})
         window=[history.get(str(d)) for d in expected]
         result["recovery"]={"active":True,"window_days":1 if recovery.get("window_days")==1 else 7,
                             "max_requests_per_cycle":2,

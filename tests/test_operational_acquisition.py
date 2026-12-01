@@ -693,3 +693,23 @@ def test_bulk_runs_before_detailed_loader_in_entsog_lane(provider):
     assert len(requests)==3
     assert [len(p["pointDirection"].split(",")) for p in requests]==[8,8,1]
     assert ops.journal(store)["attempts"][b.point_direction][str(DAY)][1:]==[True,True]
+
+
+@pytest.mark.parametrize("source",["agsi","alsi"])
+def test_older_inventory_gap_is_recovered_after_successful_partial_response(provider,source):
+    from gasops_app.gas_data import cached_national_inventory
+    network,store,run=provider
+    gap=DAY-timedelta(days=10)
+    run["inventory_gap"]=gap
+    acquire(network,store,run,sources=(source,))
+    saved=ops.journal(store)
+    assert saved["attempts"][source][str(gap)][1:]==[True,False]
+    at=NOW+timedelta(hours=6)
+    run.update(now=at,inventory_gap=None)
+    work=ops.plan(network,saved,at,api_key="fixture",sources=(source,))
+    assert [(a,b) for _,_,_,a,b,_ in work if a<=gap<=b]==[(gap,gap)]
+    ops.synchronize(store,network,work,at,api_key="fixture",clock=lambda:at,pause=0)
+    assert ops.journal(store)["attempts"][source][str(gap)][1:]==[True,True]
+    result=cached_national_inventory(store,"AGSI+" if source=="agsi" else "ALSI",at)
+    assert gap in set(result["frame"].gas_day)
+    assert result["acquired_by_day"][gap]==at
