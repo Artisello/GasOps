@@ -574,7 +574,7 @@ def _terna(state,now,metric):
     return row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
                vals,expected,now,acquired=item["acquired"] if item else None,
                review=bool(not scoped and item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
-               attempt=attempt,period_limit=end,note="Giorni completi; D−2; aggregazione sul giorno gas sperimentale. "+("Generazione quartoraria × 0,25 (metodo empirico v1); esclusi aggregati senza metodologia verificabile." if metric=="Thermal" else "Fabbisogno: potenza integrata sugli intervalli.")
+               attempt=attempt,period_limit=end,note="Giorni completi; D−2; aggregazione sul giorno gas sperimentale. "+("Generazione quartoraria × 0,25 (metodo empirico v1); esclusi aggregati senza metodologia verificabile." if metric=="Thermal" else "Fabbisogno: potenza integrata sugli intervalli."))
 
 
 def _acer(state,now):
