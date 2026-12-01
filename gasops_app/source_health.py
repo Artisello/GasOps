@@ -397,7 +397,7 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
         if len(selected)==1:acquired=srg_acquired(selected.iloc[0],acquired,now)
     return {**row(label,scope,"Osservato",values,expected,now,acquired=acquired,
                failed=provider.refresh_failed,review=review,cached=provider.cached,age_limit=timedelta(days=3 if daily else 93),
-               attempt=attempt,period_limit=limit,note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata"),**publication_fields}
+               attempt=attempt,period_limit=limit,cache_ttl=timedelta(hours=12 if daily or field=="price_eur_mwh" else 8),note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata"),**publication_fields}
 
 
 def _arera_health(state,now,inspections):
@@ -531,7 +531,7 @@ def _terna_attempt(state,metric):
 
 def _terna(state,now,metric):
     from .live_sources import STATUS
-    from .terna_power import latest_day,PREVIOUS_POWER,quantity_usable
+    from .terna_power import latest_day,PREVIOUS_POWER,quantity_usable,expected_slot_counts
     scoped=_terna_attempt(state,metric)
     attempt=scoped or state.get(STATUS,{}).get("sources",{}).get("terna")
     end=latest_day(now); expected=dates(end)
@@ -547,12 +547,18 @@ def _terna(state,now,metric):
         try:
             acquired=stamp(candidate["acquired"])
             if acquired>now:continue
-            values={}
+            groups={}
             for r in candidate["rows"]:
-                if quantity_usable(r) and r["metric"]==metric and r["expected_slots"]>0 and r["valid_slots"]==r["expected_slots"] and finite(r["gwh"]):
-                    d=date.fromisoformat(r["gas_day"])
-                    if d not in expected:continue
-                    if d in values and values[d]!=r["gwh"]:raise ValueError("Serie Terna discordante.")
+                if r.get("metric")!=metric:continue
+                d=date.fromisoformat(r["gas_day"])
+                if d in expected:groups.setdefault(d,[]).append(r)
+            values={}
+            for d,rows in groups.items():
+                if len(rows)!=1:continue
+                r=rows[0];slots=r["expected_slots"]
+                if (quantity_usable(r) and type(slots) is int and type(r["valid_slots"]) is int
+                        and slots in expected_slot_counts(d,metric) and r["valid_slots"]==slots
+                        and finite(r["gwh"]) and r["gwh"]>=0):
                     values[d]=r["gwh"]
             score=(len(values),max(values,default=date.min),acquired)
             if rank is None or score>rank:
@@ -562,7 +568,7 @@ def _terna(state,now,metric):
     return row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
                vals,expected,now,acquired=item["acquired"] if item else None,
                review=bool(not scoped and item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
-               attempt=attempt,period_limit=end,note="Solo giorni con tutti gli intervalli; ultimo giorno atteso D−2; aggregazione gas-day sperimentale; generazione quartoraria esclusa fino a conferma quantitativa")
+               attempt=attempt,period_limit=end,note="Giorni completi; D−2; aggregazione sul giorno gas sperimentale. "+("Generazione quartoraria × 0,25 (metodo empirico v1); esclusi aggregati senza metodologia verificabile." if metric=="Thermal" else "Fabbisogno: potenza integrata sugli intervalli.")
 
 
 def _acer(state,now):
