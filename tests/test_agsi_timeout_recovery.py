@@ -80,3 +80,26 @@ def test_non_transport_error_does_not_initiate_recovery(monkeypatch,tmp_path,rea
     work=ops.plan(network,{},NOW,**opts)
     ops.synchronize(store,network,work,NOW,api_key="fixture",clock=lambda:NOW,pause=0)
     assert not ops.journal(store).get("agsi_recovery")
+
+
+@pytest.mark.parametrize("source",["agsi","alsi"])
+@pytest.mark.parametrize("gap_count",[1,2])
+def test_inventory_recovery_prioritizes_historical_gaps_over_due_revisions(source,gap_count):
+    network=load_network_assets()
+    at=(NOW-timedelta(hours=25)).isoformat()
+    days=[DAY-timedelta(days=i) for i in range(90)]
+    gaps=[DAY-timedelta(days=10+10*i) for i in range(gap_count)]
+    history={str(d):[at,d not in gaps,d not in gaps] for d in days}
+    saved={"attempts":{source:history},source+"_recovery":{"active":True,"window_days":1}}
+    work=ops.plan(network,saved,NOW,api_key="fixture",sources=(source,))
+    assert [(a,b) for _,_,_,a,b,_ in work]==[(d,d) for d in gaps]
+    # Once gaps are cleared, ordinary recent revisions may resume.
+    for d in gaps:history[str(d)]=[NOW.isoformat(),True,True]
+    work=ops.plan(network,saved,NOW,api_key="fixture",sources=(source,))
+    assert len(work)==2 and work[0][4]==DAY
+
+
+@pytest.mark.parametrize("source",["agsi","alsi"])
+def test_legacy_inventory_timeout_enables_bounded_recovery(source):
+    saved={"connections":{source:{"failed":True,"reason_code":"timeout"}}}
+    assert ops._inventory_recovery(saved,source)=={"active":True,"window_days":7}
