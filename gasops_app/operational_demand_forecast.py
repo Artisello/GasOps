@@ -182,6 +182,94 @@ def _calibration_pool(rows,dates):
                  "seasonal_skill_verified":False}
 
 
+TAIL_LEVELS=(90,95,99)
+MIN_TAIL_MASS=5
+MIN_EVALUATION_WINDOWS=20
+
+
+def _support(rows,model,estimates):
+    errors=np.asarray([a-p[model] for _,a,p in rows],dtype=float)
+    return np.maximum(0,estimates+errors)
+
+
+def _tail_summary(losses,nonoverlap):
+    """Exact finite-support tails; nominal mass is not independent evidence."""
+    tails={}
+    for level in TAIL_LEVELS:
+        mass=len(losses)*(100-level)/100
+        available=mass>=MIN_TAIL_MASS
+        tails[str(level)]={"historical_tail_mass":mass,
+            "available":available,"nonoverlapping_tail_mass":nonoverlap*(100-level)/100,
+            **(tail_metrics(losses,level/100) if available else {"var":None,"cvar":None})}
+    return tails
+
+
+def _risk_replay(calibration,model):
+    """Prequential diagnostics on disjoint target weeks within calibration.
+
+    The model choice was made on an earlier, purged selection block.
+    At each evaluation origin use only calibration targets ending before
+    that origin, with the same calendar conditioning and tail-mass gate.
+    Revised historical labels are not original forecast vintages.
+    """
+    rows=sorted(calibration,key=lambda r:r[0])
+    intervals=[]
+    tails={level:[] for level in TAIL_LEVELS}
+    last_eval=None
+    for start,actual,predictions in rows:
+        if last_eval is not None and start<last_eval+timedelta(days=HORIZON):continue
+        prior=[r for r in rows if r[0]+timedelta(days=HORIZON)<=start]
+        dates=pd.date_range(start,periods=HORIZON)
+        pool,info=_calibration_pool(prior,dates)
+        if len(pool)<MIN_PATHS:continue
+        estimates=predictions[model]
+        support=_support(pool,model,estimates)
+        totals=support.sum(axis=1)
+        low,high=np.quantile(totals,[.1,.9])
+        observed=float(actual.sum())
+        loss=max(0.,observed-float(estimates.sum()))
+        empirical=np.maximum(0,totals-estimates.sum())
+        intervals.append({"start":start.date().isoformat(),
+            "calibration_last_end":(pool[-1][0]+timedelta(days=HORIZON-1)).date().isoformat(),
+            "paths":len(pool),"method":info["method"],
+            "covered":bool(low<=observed<=high)})
+        last_eval=start
+        for level,tail in _tail_summary(empirical,info["used_nonoverlapping_paths"]).items():
+            if tail["available"]:
+                tails[int(level)].append((loss,tail["var"],tail["cvar"]))
+    summary={}
+    for level,entries in tails.items():
+        n=len(entries)
+        expected=n*(100-level)/100
+        row={"windows":n,"expected_strict_exceedances_reference":expected,
+             "strict_exceedances":None,"ties_at_var":None,
+             "strict_exceedance_rate":None,"at_or_above_var_rate":None,
+             "mean_quantile_loss_gwh":None,"mean_es_identification_residual_gwh":None,
+             "status":"insufficient_evaluation_support" if n<MIN_EVALUATION_WINDOWS or expected<MIN_TAIL_MASS
+                      else "descriptive_only"}
+        if n:
+            loss,var,es=np.asarray(entries,dtype=float).T
+            alpha=level/100
+            # Atoms at VaR matter (especially zero-loss weeks). Report both
+            # strict and inclusive frequencies, not a naive Bernoulli test.
+            strict=int(np.count_nonzero(loss>var))
+            ties=int(np.count_nonzero(loss==var))
+            row.update(strict_exceedances=strict,ties_at_var=ties,
+                strict_exceedance_rate=strict/n,at_or_above_var_rate=(strict+ties)/n,
+                mean_quantile_loss_gwh=float(np.mean(np.maximum(alpha*(loss-var),(alpha-1)*(loss-var)))),
+                # ES = VaR + E[(L-VaR)+]/(1-alpha), valid also at atoms.
+                mean_es_identification_residual_gwh=float(np.mean(es-var-np.maximum(loss-var,0)/(1-alpha))))
+        summary[str(level)]=row
+    n=len(intervals)
+    return {"method":"chronological_disjoint_target_replay_v1","windows":n,
+            "interval80_covered":sum(r["covered"] for r in intervals),
+            "interval80_coverage":sum(r["covered"] for r in intervals)/n if n else None,
+            "interval_status":"descriptive_only" if n>=MIN_EVALUATION_WINDOWS else "insufficient_evaluation_support",
+            "tails":summary,"evaluations":intervals,
+            "historical_vintages_verified":False,"validated":False,
+            "limitation":"Retrospective replay on revised labels. Disjoint targets are not necessarily independent. No formal coverage or ES acceptance test."}
+
+
 def build(bundle,now):
     data=history(bundle,now)
     if data is None:return {"available":False,"reason":"Fonte SRG giornaliera non disponibile."}
@@ -235,7 +323,6 @@ def build(bundle,now):
         annual_candidate_min_observations=ANNUAL_MIN_OBS,
         annual_candidate_min_calendar_days=ANNUAL_MIN_DAYS)
     pool,conditioning=_calibration_pool(calibration,dates)
-    errors=np.asarray([a-p[selected] for _,a,p in pool],dtype=float)
     points=[{"day":d.date().isoformat(),"estimate":float(v),"lower_80":None,"upper_80":None,
              "period_state":"closed_unobserved" if d.date()<=closed_gas_day(now) else "forecast"}
             for d,v in zip(dates,estimates,strict=True)]
@@ -248,8 +335,8 @@ def build(bundle,now):
         # The finite empirical distribution is already known exactly.
         # Monte Carlo scenarios remain reproducible, but display bands and
         # tail statistics do not depend on sampling noise or seed.
-        support=np.maximum(0,estimates+errors)
-        sample=support[rng.integers(len(errors),size=SIMULATIONS)]
+        support=_support(pool,selected,estimates)
+        sample=support[rng.integers(len(support),size=SIMULATIONS)]
         low,high=np.quantile(support,[.1,.9],axis=0)
         for i,p in enumerate(points):
             p.update(lower_80=float(low[i]),upper_80=float(high[i]))
@@ -257,14 +344,7 @@ def build(bundle,now):
         empirical=np.maximum(0,support.sum(axis=1)-estimates.sum())
         # Discrete empirical support, not number of Monte Carlo draws.
         nonoverlap=conditioning["used_nonoverlapping_paths"]
-        tails={}
-        for level in (90,95,99):
-            mass=len(pool)*(100-level)/100
-            # At least 5 historical path equivalents in the requested tail;
-            # still exploratory because paths overlap and vintages are revised.
-            tails[str(level)]={"historical_tail_mass":mass,
-                "available":mass>=5,"nonoverlapping_tail_mass":nonoverlap*(100-level)/100,
-                **(tail_metrics(empirical,level/100) if mass>=5 else {"var":None,"cvar":None})}
+        tails=_tail_summary(empirical,nonoverlap)
         risk={"available":True,"calibration_paths":len(pool),"conditioning":conditioning,"simulations":SIMULATIONS,"seed":SEED,
               "loss_definition":risk["loss_definition"],"tails":tails,
               "p80_total_gwh":[float(x) for x in np.quantile(support.sum(axis=1),[.1,.9])],
@@ -273,6 +353,7 @@ def build(bundle,now):
               "scenario_frequency_above_point":float(np.mean(losses>0)),
               "overlapping_paths":True,"nonoverlapping_paths":nonoverlap,"calibrated_probability":False,
               "limitation":"Retrospective empirical scenario frequencies; calendar conditioning is not validated weather conditioning; revised labels and overlapping paths; not market shortfall or monetary VaR."}
+    risk["backtest"]=_risk_replay(calibration,selected)
     history_rows=[{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
                    "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
                   for d,v in series.tail(28).items()]

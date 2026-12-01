@@ -58,3 +58,16 @@ def test_forecast_uncertainty_only_oos_errors():
     sd,n = forecast_uncertainty(p)
     assert n == 25 and sd == pytest.approx(np.std(range(25),ddof=1))
     assert forecast_uncertainty(SimpleNamespace(backtest=p.backtest[:10])) == (None,10)
+
+
+@pytest.mark.parametrize("alpha",[.90,.95,.99,.925])
+def test_expected_shortfall_identity_with_discrete_atoms_and_fractional_tail(alpha):
+    losses=np.array([0.]*73+[10.]*19+[20.]*4+[50.,50.,100.])
+    tail=tail_metrics(losses,alpha)
+    q=tail["var"]
+    # Independent check of the defining expected-shortfall identity.
+    assert tail["cvar"]==pytest.approx(q+np.maximum(losses-q,0).mean()/(1-alpha))
+    assert np.mean(losses<q)<=alpha+1e-12
+    assert np.mean(losses<=q)>=alpha-1e-12
+    assert tail["cvar"]>=q
+    assert tail["tail_sample_mass"]==pytest.approx(len(losses)*(1-alpha))

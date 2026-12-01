@@ -195,3 +195,64 @@ def test_exact_empirical_bands_and_tails_do_not_depend_on_seed(monkeypatch):
     assert first["risk"]["empirical_frequency_above_point"]==second["risk"]["empirical_frequency_above_point"]
     assert first["risk"]["interval_method"]=="exact_empirical_support"
     assert first["risk"]["conditioning"]["used_paths"]<=first["calibration_paths"]
+
+
+def test_risk_replay_uses_only_matured_targets_and_disjoint_evaluations():
+    r=f.build(fixture(),NOW)
+    back=r["risk"]["backtest"]
+    assert back["windows"]>0
+    assert back["windows"]==len(back["evaluations"])
+    starts=[date.fromisoformat(x["start"]) for x in back["evaluations"]]
+    assert all(b-a>=timedelta(days=7) for a,b in zip(starts,starts[1:]))
+    assert all(x["calibration_last_end"]<x["start"] for x in back["evaluations"])
+    assert all(x["paths"]>=f.MIN_PATHS for x in back["evaluations"])
+    assert not back["validated"] and not back["historical_vintages_verified"]
+    assert 0<=back["interval80_coverage"]<=1
+    json.dumps(back,allow_nan=False)
+
+
+def test_risk_replay_reports_insufficient_history_without_fake_zero_risk():
+    r=f.build(fixture(14),NOW)
+    back=r["risk"]["backtest"]
+    assert back["windows"]==0 and back["interval80_coverage"] is None
+    for t in back["tails"].values():
+        assert t["windows"]==0
+        assert t["strict_exceedances"] is None
+        assert t["mean_es_identification_residual_gwh"] is None
+        assert t["status"]=="insufficient_evaluation_support"
+
+
+def test_replay_zero_loss_atoms_are_ties_not_var_breaches():
+    starts=[d for year in (2024,2025,2026) for d in pd.date_range(f"{year}-11-01",periods=60)]
+    rows=[(d,np.full(7,100.),{f.BASELINE:np.full(7,100.)}) for d in starts]
+    back=f._risk_replay(rows,f.BASELINE)
+    t=back["tails"]["95"]
+    assert t["windows"]>0 and t["strict_exceedances"]==0
+    assert t["ties_at_var"]==t["windows"]
+    assert t["at_or_above_var_rate"]==1
+    assert t["mean_quantile_loss_gwh"]==0
+    assert t["mean_es_identification_residual_gwh"]==0
+    assert back["interval80_coverage"]==1
+    assert not back["validated"]
+
+
+def test_replay_future_shock_cannot_change_earlier_evaluations():
+    starts=pd.date_range("2026-09-01",periods=80)
+    rows=[(d,np.full(7,100.),{f.BASELINE:np.full(7,100.)}) for d in starts]
+    before=f._risk_replay(rows,f.BASELINE)
+    changed=[(d,a if i<60 else a+1000,p) for i,(d,a,p) in enumerate(rows)]
+    after=f._risk_replay(changed,f.BASELINE)
+    cut=starts[60].date().isoformat()
+    earlier=lambda r:[x for x in r["evaluations"] if x["start"]<cut]
+    assert earlier(before) and earlier(before)==earlier(after)
+
+
+def test_tail_gate_uses_actual_support_not_simulation_count():
+    losses=np.arange(48,dtype=float)
+    t=f._tail_summary(losses,7)
+    assert all(not x["available"] and x["var"] is None and x["cvar"] is None for x in t.values())
+    assert t["90"]["historical_tail_mass"]==pytest.approx(4.8)
+    assert t["95"]["nonoverlapping_tail_mass"]==pytest.approx(.35)
+    t=f._tail_summary(np.arange(100,dtype=float),14)
+    assert t["95"]["available"] and t["95"]["var"]==94 and t["95"]["cvar"]==97
+    assert not t["99"]["available"]

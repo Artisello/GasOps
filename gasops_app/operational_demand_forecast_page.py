@@ -74,5 +74,20 @@ def panel(store,now):
                 for level,v in risk["tails"].items()],hide_index=True,width="stretch")
             st.caption("Rischio di domanda: eccesso positivo rispetto al fabbisogno previsto, non deficit di mercato né costo monetario. Percorsi sovrapposti; numero non sovrapposto: "+str(risk["nonoverlapping_paths"])+". Le code sono esplorative, non probabilità calibrate.")
         else:st.caption(risk["reason"])
+        backtest=risk.get("backtest",{})
+        if backtest:
+            n=backtest["windows"]
+            coverage=backtest["interval80_coverage"]
+            st.caption("Backtest rischio · "+str(n)+" settimane non sovrapposte · copertura empirica dell’intervallo 80%: "+
+                ("N/D" if coverage is None else numero(100*coverage,1)+"%")+
+                " · "+("campione insufficiente" if backtest["interval_status"]=="insufficient_evaluation_support" else "diagnostica descrittiva")+".")
+            if any(t["windows"] for t in backtest["tails"].values()):
+                st.dataframe([{"Livello":level+"%","Settimane valutate":t["windows"],
+                    "Superamenti VaR":t["strict_exceedances"],"Pari al VaR":t["ties_at_var"],
+                    "Superamenti di riferimento":t["expected_strict_exceedances_reference"],
+                    "Residuo medio ES (GWh)":t["mean_es_identification_residual_gwh"],
+                    "Esito":"Supporto insufficiente" if t["status"]=="insufficient_evaluation_support" else "Descrittivo"}
+                    for level,t in backtest["tails"].items()],hide_index=True,width="stretch")
+            st.caption("Replay con soli errori precedenti alla settimana valutata; storico revisionabile. Nessuna certificazione statistica di VaR o CVaR.")
         st.download_button("Scarica previsione e rischio SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
             "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
