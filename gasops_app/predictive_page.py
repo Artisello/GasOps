@@ -13,6 +13,24 @@ from .public_data import SourceUnavailable
 from .session import database
 
 STATE="predictive_study_v1"
+SRG_SOURCE="ENTSOG SRG · storico in cache"
+
+
+def srg_study_data(store,now):
+    """Use the same bounded raw cache and complete-day checks as SRG forecast."""
+    from .operational_snapshot import read_view
+    from .operational_demand_forecast import cached_bundle,history
+    with read_view(store) as view:
+        bundle=cached_bundle(view,now)
+    if bundle is None:return None,None
+    usable=inspect(bundle,now).usable
+    result=history(bundle,now,usable=usable)
+    if result is None:return None,None
+    series,_=result
+    frame=usable.reindex(series.index).copy()
+    # Do not let incomplete or conflicting days enter any sector feature.
+    frame.loc[series.isna(),["demand_gwh","distribution_gwh","industry_gwh","power_gwh"]]=float("nan")
+    return bundle,frame
 
 
 def panel():
@@ -28,14 +46,19 @@ def panel():
     active=st.session_state.get("live_public_bundles_v1",{}).get("daily") or st.session_state.get("active_bundle")
     recent=bool(active and active.origin.kind in (Kind.HISTORICAL,Kind.LIVE) and active.origin.grain=="daily" and
                 not active.origin.archive and active.origin.name.startswith("ENTSOG"))
-    source=st.selectbox("Serie di domanda",["Archivio JRC 2015–2021","ENTSOG SRG già caricato"],
+    source=st.selectbox("Serie di domanda",["Archivio JRC 2015–2021",SRG_SOURCE],
                         index=1 if recent else 0,key="predictive_target")
-    use_recent=source.startswith("ENTSOG")
-    if use_recent and not recent:
-        st.info("Carica prima la serie ENTSOG dalla vista Domanda e previsioni. Nessun fallback sintetico.")
-        return
-    bundle=active if use_recent else jrc_archive()
-    frame=inspect(bundle,now).usable
+    use_recent=source==SRG_SOURCE
+    if use_recent:
+        bundle,frame=srg_study_data(database(),now)
+        if bundle is None or not frame["demand_gwh"].notna().any():
+            st.info("Nessuna serie SRG valida nella cache. Usa il recupero storico qui sopra. Nessun fallback sintetico o di sessione.")
+            return
+        observed=frame["demand_gwh"].dropna()
+        st.caption(f"Storico SRG effettivo: {len(observed)} giorni completi su {len(frame)}; {observed.index.min():%d/%m/%Y} – {observed.index.max():%d/%m/%Y}. Studio sperimentale, non previsione operativa.")
+    else:
+        bundle=jrc_archive()
+        frame=inspect(bundle,now).usable
     st.caption(f"{bundle.origin.name} · {bundle.origin.url or ''} · ultimo periodo {bundle.origin.latest_period or '—'}")
     if not use_recent:
         frame=frame.tail(730)
@@ -110,6 +133,8 @@ def panel():
         st.caption("Risultato di una versione precedente: esegui un nuovo confronto.")
         return
     st.caption(f'{r["test_n"]}/28 origini confrontabili · {r["test_start"]} – {r["test_end"]} · calcolato {saved["acquired"]}')
+    counts=[record["train_n"] for record in r["records"]]
+    st.caption(f"Training comune effettivo nel backtest: {min(counts)}–{max(counts)} coppie. Le covariate mancanti possono ridurre il campione rispetto allo storico disponibile.")
     st.warning("Backtest con dati storici rivisti e ritardi ipotizzati: non certifica performance operativa ex ante. Nessuna promozione automatica del modello.")
     st.markdown("**Errore medio assoluto, GWh**")
     cols=st.columns(len(MODELS))
@@ -132,6 +157,8 @@ def panel():
         st.info("Covariate o lag insufficienti alla data di riferimento: nessuna proiezione.")
     else:
         st.caption(f"Riferimento {forecast['origin']} · giorno gas target {forecast['target']} · non bollettino ufficiale")
+        if "train_n" in forecast:
+            st.caption(f"Training effettivo: {forecast['train_n']} coppie; target dal {forecast['train_target_first']} al {forecast['train_target_end']}.")
         c=st.columns(len(MODELS))
         for col,m in zip(c,MODELS,strict=True):
             col.metric(LABELS[m],f"{forecast[m]:.1f} GWh")
