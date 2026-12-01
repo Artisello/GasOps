@@ -37,7 +37,8 @@ def panel(status,state,store,now,*,current,terna_allowed):
                                 ("Produzione termoelettrica (tutti i combustibili)",power,"GWh elettrici"),
                                 ("Valutazione prezzo GNL UE",lng,"€/MWh")):
             if item:rows.append({"Indicatore":label,"Valore":round(item["value"],3),"Unità":unit,
-                "Periodo":data_it(item["day"]),"Acquisito":local_time(item["acquired"])})
+                "Periodo":data_it(item["day"]),"Acquisito":local_time(item["acquired"]),
+                "Stato":"Da verificare" if item.get("review") else "Da aggiornare" if item.get("stale") else "Disponibile"})
         if terna_allowed:
             # Use the same selected gas day for supporting observations; no
             # implicit combination of distinct periods or subtraction.
