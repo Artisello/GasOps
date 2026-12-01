@@ -270,7 +270,7 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None, bulk_day=None, quantity_day=None):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None, bulk_day=None, quantity_day=None, history_work=()):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
     from .event_recovery import execute,provider_paused,throttle
@@ -499,6 +499,9 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     if event_tasks:
         throttled.update(execute(store,event_tasks,saved,api_key=api_key,clock=clock,
                                  verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
+    if history_work and "entsog" not in throttled:
+        from .srg_history import recover as recover_history
+        recover_history(store,history_work,clock=clock)
     if detail and family_name not in throttled:
         return _map_detail(store,network,detail,catalog or network.sources["opd"],api_key,now,family_name)
 
@@ -561,7 +564,7 @@ def _submit_lanes(store, now, lanes, scope):
 
 def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False,
              event_day=None, include_current_iip=False, monthly=False, secondary=False, weather=False,
-             maintain_current=False):
+             maintain_current=False, forecast_history=False):
     if not network_allowed():
         return None
     key = store.path.resolve()
@@ -609,16 +612,22 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         from .piombino_quantities import due as quantity_due
         quantity_day=next((d for d in (event_day or min(last or closed,closed),closed)
                            if quantity_due(saved,d,now)),None) if events and maintain_current and network is not None else None
+        history_work=()
+        if forecast_history and maintain_current:
+            from .srg_history import plan as history_plan
+            history_work=history_plan(store,saved,now)
         lanes={}
         for name in ("entsog","gie"):
             requests=tuple(task for task in work if (task[0] in ("srg","network"))==(name=="entsog"))
             notices=tuple(task for task in event_tasks if (task[1] is not None)==(name=="entsog"))
             quantitative=quantity_day if name=="entsog" else None
-            if requests or notices or quantitative is not None or (detail and name=="gie" and api_key):
-                lanes[name]=(len(requests)+len(notices)+int(quantitative is not None),partial(synchronize,store,network,requests,now,
+            historical=history_work if name=="entsog" else ()
+            if requests or notices or quantitative is not None or historical or (detail and name=="gie" and api_key):
+                lanes[name]=(len(requests)+len(notices)+int(quantitative is not None)+len(historical),partial(synchronize,store,network,requests,now,
                     api_key=api_key,detail=detail,event_tasks=notices,family_name=name,
                     **({"bulk_day":bulk_day} if name=="entsog" and bulk_day is not None else {}),
-                    **({"quantity_day":quantitative} if quantitative is not None else {})))
+                    **({"quantity_day":quantitative} if quantitative is not None else {}),
+                    **({"history_work":historical} if historical else {})))
         if monthly:
             from . import monthly_recovery
             if tasks:=monthly_recovery.plan(store,now,force=force):

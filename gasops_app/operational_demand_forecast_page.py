@@ -2,7 +2,7 @@
 import json
 import streamlit as st
 import plotly.graph_objects as go
-from .operational_demand_forecast import build,cached_bundle
+from .operational_demand_forecast import build,cached_bundle,ANNUAL
 from .visuals import chart_style,plot
 from .italiano import numero
 from .gas_calendar import closed_gas_day
@@ -23,7 +23,7 @@ def panel(store,now):
         return
     report=_computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,bundle,now)
     if not report["available"]:
-        st.caption(report["reason"]+" · "+str(report.get("observed_days",0))+" giorni completi nella finestra massima di 365 giorni.")
+        st.caption(report["reason"]+" · "+str(report.get("observed_days",0))+" giorni completi nella finestra massima di 36 mesi.")
         return
     historical=report["history"];points=report["points"]
     fig=go.Figure()
@@ -38,14 +38,24 @@ def panel(store,now):
     fig.add_trace(go.Scatter(x=x,y=[r["estimate"] for r in points],mode="lines+markers",
         name="Previsione / stima",line=dict(color="#D29637",dash="dash"),customdata=[r["period_state"] for r in points],
         hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>Previsione o stima</extra>"))
-    fig.update_layout(height=310,yaxis_title="GWh/d",xaxis_title=None,legend=dict(orientation="h"))
+    fig.update_layout(height=310,yaxis_title="GWh/d",xaxis_title=None,
+        margin=dict(l=12,r=18,t=42,b=58),legend=dict(orientation="h",x=0,y=1.03,yanchor="bottom",traceorder="normal"),
+        xaxis=dict(type="date",tickformat="%d/%m",nticks=7,automargin=True))
     plot(chart_style(fig),"overview_srg_demand_forecast")
-    st.caption("Ultimo dato "+report["last_observed"]+" · "+("mediana per giorno della settimana" if report["model"]=="weekday_median" else "baseline settimana precedente")+
-        " · "+str(report["observed_days"])+" giorni completi · "+str(report["provisional_inputs"])+" non confermati. I giorni conclusi senza dato sono stime, non consuntivi. Perimetro SRG, non totale nazionale.")
+    model={ANNUAL:"Regressione stagionale annuale", "weekday_median":"Mediana per giorno della settimana",
+           "weekly_naive":"Riferimento settimana precedente"}[report["model"]]
+    st.caption(model+" · input della previsione: "+report["model_training_first"]+" — "+report["model_training_last"]+
+        " ("+str(report["model_training_days"])+" giorni validi).")
+    st.caption("Storico disponibile: "+report["history_first"]+" — "+report["history_last"]+
+        " · "+str(report["observed_days"])+" giorni completi su finestra di 36 mesi; "+str(report["provisional_inputs"])+
+        " non confermati. Perimetro SRG; i giorni conclusi senza dato restano stime.")
+    if not report["annual_candidate_ready"]:
+        st.caption("Storico biennale in recupero · "+str(report["observed_days_last_730"])+
+            "/730 giorni completi negli ultimi 730. Candidato annuale ammesso da 650 giorni validi distribuiti nelle stagioni; riferimento di breve periodo non annuale.")
     if report["refresh_failed"]:st.caption("Una o più acquisizioni precedenti sono state conservate dopo un errore.")
     risk=report["risk"]
     with st.expander("Qualità previsione e rischio domanda"):
-        st.caption("Confronto cronologico su date comuni; selezione e calibrazione separate. Etichette storiche revisionabili, non vintage originali.")
+        st.caption("Confronto cronologico su date comuni; selezione e calibrazione separate. Etichette storiche revisionabili, non vintage originali. Se il candidato annuale non migliora i risultati, resta il riferimento settimanale.")
         if report["selection_n"]:
             st.dataframe([{"Modello":m,**v} for m,v in report["selection_scores"].items() if v],hide_index=True,width="stretch")
         else:st.caption("Campione di selezione insufficiente: baseline non promossa.")

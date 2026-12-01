@@ -86,3 +86,60 @@ def test_empty_cache_no_network(monkeypatch,tmp_path):
     from gasops_app.store import Store
     monkeypatch.setattr(f.entsog,"retrieve",lambda *a,**kw:pytest.fail("Unexpected network request"))
     assert f.cached_bundle(Store(tmp_path/"forecast.sqlite3"),NOW) is None
+
+
+def seasonal_fixture(n=f.WINDOW):
+    b=fixture(n)
+    rows=b.rows.copy()
+    dates=pd.DatetimeIndex(pd.to_datetime(rows["period"]))
+    annual=700*np.cos(2*np.pi*(dates.dayofyear.to_numpy()-20)/365.2425)
+    total=2000+annual+120*(dates.dayofweek.to_numpy()<5)
+    rows["demand_gwh"]=total
+    rows["distribution_gwh"]=total-500
+    return frame_bundle(rows,b.origin)
+
+
+def test_multiyear_model_uses_existing_regression_and_full_input_span():
+    r=f.build(seasonal_fixture(),NOW)
+    assert r["available"] and r["annual_candidate_ready"]
+    assert r["observed_days"]==f.WINDOW and r["observed_days_last_730"]==730
+    assert r["model"]==f.ANNUAL
+    assert r["model_training_days"]==f.WINDOW
+    assert r["model_training_first"]==str(LAST-timedelta(days=f.WINDOW-1))
+    assert r["model_training_last"]==str(LAST)
+    assert r["annual_candidate_training_days"]==f.WINDOW
+    assert r["selection_n"]+r["calibration_paths"]<=f.ANNUAL_BACKTEST_DAYS
+    assert r["selection_scores"][f.ANNUAL]["mae_path"]<r["selection_scores"][f.BASELINE]["mae_path"]
+    json.dumps(r,allow_nan=False)
+
+
+def test_one_year_is_not_claimed_as_biennial_training():
+    r=f.build(fixture(),NOW)
+    assert not r["annual_candidate_ready"]
+    assert r["model"] in (f.BASELINE,f.CHALLENGER)
+    assert r["model_training_days"]<=28 and r["observed_days"]==365
+    assert r["annual_candidate_training_days"]==0
+
+
+def test_annual_readiness_requires_all_seasons_not_just_oldest_date():
+    calendar=pd.date_range(LAST-timedelta(days=729),LAST)
+    s=pd.Series(100.,index=calendar)
+    assert f._annual_ready(s)
+    s.loc[s.index.month==7]=np.nan
+    assert s.notna().sum()>=f.ANNUAL_MIN_OBS
+    assert not f._annual_ready(s)
+
+
+def test_annual_replay_uses_only_training_prefix(monkeypatch):
+    from gasops_app import forecast as module
+    actual=module._baseline
+    ends=[]
+    def checked(train,dates,daily,model):
+        assert train.index.max()<dates.min()
+        ends.append((len(train),model))
+        return actual(train,dates,daily,model)
+    monkeypatch.setattr(module,"_baseline",checked)
+    s,_=f.history(seasonal_fixture(),NOW)
+    paths=f._paths(s)
+    assert paths and len(paths)<=f.ANNUAL_BACKTEST_DAYS
+    assert ends and all(n>=365 and model==f.ANNUAL for n,model in ends)
