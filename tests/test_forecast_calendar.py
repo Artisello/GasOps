@@ -1,4 +1,5 @@
 """Calendar and rate consistency across the existing forecast implementations."""
+from datetime import timedelta
 import numpy as np
 import pandas as pd
 import pytest
@@ -32,7 +33,7 @@ def test_daily_exact_reference_and_optional_older_season():
     index=pd.date_range("2026-11-01",periods=21,freq="D")
     train=pd.Series(np.arange(21,dtype=float)+100,index=index)
     train.iloc[-7]=np.nan
-    future=pd.date_range(index[-1]+pd.Timedelta(days=1),periods=7,freq="D")
+    future=pd.date_range(index[-1]+timedelta(days=1),periods=7,freq="D")
     strict=seasonal_reference(train,future,True,allow_older=False)
     relaxed=seasonal_reference(train,future,True)
     assert np.isnan(strict[0])
@@ -45,7 +46,7 @@ def test_daily_exact_reference_and_optional_older_season():
 def test_second_week_reference_never_uses_future_actuals():
     index=pd.date_range("2026-11-01",periods=14,freq="D")
     train=pd.Series(np.arange(14,dtype=float)+100,index=index)
-    future=pd.date_range(index[-1]+pd.Timedelta(days=1),periods=14,freq="D")
+    future=pd.date_range(index[-1]+timedelta(days=1),periods=14,freq="D")
     predicted=seasonal_reference(train,future,True)
     assert np.array_equal(predicted,np.tile(train.iloc[-7:].to_numpy(),2))
 
@@ -53,7 +54,7 @@ def test_second_week_reference_never_uses_future_actuals():
 def test_calendar_reference_does_not_compress_missing_dates():
     index=pd.date_range("2026-11-01",periods=21,freq="D")
     train=pd.Series(np.arange(21,dtype=float)+100,index=index).drop(index[-6])
-    future=pd.date_range(index[-1]+pd.Timedelta(days=1),periods=7,freq="D")
+    future=pd.date_range(index[-1]+timedelta(days=1),periods=7,freq="D")
     result=seasonal_reference(train,future,True,allow_older=False)
     assert np.isnan(result[1])
     assert result[2]==116
