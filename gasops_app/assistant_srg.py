@@ -74,6 +74,11 @@ def lines(data,*,compact=False):
                 output.append("VaR "+level+"%: "+fmt(t["var"])+" GWh; CVaR "+level+"%: "+fmt(t["cvar"])+" GWh · esplorativi.")
             else:
                 output.append("VaR/CVaR "+level+"%: non disponibili (supporto storico insufficiente).")
+            if "required_nonoverlapping_paths" in t:
+                output.append("Supporto "+level+"%: "+str(risk["nonoverlapping_paths"])+"/"+
+                    str(t["required_nonoverlapping_paths"])+" settimane non sovrapposte · "+
+                    ("soglia minima raggiunta, indipendenza non verificata." if not t["additional_nonoverlapping_paths"] else
+                     str(t["additional_nonoverlapping_paths"])+" settimane aggiuntive minime; supporto insufficiente."))
     else:
         output.append("Monte Carlo e VaR/CVaR non disponibili: "+risk.get("reason","Campione insufficiente."))
     back=risk.get("backtest",{})
@@ -83,6 +88,11 @@ def lines(data,*,compact=False):
                       ("N/D" if coverage is None else fmt(coverage*100)+"%")+
                       " · "+("campione insufficiente" if back["interval_status"]=="insufficient_evaluation_support"
                               else "diagnostica descrittiva")+".")
+        for level,t in back.get("tails",{}).items():
+            if "required_evaluation_windows" in t:
+                output.append("Replay VaR/CVaR "+level+"%: "+str(t["windows"])+"/"+
+                    str(t["required_evaluation_windows"])+" settimane valutabili · "+
+                    ("supporto insufficiente." if t["additional_evaluation_windows"] else "solo diagnostica descrittiva."))
     output.append(LIMIT+" Nessuna probabilità calibrata o certificazione statistica.")
     return output
 
