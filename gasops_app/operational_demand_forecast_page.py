@@ -1,4 +1,4 @@
-"""Compact gas-first forecast on the overview; no external request."""
+"""On-demand SRG forecast and diagnostics; no external request."""
 import json
 import streamlit as st
 import plotly.graph_objects as go
@@ -15,7 +15,7 @@ def _computed(fingerprint,closed,acquired,failed,history_in_progress,_bundle,_no
     return build(_bundle,_now,require_annual=True,history_in_progress=history_in_progress)
 
 def current_report(store,now):
-    """Same cache-only report and derived computation for overview and assistant."""
+    """Same cache-only report and derived computation for forecast laboratory and assistant."""
     from .operational_acquisition import journal,acquisition_progress
     with read_view(store) as view:
         bundle=cached_bundle(view,now)
