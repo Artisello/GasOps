@@ -357,6 +357,41 @@ def source_context(network,bundled,state,now,*,store=None,first=None,last=None,i
     return event_context_for_day(context,store,network,min(last,closed_gas_day(now)),now)
 
 
+def entsog_cache_audit(context,network,journal,day,now,*,days=14):
+    """Distinguish journal success from currently projected observations.
+
+    The retained candidates are bounded, so an omitted day is not proof of
+    absent provider data or of absent cache payloads.
+    """
+    if not 1<=days<=92:raise ValueError("Invalid audit window")
+    first=max(context["first"],day-timedelta(days=days-1))
+    last=min(day,context["last"])
+    merged=merge_observations(context["snapshots"])
+    rows=[]
+    for b in sorted(verified_bindings(network),key=lambda b:b.point_direction):
+        key=b.point_direction
+        history=journal.get("attempts",{}).get(key,{})
+        records=[o for o in merged if o.point_direction==key and o.indicator=="Physical Flow"
+                 and o.quality_status=="valid" and o.value is not None and o.value>=0
+                 and o.gas_day is not None and first<=o.gas_day<=last and o.retrieved_at<=now]
+        numeric={str(o.gas_day) for o in records}
+        expected={str(first+timedelta(days=i)) for i in range((last-first).days+1)}
+        journal_observed={d for d in expected if len(history.get(d,()))>=3
+                          and history[d][1] is True and history[d][2] is True}
+        rows.append({"point_direction":key,"label":b.expected_label,
+                     **context.get("entsog_cache_audit",{}).get(key,{}),
+                     "expected_days":len(expected),"projected_days":sorted(numeric),
+                     "journal_observed_days":sorted(journal_observed),
+                     "journal_observed_not_projected":sorted(journal_observed-numeric),
+                     "missing_projected_days":sorted(expected-numeric)})
+    return {"version":1,"checked_at":now.isoformat(),"first":str(first),"last":str(last),
+            "scope":"Bounded cache projection, not provider or revision certification",
+            "points":rows,"expected":sum(r["expected_days"] for r in rows),
+            "projected":sum(len(r["projected_days"]) for r in rows),
+            "journal_observed_not_projected":sum(len(r["journal_observed_not_projected"]) for r in rows),
+            "notices":context.get("notices",[])}
+
+
 def event_context_for_day(context,store,network,day,now):
     """Retarget only the bounded event read to the actual selected gas day.
 
