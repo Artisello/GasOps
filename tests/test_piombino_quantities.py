@@ -106,3 +106,31 @@ def test_429_shares_provider_pause(setup,monkeypatch):
     assert q.provider_paused(saved,"entsog",NOW+timedelta(hours=1))
     assert not q.due(saved,DAY,NOW+timedelta(hours=1))
     assert q.cached_report(store,network,DAY,NOW) is None
+
+
+def test_live_provider_aliases_and_na_interval_from_november_28(setup):
+    """Field projection of the two records in CI #809, artifact 15478015816."""
+    from datetime import date
+    _,_,binding=setup
+    day=date(2026,11,28)
+    rows=[{"operatorKey":"IT-TSO-0001","pointKey":"LNG-00069","directionKey":"entry",
+           "indicator":label,"periodType":"day","periodFrom":"2026-11-28T08:00:00+01:00",
+           "periodTo":"2026-11-29T08:00:00+01:00","unit":"kWh/d","value":"","flowStatus":"",
+           "lastUpdateDateTime":published,"isNA":1,"dataSet":1}
+          for label,published in (("Planned interruption of firm capacity","2025-02-20T14:02:21+01:00"),
+                                 ("Unplanned interruption of firm capacity","2025-02-20T14:01:33+01:00"))]
+    result=q.parse(raw(rows),binding,day,NOW)
+    assert result["pagination_verified"]
+    assert result["numeric_records"]==0 and result["unavailable_records"]==2
+    assert {r["indicator"] for r in result["records"]}==set(q.INDICATORS)
+    assert {r["provider_indicator"] for r in result["records"]}=={r["indicator"] for r in rows}
+    assert all(r["value_gwh_d"] is None and not r["exact_gas_day"] and r["state"]=="unavailable" for r in result["records"])
+    assert not result["outage_certified"] and not result["event_coverage_certified"]
+
+
+def test_provider_alias_numeric_zero_is_not_na(setup):
+    _,_,binding=setup
+    result=q.parse(raw([record("Planned interruption of firm capacity",0)]),binding,DAY,NOW)
+    assert result["numeric_records"]==1 and result["unavailable_records"]==0
+    assert result["records"][0]["indicator"]==q.INDICATORS[0]
+    assert float(result["records"][0]["value_gwh_d"])==0

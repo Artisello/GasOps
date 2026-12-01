@@ -213,3 +213,26 @@ jobs:
           path: igor-entsog-bulk-flow-probe.json
           retention-days: 7
           if-no-files-found: warn
+  piombino-quantities-acceptance:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/piombino-provider-indicator-aliases'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Validate the reported gas day using the application parser
+        run: python -m scripts.piombino_quantities_acceptance --day 2026-11-29
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: igor-piombino-quantities-acceptance
+          path: igor-piombino-quantities-acceptance.json
+          retention-days: 7
+          if-no-files-found: warn
