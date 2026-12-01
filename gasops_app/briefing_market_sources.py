@@ -191,6 +191,11 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         if only is None:
             return {}
         selected=None
+    # Read a complete current edition from the credential-scoped RAM cache.
+    # Explicit historical lookups remain independent.
+    if day is None and len(terna)==2 and all(terna):
+        from .terna_recovery import restore_current
+        restore_current(state,*terna,now)
     # Existing API-generated snapshots only, never arbitrary imported series.
     prior=state.get(CACHE,{})
     live_power=state.get("terna_power_v1",{}).get("power")

@@ -102,6 +102,34 @@ def submit(client,secret,work,*,reuse=True):
             return None
 
 
+def restore_current(state,client,secret,now):
+    """Caller is the authorized UI. No HTTP, no new acquisition timestamp."""
+    from .briefing_market_sources import CACHE
+    from .terna_cache import complete
+    item=OBSERVED.current(client,secret,now=now)
+    if item is None:return False
+    last=terna_power.latest_day(now);first=last-timedelta(days=13)
+    cache=dict(state.get(CACHE,{}))
+    prior=cache.get("power")
+    if prior and complete(prior,first,last):
+        at=timestamp(prior.get("acquired"))
+        if at is not None and timestamp(item["acquired"])<=at<=now:return False
+    # Retain the best coherent per-metric previous snapshots and never
+    # overwrite later service failure diagnostics with restored HTTP success.
+    for candidate in (prior,item):
+        terna_power.remember_previous_power(state,candidate,now)
+    cache["power"]=item
+    state[CACHE]=cache
+    state["terna_restored_observed_v1"]={"acquired":item["acquired"],"first":str(first),"last":str(last)}
+    attempts=dict(state.get(ATTEMPTS,{}))
+    at=timestamp(attempts.get("power",{}).get("at"))
+    if at is None or at<timestamp(item["acquired"]):
+        attempts["power"]={"at":item["acquired"],"outcome":"acquired","reason_code":None,
+                           "http_status":None,"cache_reused":True}
+        state[ATTEMPTS]=attempts
+    return True
+
+
 def apply(state,result,now):
     from .briefing_market_sources import CACHE
     cache=dict(state.get(CACHE,{}))

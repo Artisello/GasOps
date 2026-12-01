@@ -23,16 +23,20 @@ def launch(*,force=False,current=True,now=None):
         st.session_state.pop(recovery.JOB,None)
         _gate("profile_not_authorized",now);return
     state=st.session_state
+    if not current and recovery.JOB not in state:
+        _gate("historical_selection",now);return
+    try:client,secret=credentials(st.secrets)
+    except (ValueError,KeyError,FileNotFoundError):client,secret=credentials()
+    if not client or not secret:
+        _gate("credentials_missing",now);return
+    # Read before worker/cooldown gates: worker_busy does not mean data absent.
+    recovery.restore_current(state,client,secret,now)
     if recovery.JOB in state:
         _gate("running",now)
         _progress()
         return
     if not current:
         _gate("historical_selection",now);return
-    try:client,secret=credentials(st.secrets)
-    except (ValueError,KeyError,FileNotFoundError):client,secret=credentials()
-    if not client or not secret:
-        _gate("credentials_missing",now);return
     from .freshness import timestamp
     previous=state.get(recovery.GATE,{})
     failed_at=timestamp(previous.get("at")) if previous.get("state")=="worker_failed" else None
