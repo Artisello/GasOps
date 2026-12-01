@@ -97,21 +97,17 @@ def national_reference(day,now):
     This is documentary context, never a daily estimate or conversion.
     Keep the reporting edition and all three published national totals.
     """
-    from .mase_archive import observations,MASE_SOURCE,NATIONAL
+    from .mase_archive import monthly_reference_rows,MASE_SOURCE,NATIONAL
+    from .data import ROME
     result={"state":"missing","source_url":MASE_SOURCE,"period":None,
             "unit":"Sm3","values":{},"national_daily_qualified":False}
     if day>closed_gas_day(now):return {**result,"state":"open_day"}
     try:
-        # The report covering March was published on 13 July 2026. A
-        # historical as-of check must not use a later edition.
-        from datetime import date
-        if now.date()<date(2026,7,13):
-            return {**result,"state":"edition_not_verified_as_of"}
-        rows=[r for r in observations() if r["grain"]=="month" and
-              r["period"]<day.strftime("%Y-%m") and r["geography"] in NATIONAL]
-        if not rows:return result
-        period=max(r["period"] for r in rows)
-        selected=[r for r in rows if r["period"]==period]
+        # Use the known publication calendar of the archived editions.
+        # Only dates (not publication times) are known.
+        selected=monthly_reference_rows(day,now.astimezone(ROME).date())
+        if not selected:return {**result,"state":"edition_not_verified_as_of"}
+        period=selected[0]["period"]
         if (len(selected)!=3 or {r["geography"] for r in selected}!=set(NATIONAL)
                 or len({r["source_id"] for r in selected})!=1
                 or any(r["unit"]!="Sm3" for r in selected)):
@@ -120,7 +116,8 @@ def national_reference(day,now):
         gap=Decimal(values["IT"])-Decimal(values["IT:onshore"])-Decimal(values["IT:offshore"])
         return {**result,"state":"documentary","period":period,"values":values,
                 "source_url":selected[0]["source_url"],"source_id":selected[0]["source_id"],
-                "edition":selected[0]["edition"],"reported_total_gap_sm3":str(gap),
+                "edition":selected[0]["edition"],"published_date":selected[0]["published_date"],
+                "reported_total_gap_sm3":str(gap),
                 "limitation":"Mese civile; produzione nazionale alla concessione, non immissioni SRG. Nessuna conversione energetica o ripartizione giornaliera."}
     except (ValueError,OSError,KeyError,TypeError,InvalidOperation):
         return {**result,"state":"edition_unverified"}
