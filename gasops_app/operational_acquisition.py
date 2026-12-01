@@ -176,7 +176,8 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     return not previous or not previous[1] or (len(previous)>=3 and not previous[2])
                 gaps=[d for d in needed if gap(d)]
                 revisions=[d for d in needed if not gap(d)]
-                windows=[*(_windows(gaps,size)),*(_windows(revisions,size))]
+                windows=[*sorted(_windows(gaps,size),key=lambda w:w[1],reverse=True),
+                         *sorted(_windows(revisions,size),key=lambda w:w[1],reverse=True)]
                 windows=windows[:AGSI_RECOVERY_REQUESTS]
             else:
                 windows=[(a,b) for group in groups for a,b in _windows(group,size)]
