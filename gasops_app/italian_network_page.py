@@ -638,6 +638,9 @@ def overview_panel():
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
     if not archive:
+        if chosen is None:
+            from .operational_demand_forecast_page import panel as demand_forecast_panel
+            demand_forecast_panel(store,now)
         from .gme_market_page import overview_kpis
         overview_kpis(status.gas_day,compact=True)
         from .gas_market_context_page import panel as gas_market_context

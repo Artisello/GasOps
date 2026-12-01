@@ -1,0 +1,61 @@
+"""Compact gas-first forecast on the overview; no external request."""
+import json
+import streamlit as st
+import plotly.graph_objects as go
+from .operational_demand_forecast import build,cached_bundle
+from .visuals import chart_style,plot
+from .italiano import numero
+from .gas_calendar import closed_gas_day
+from .operational_snapshot import read_view
+
+@st.cache_data(show_spinner=False,max_entries=8)
+def _computed(fingerprint,closed,acquired,failed,_bundle,_now):
+    # Cache only the bounded derived report; fingerprint and original
+    # acquisition distinguish changed data and provenance.
+    return build(_bundle,_now)
+
+def panel(store,now):
+    st.subheader("Previsione fabbisogno gas · SRG")
+    with read_view(store) as view:
+        bundle=cached_bundle(view,now)
+    if bundle is None:
+        st.caption("Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio.")
+        return
+    report=_computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,bundle,now)
+    if not report["available"]:
+        st.caption(report["reason"]+" · "+str(report.get("observed_days",0))+" giorni completi nella finestra massima di 365 giorni.")
+        return
+    historical=report["history"];points=report["points"]
+    fig=go.Figure()
+    fig.add_trace(go.Scatter(x=[r["day"] for r in historical],y=[r["value"] for r in historical],
+        name="Prelievi osservati SRG",mode="lines+markers",connectgaps=False,line=dict(color="#64748b")))
+    x=[r["day"] for r in points]
+    if all(r["lower_80"] is not None for r in points):
+        fig.add_trace(go.Scatter(x=x,y=[r["lower_80"] for r in points],mode="lines",line=dict(width=0),
+            showlegend=False,hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=x,y=[r["upper_80"] for r in points],mode="lines",line=dict(width=0),
+            fill="tonexty",fillcolor="rgba(210,150,55,0.18)",name="Intervallo empirico 80%",hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=x,y=[r["estimate"] for r in points],mode="lines+markers",
+        name="Previsione / stima",line=dict(color="#D29637",dash="dash"),customdata=[r["period_state"] for r in points],
+        hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>Previsione o stima</extra>"))
+    fig.update_layout(height=310,yaxis_title="GWh/d",xaxis_title=None,legend=dict(orientation="h"))
+    plot(chart_style(fig),"overview_srg_demand_forecast")
+    st.caption("Ultimo dato "+report["last_observed"]+" · "+("mediana per giorno della settimana" if report["model"]=="weekday_median" else "baseline settimana precedente")+
+        " · "+str(report["observed_days"])+" giorni completi · "+str(report["provisional_inputs"])+" non confermati. I giorni conclusi senza dato sono stime, non consuntivi. Perimetro SRG, non totale nazionale.")
+    if report["refresh_failed"]:st.caption("Una o più acquisizioni precedenti sono state conservate dopo un errore.")
+    risk=report["risk"]
+    with st.expander("Qualità previsione e rischio domanda"):
+        st.caption("Confronto cronologico su date comuni; selezione e calibrazione separate. Etichette storiche revisionabili, non vintage originali.")
+        if report["selection_n"]:
+            st.dataframe([{"Modello":m,**v} for m,v in report["selection_scores"].items() if v],hide_index=True,width="stretch")
+        else:st.caption("Campione di selezione insufficiente: baseline non promossa.")
+        if risk["available"]:
+            lo,hi=risk["p80_total_gwh"]
+            st.caption("Monte Carlo · 10.000 percorsi · "+str(risk["calibration_paths"])+" percorsi storici sovrapposti. Totale 7 giorni, intervallo empirico 80%: "+numero(lo,0)+"–"+numero(hi,0)+" GWh.")
+            st.dataframe([{"Livello":level+"%","VaR (GWh)":v["var"],"CVaR (GWh)":v["cvar"],
+                "Massa storica in coda":v["historical_tail_mass"],"Massa non sovrapposta":v["nonoverlapping_tail_mass"],"Esito":"Esplorativo" if v["available"] else "Supporto insufficiente"}
+                for level,v in risk["tails"].items()],hide_index=True,width="stretch")
+            st.caption("Rischio di domanda: eccesso positivo rispetto al fabbisogno previsto, non deficit di mercato né costo monetario. Percorsi sovrapposti; numero non sovrapposto: "+str(risk["nonoverlapping_paths"])+". Le code sono esplorative, non probabilità calibrate.")
+        else:st.caption(risk["reason"])
+        st.download_button("Scarica previsione e rischio SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
+            "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
