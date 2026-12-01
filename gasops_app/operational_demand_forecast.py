@@ -39,7 +39,7 @@ def cached_bundle(store,now):
     """
     last=closed_gas_day(now)
     first=last-timedelta(days=WINDOW-1)
-    months=[m for _,_,m in entsog.cached_ranges(store,last-timedelta(days=89),last,now)]
+    months=[m for _,_,m in entsog.cached_ranges(store,last-timedelta(days=89),last,now,stratified=True)]
     for left,right in entsog.month_windows(last,entsog.FORECAST_MONTHS):
         if right<first:break
         month=entsog.cached_month(store,left,right,now)
