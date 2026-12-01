@@ -165,16 +165,17 @@ def storage_scores(saved,now):
 
 
 def historical_scores(lng,now):
+    from .gas_market_context import acer_observation
     result=lng if lng is not None else bundled_lng()
-    row=with_spreads(result.rows)[-1]
-    p=row["date"]
-    stat="Storico / non recente" if (now.astimezone(ROME).date()-date.fromisoformat(p)).days>4 else "Estratto"
-    if result.failed or "utente" in result.provenance:
-        stat="Da verificare"
-    def market(code,label,value,definition):
-        return entry("Contesto mercato",code,label,value,"€/MWh",p,"UE / regioni ACER","ACER TERMINAL",TERMINAL,stat,result.provenance,definition)
-    return [market("lng","Prezzo GNL UE",row["eu"],"Valore spot DES UE pubblicato, non TTF."),
-            market("lng_spread","Benchmark GNL − TTF",row["benchmark"],"Differenziale pubblicato rispetto a TTF front-month, non prezzo assoluto.")]
+    def market(code,label,field,definition):
+        item=acer_observation((result,),field,now)
+        stat=("Da verificare" if item and item["review"] else
+              "Storico / non recente" if item and item["stale"] else "Estratto")
+        return entry("Contesto mercato",code,label,item["value"] if item else None,"€/MWh",
+                     item["day"].isoformat() if item else "—","UE / regioni ACER",
+                     "ACER TERMINAL",TERMINAL,stat,result.provenance,definition)
+    return [market("lng","Prezzo GNL UE","eu","Valore spot DES UE pubblicato, non TTF."),
+            market("lng_spread","Benchmark GNL − TTF","benchmark","Differenziale pubblicato rispetto a TTF front-month, non prezzo assoluto.")]
 
 
 def benchmark_scores():
