@@ -149,6 +149,10 @@ def diagnostics(network,saved,day,now):
             row.update({k:item[k] for k in ("at","outcome","duration_seconds","numeric_cells","cache_reused",
                         "acquired_at","reason_code","http_status") if k in item})
         rows.append(row)
-    return {"first":str(day-timedelta(days=13)),"last":str(day),"groups":rows,
+    catalog=saved.get("bulk_flow_catalog",{})
+    at=timestamp(catalog.get("at"))
+    catalog_view={k:catalog[k] for k in ("at","outcome","duration_seconds","cached","verified_directions",
+                 "reason_code","http_status") if k in catalog} if at is not None and at<=now and catalog.get("last")==str(day) else {"outcome":"not_recorded"}
+    return {"first":str(day-timedelta(days=13)),"last":str(day),"catalog":catalog_view,"groups":rows,
             "qualification_changed":False,
             "limitation":"Latest scoped attempts; timings include loader/cache work, not UI rendering or provider-only latency."}
