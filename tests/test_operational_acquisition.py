@@ -475,3 +475,25 @@ def test_automatic_gie_missing_day_waits_for_publication_but_manual_does_not(pro
     after=NOW.replace(hour=19)
     work=ops.plan(network,saved,after,**opts)
     assert len(work)==2 and all(a==b==DAY for _,_,_,a,b,_ in work)
+
+
+def test_network_batch_retains_404_after_successful_point(provider,monkeypatch):
+    network,store,run=provider
+    bindings=list(verified_bindings(network))[:2]
+    failing,successful=bindings
+    original=ops.load_point
+    def mixed(store,binding,*args,**kwargs):
+        if binding.point_direction==failing.point_direction:
+            raise ops.SourceUnavailable("ENTSOG: HTTP 404.",code="http_error",http_status=404)
+        return original(store,binding,*args,**kwargs)
+    monkeypatch.setattr(ops,"load_point",mixed)
+    work=tuple(("network",b.point_direction,b,DAY,DAY,False) for b in bindings)
+    ops.synchronize(store,network,work,NOW,clock=lambda:NOW,pause=0)
+    saved=ops.journal(store)
+    summary=saved["connections"]["network"]
+    assert summary["outcome"]=="failed"
+    assert summary["valid"]==1 and summary["attempted"]==2
+    assert summary["http_status"]==404 and summary["reason_code"]=="http_error"
+    assert not summary["no_observation"]
+    assert saved["request_attempts"][failing.point_direction]["http_status"]==404
+    assert saved["request_attempts"][successful.point_direction]["http_status"] is None
