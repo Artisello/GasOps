@@ -145,12 +145,18 @@ def test_terna_source_health_rejects_duplicate_and_invalid_slot_days():
     assert "0,25" in result["note"] and result["status"]=="Da verificare"
 
 
-def test_eurostat_health_matches_eight_hour_loader_ttl():
+def test_eurostat_health_matches_monthly_publication_policy():
     from gasops_app.live_sources import BUNDLES
     index=pd.date_range("2026-05-01",periods=6,freq="MS")
     f=pd.DataFrame({"period":index.strftime("%Y-%m-%d"),"timestamp_utc":[x.isoformat() for x in utc_starts(index,"monthly")],
                     "energy_unit":"GWh","price_unit":"","source_flag":"","demand_gwh":[100.]*6})
     b=frame_bundle(f,Origin(name="Eurostat · Italia",kind=Kind.HISTORICAL,fields=("demand_gwh",),
                            grain="monthly",description="fixture",retrieved_at=NOW-timedelta(hours=9)))
-    result=h._bundle({BUNDLES:{"monthly":b}},"monthly",NOW,"demand_gwh","Eurostat · consumo","Italia")
+    from dataclasses import replace
+    state={BUNDLES:{"monthly":b}}
+    result=h._bundle(state,"monthly",NOW,"demand_gwh","Eurostat · consumo","Italia")
+    assert result["valid"]==6 and not result["stale"]
+    late=NOW.replace(day=25)
+    b2=frame_bundle(f,replace(b.origin,retrieved_at=late-timedelta(hours=9)))
+    result=h._bundle({BUNDLES:{"monthly":b2}},"monthly",late,"demand_gwh","Eurostat · consumo","Italia")
     assert result["valid"]==6 and result["stale"]
