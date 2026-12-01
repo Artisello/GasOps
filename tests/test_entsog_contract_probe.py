@@ -77,3 +77,57 @@ def test_probe_stops_after_two_transport_failures(monkeypatch,tmp_path):
     assert report["http_responses"]==0
     assert report["stopped_reason"]=="consecutive_transport_failures"
     assert report["qualification_changed"] is False
+
+
+def test_srg_browser_sample_has_complete_numeric_coverage_not_final_publications():
+    from datetime import datetime, timezone
+    from gasops_app.entsog import parse_month, FIELDS
+    from gasops_app.entsog_confirmation import sector_state
+    day=date(2026,11,28)
+    rows=[]
+    for point,value in (("DIS-00005",1206518609),("FNC-00005",315381021),("FNC-00006",536534435)):
+        rows.append({"operatorKey":"IT-TSO-0001","pointKey":point,"directionKey":"exit",
+                     "indicator":"Physical Flow","periodType":"day","unit":"kWh/d","value":value,
+                     "periodFrom":"2026-11-28T06:00:00+01:00","periodTo":"2026-11-29T06:00:00+01:00",
+                     "lastUpdateDateTime":"2026-11-29T11:04:49+01:00","flowStatus":"Provisional","isNA":None})
+    result=parse_month({"meta":{"count":3,"total":6,"offset":0,"limit":20},"operationaldatas":rows},
+                       day,day,datetime(2026,12,1,10,tzinfo=timezone.utc))
+    assert all(result.values[(day,field)] is not None for field in FIELDS)
+    assert abs(sum(result.values.values())-2058.434065)<1e-9
+    assert result.metadata_warning and sector_state(result,day)=="review"
+    assert set(result.publications.values())=={"provisional"}
+
+
+def test_operational_srg_uses_extended_read_timeout(monkeypatch):
+    from datetime import datetime, timezone
+    from gasops_app import entsog
+    kwargs={}
+    def capture(*args,**kw):
+        kwargs.update(kw)
+    monkeypatch.setattr(entsog,"retrieve",capture)
+    day=date(2026,11,28)
+    entsog.load_range(None,day,day,now=datetime(2026,12,1,10,tzinfo=timezone.utc))
+    assert kwargs["timeout"]==(5,65)
+    assert kwargs["attempts"]==1
+
+
+def test_point_and_interruption_read_timeouts(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    import pytest
+    from gasops_app import italian_network_sources as sources, italian_network_events as events
+    from gasops_app.public_data import SourceUnavailable
+    calls=[]
+    def capture(*args,**kw):
+        calls.append(kw["timeout"])
+        raise SourceUnavailable("fixture",code="timeout")
+    monkeypatch.setattr(sources,"retrieve",capture)
+    monkeypatch.setattr(events,"retrieve",capture)
+    binding=SimpleNamespace(point_direction=p.TARVISIO,infrastructure_id="INET_BP_89",
+                            operator_id="IT-TSO-0001",external_id="ITP-00040",direction="entry")
+    day=date(2026,11,28)
+    with pytest.raises(SourceUnavailable):
+        sources.load_point(None,binding,day,day,now=datetime(2026,12,1,10,tzinfo=timezone.utc))
+    with pytest.raises(SourceUnavailable):
+        events.load_interruptions(None,binding,day,day)
+    assert calls==[(5,65),(5,65)]
