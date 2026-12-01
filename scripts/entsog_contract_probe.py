@@ -74,12 +74,13 @@ def summarize(body, endpoint):
     return result
 
 
-def probe(label, endpoint, params):
+def probe(label, endpoint, params, *, timeout=20):
     url = BASE+endpoint+"?"+urlencode(params,quote_via=quote)
-    result = {"case": label, "url": url, "started_at": datetime.now(timezone.utc).isoformat()}
+    result = {"case": label, "url": url, "started_at": datetime.now(timezone.utc).isoformat(),
+              "timeout_seconds":timeout}
     try:
         with urlopen(Request(url, headers={"Accept": "application/json",
-                     "User-Agent": "GasOps-public-contract-probe/1.0"}), timeout=20) as response:
+                     "User-Agent": "GasOps-public-contract-probe/1.0"}), timeout=timeout) as response:
             result["http_status"] = response.status
             result["retry_after_present"] = bool(response.headers.get("Retry-After"))
             body = response.read(MAX_BYTES+1)
@@ -111,17 +112,24 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--day",type=date.fromisoformat)
     parser.add_argument("--output",type=Path,default=Path("igor-entsog-contract-probe.json"))
+    parser.add_argument("--timeout",type=int,default=20,choices=(20,35,65))
+    parser.add_argument("--case",action="append",help="Run only named cases (repeatable)")
     args=parser.parse_args()
     local=datetime.now(ZoneInfo("Europe/Rome"))
     closed=local.date()-timedelta(days=1 if local.hour>=6 else 2)
     day=args.day or closed-timedelta(days=2)
     if day>closed-timedelta(days=1):
         parser.error("Choose a gas day at least one day before the last closed day.")
+    selected=cases(day)
+    if args.case:
+        names=set(args.case)
+        if names-{label for label,_,_ in selected}:parser.error("Unknown case name.")
+        selected=[case for case in selected if case[0] in names]
     results={}
     transport_streak=0
     stopped=None
-    for label, endpoint, params in cases(day):
-        item=probe(label,endpoint,params)
+    for label, endpoint, params in selected:
+        item=probe(label,endpoint,params,timeout=args.timeout)
         results[label]=item
         print(label, item.get("http_status"),item.get("received"),item.get("meta"),flush=True)
         transport_streak=transport_streak+1 if item.get("transport_error") else 0
@@ -133,7 +141,7 @@ def main():
             break
         time.sleep(2)
     report={"version":2,"stopped_reason":stopped,"gas_day":str(day),"completed_at":datetime.now(timezone.utc).isoformat(),
-            "requests":list(results.values()),"planned":len(cases(day)),
+            "requests":list(results.values()),"planned":len(selected),
             "attempted":len(results),"http_responses":sum("http_status" in r for r in results.values()),
             "comparisons":[compare(results,"tarvisio_cet","tarvisio_wet"),
                            compare(results,"srg_cet","srg_wet")],
