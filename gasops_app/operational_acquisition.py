@@ -244,7 +244,8 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                     throttled.add(family)
                     continue
         batch=tuple(batch)
-        good = count = 0
+        good = count = empty_count = 0
+        batch_failure = {"reason_code":None,"http_status":None}
         started = monotonic()
         partial = False
         for _,key,binding,_,_,refresh in batch:
@@ -310,6 +311,10 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                 fields=acquisition_diagnostic_fields(error)
                 ok = False
             good += ok
+            empty_count += int(ok and no_observation)
+            if not ok:
+                # Preserve a failed request across subsequent successful points.
+                batch_failure = dict(fields)
             response_partial |= ok and len(observed)<=(last-first).days
             partial |= response_partial
             finished=clock()
@@ -355,15 +360,16 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                                             "unresolved_failed_days":unresolved,"last_success":at}
             if last.isoformat()>=health.get(source,{}).get("last",""):
                 health[source] = {"first":str(first),"last":str(last),"at":at,"valid":good,"expected":len(batch),
-                                  "attempted":count,"failed":good<count,"partial":partial or count<len(batch),**fields}
+                                  "attempted":count,"failed":good<count,"partial":partial or count<len(batch),**batch_failure}
                 if source in ("srg","network"):
                     from collections import Counter
                     health[source]["publication_counts"]=dict(Counter(
                         publication_attempts.get(k,{}).get(str(day),"unverified")
                         for k in (["srg"] if source=="srg" else [b.point_direction for b in verified_bindings(network)])
                         for day in _days(first,last)))
-                health[source].update(no_observation=no_observation,duration_seconds=round(monotonic()-started,2),
-                    outcome="failed" if good<count else "no_observation" if no_observation else
+                all_empty = count==len(batch) and empty_count==count
+                health[source].update(no_observation=all_empty,duration_seconds=round(monotonic()-started,2),
+                    outcome="failed" if good<count else "no_observation" if all_empty else
                             "partial" if health[source]["partial"] else "acquired")
             extra={k:saved[k] for k in ("agsi_recovery","agsi_flow_revisions","agsi_revision_targets")
                    if source=="agsi" and k in saved}
