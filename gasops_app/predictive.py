@@ -161,6 +161,8 @@ def evaluate(frame,external=(),horizon=1,reference=None):
     if len(train)>=MIN_TRAIN and point[["weekly",*multi]].notna().all(axis=None):
         forecast={"origin":ref.date().isoformat(),"target":(ref+pd.Timedelta(horizon, unit="D")).date().isoformat(),
                   "train_target_end":(train.index.max()+pd.Timedelta(horizon, unit="D")).date().isoformat(),
+                  "train_target_first":(train.index.min()+pd.Timedelta(horizon, unit="D")).date().isoformat(),
+                  "train_n":len(train),
                   "weekly":float(point["weekly"].iloc[0]),"autoregressive":_fit(train,point,ar),
                   "multivariate":_fit(train,point,multi)}
         forecast.update(_bayes(train,point,ar,multi))
