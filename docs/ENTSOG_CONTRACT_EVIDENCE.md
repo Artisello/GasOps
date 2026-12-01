@@ -18,3 +18,11 @@
 5. Keep original status and missingness; no promotion of provisional data or relaxed balance qualification from this diagnostic.
 
 No production data, cache or credentials are changed by the probe. Do not bypass provider rate limits or access policies.
+
+## Follow-up evidence and production fix
+
+- Browser offset=1 for Tarvisio 28 November: returned the identical single record with meta.count=1 and meta.total=1 (offset=0 had total=2). This confirms a repeated record and changing total for this query, not complete revision history.
+- Browser Tarvisio 14 November: zero, Provisional, update 15 November 11:10:29 CET. Age alone is not evidence of confirmation.
+- Browser SRG 28 November: count=3, total=6, all three distinct expected sectors with Provisional status. Distribution 1206518609, industry 315381021, thermal 536534435 kWh/d; sum 2058.434065 GWh/d. Numeric coverage 3/3, confirmed 0/3.
+- User reports roughly 40 seconds browser latency. CI run 46616754036, job 142535742099: extended 65-second diagnostic returned HTTP 200 for Tarvisio (about 29 seconds; one record) and SRG (about 36 seconds excluding pacing; three records). The previous 20-second timeout was insufficient for these observed latencies. Cloud access is possible; no IP restriction established.
+- Production SRG range/month, network point/catalog and interruption loaders now retain a 5-second connect timeout and use a 65-second read timeout, one attempt, existing request size and cache policies unchanged. This is a per-read timeout, not an end-to-end guarantee. No relaxation of publication or pagination qualification. Wider operational windows, other point directions and interruption availability remain to be verified on the deployment.
