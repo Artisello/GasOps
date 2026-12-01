@@ -100,3 +100,15 @@ def test_srg_diagnostics_in_lab_only_on_request(monkeypatch):
     assert not app.exception and not calls
     app.checkbox(key="predictive_srg_readout").check().run()
     assert not app.exception and calls==[True]
+
+
+def test_forecast_reports_actual_training_sample_with_short_covariate():
+    frame=fixture(900)
+    full=evaluate(frame,[],1)["forecast"]
+    cov=Covariate("HDD",frame.demand_gwh.tail(150),"C","IT","fixture","test")
+    short=evaluate(frame,[cov],1)["forecast"]
+    assert full and short
+    assert full["train_n"]>730
+    assert 45<=short["train_n"]<=150
+    assert short["train_target_first"]>full["train_target_first"]
+    assert short["train_target_end"]==full["train_target_end"]
