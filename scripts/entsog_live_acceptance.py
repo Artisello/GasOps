@@ -20,7 +20,7 @@ from gasops_app.italian_network_sources import load_catalog, load_point
 from gasops_app.italian_network_events import load_interruptions
 from gasops_app.models import utc_now
 from gasops_app.operational_acquisition import _verified
-from gasops_app.public_data import SourceUnavailable, acquisition_diagnostic_fields
+from gasops_app.public_data import SourceUnavailable, acquisition_diagnostic_fields, refresh_diagnostic_fields
 from gasops_app.store import Store
 
 STOP_HTTP={401,403,429,503}
@@ -58,6 +58,12 @@ def acceptance(store, network, day, *, sha, clock=utc_now, pause=sleep, elapsed=
             "event_complete":sum(r["complete"] for r in events.values()),
             "srg_numeric":report["srg"]["numeric"],"srg_expected":len(FIELDS),
             "srg_confirmed":report["srg"]["confirmed"],"srg_qualified":report["srg"]["qualified"]}
+        groups={"border_entry":[b for b in bindings if b.external_id.startswith("ITP-") and b.direction=="entry"],
+                "border_exit":[b for b in bindings if b.external_id.startswith("ITP-") and b.direction=="exit"],
+                "lng_entry":[b for b in bindings if b.external_id.startswith("LNG-") and b.direction=="entry"]}
+        report["summary"]["groups"]={name:{"expected":len(group),
+            "numeric":sum(points[b.point_direction]["numeric"] for b in group),
+            "qualified":sum(points[b.point_direction]["qualified"] for b in group)} for name,group in groups.items()}
         checkpoint(report)
     def call(row, loader, project):
         nonlocal streak
@@ -120,7 +126,7 @@ def acceptance(store, network, day, *, sha, clock=utc_now, pause=sleep, elapsed=
             confirmed=bool(r and classify(r.indicator,r.publication_status)=="confirmed"
                            and _chronology(day,r.retrieved_at,r.observed_at))
             state=point_state(result,day)
-            return {"numeric":numeric,"confirmed":confirmed,"qualified":state=="confirmed",
+            return {"numeric":numeric,"confirmed":confirmed,"qualified":numeric and confirmed and state=="confirmed",
                     "revision_scope_complete":not result.partial and not result.failed,
                     "state":state,"value_gwh_d":str(r.value) if r else None,
                     "publication_status":r.publication_status if r else None,
@@ -138,7 +144,8 @@ def acceptance(store, network, day, *, sha, clock=utc_now, pause=sleep, elapsed=
             return {"complete":row["state"]=="complete","state":row["state"],
                     "acquired_at":result["acquired"].isoformat(),"received_records":result["received_records"],
                     "reported_total":result["reported_total"],"cached":result["cached"],
-                    "failed":result["failed"],"partial":result["partial"]}
+                    "failed":result["failed"],"partial":result["partial"],
+                    **(refresh_diagnostic_fields(result) if result["failed"] else {})}
         call(events[key],lambda:load_interruptions(store,b,day,day,refresh=True),event)
     report["completed_at"]=clock().isoformat()
     report["elapsed_seconds"]=round(elapsed()-started,3)
