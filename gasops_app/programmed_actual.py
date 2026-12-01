@@ -40,7 +40,8 @@ def _evidence(o):
 PRELIMINARY_LIMITATION=("Confronto descrittivo delle edizioni restituite nella stessa copia, "
     "anche provvisorie o parziali. Non è un confronto qualificato: una pagina mancante "
     "può contenere rettifiche. Un programma aggiornato oltre il cutoff non rappresenta "
-    "necessariamente il programma iniziale. Nessuna soglia, allarme o settlement.")
+    "necessariamente il programma iniziale. Una copia massiva solo-flusso non sostituisce la coppia originale. "
+    "Nessuna soglia, allarme o settlement.")
 
 
 def _cell(records,indicator,day,now,ttl,*,preliminary=False):
@@ -116,6 +117,38 @@ def _preliminary(binding,latest,indicator,day,now,ttl,*,failed=False):
             "flags":sorted(flags),"evidence":evidence}
 
 
+def _preliminary_copies(binding,copies,latest,day,now,ttl):
+    """A flow-only bootstrap cannot attest a missing programme publication.
+
+    Select the newest detailed edition only if all newer/tied bulk editions
+    agree with its physical flow. Never resurrect an older detailed edition
+    when a newer detailed copy is incomplete, and never stitch cells.
+    """
+    def bulk(s):
+        return (getattr(s,"acquisition_mode","")=="bulk_flow_documentary"
+                and "bulk_flow_only" in getattr(s,"partial_reasons",())
+                and all(o.indicator=="Physical Flow" for o in s.records))
+    if not latest or not all(bulk(s) for s in latest):
+        return latest,False
+    detailed=[s for s in copies if not bulk(s)]
+    if not detailed:return latest,False
+    acquired=max(s.acquired for s in detailed)
+    selected=[s for s in detailed if s.acquired==acquired]
+    start,stop=gas_day_bounds(day)
+    def signature(s):
+        records=[o for o in s.records if o.point_direction==binding.point_direction
+                 and o.infrastructure_id==binding.infrastructure_id and o.mapping_confidence=="confirmed"]
+        value,evidence,reason=_cell(records,"Physical Flow",day,now,ttl,preliminary=True)
+        if reason:return None
+        return value,tuple(sorted({(e["published"],e["publication_class"],e["source_id"]) for e in evidence}))
+    reference=signature(selected[0])
+    if reference is None or any(signature(s)!=reference for s in selected):
+        return latest,False
+    newer=[s for s in copies if bulk(s) and s.acquired>=acquired]
+    if any(s.failed or signature(s)!=reference for s in newer):return latest,False
+    return selected,True
+
+
 def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,deviation_pct=30):
     """Only existing merged and identity-validated observations; no I/O."""
     if now.utcoffset() is None:raise ValueError("Timestamp con fuso richiesto")
@@ -173,8 +206,15 @@ def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,de
                     magnitude=abs(pct)
                     row.update(delta_pct=str(pct),state="high" if magnitude>=red else "watch" if magnitude>=red/2 else "normal",
                                reason="soglia_superata" if magnitude>=red/2 else "entro_soglia")
-            row["preliminary"]=(_preliminary(b,latest,indicator,day,now,ttl,failed=point in failures)
+            preliminary_copies,bulk_verified=_preliminary_copies(b,copies,latest,day,now,ttl)
+            row["preliminary"]=(_preliminary(b,preliminary_copies,indicator,day,now,ttl,failed=point in failures)
                                 if row["delta_gwh_d"] is None else None)
+            preliminary=row["preliminary"]
+            if preliminary and preliminary["available"]:
+                preliminary["copy_acquired_at"]=preliminary_copies[0].acquired.isoformat()
+                if bulk_verified:
+                    preliminary["flags"]=sorted(set(preliminary["flags"])|{"copia_massiva_coerente"})
+                    preliminary["bulk_checked_at"]=latest[0].acquired.isoformat()
             rows.append(row)
     order={"high":0,"watch":1,"unknown":2,"normal":3}
     rows.sort(key=lambda r:(order[r["state"]],r["point_direction"],r["basis"]))
