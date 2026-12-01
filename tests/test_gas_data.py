@@ -336,3 +336,67 @@ def test_cached_full_page_uses_same_completeness_as_live(network,tmp_path,monkey
     snapshots,_,_,_=g.cached_sources(store,network,NOW,DAY,DAY)
     assert len(snapshots)==1 and snapshots[0].partial is partial
     assert snapshots[0].records[0].value==2
+
+def test_cache_partial_windows_do_not_hide_older_valid_flow(network,tmp_path,monkeypatch):
+    from gasops_app.italian_network import merge_observations
+    monkeypatch.setattr(requests,"get",lambda *a,**kw:pytest.fail("Unexpected network request"))
+    store=Store(tmp_path/"cache.sqlite3")
+    b=next(b for b in network.bindings_for("INET_BP_65","ENTSOG") if b.direction=="entry")
+    def put(first,last,record_day,value,age):
+        start,stop=gas_day_bounds(record_day)
+        row={"operatorKey":b.operator_id,"pointKey":b.external_id,"directionKey":b.direction,
+             "indicator":"Physical Flow","periodType":"day","unit":"kWh/d","value":value,
+             "periodFrom":start.isoformat(),"periodTo":stop.isoformat(),"flowStatus":"Provisional"}
+        store.cache(f"italian-map-ops-v1:{b.point_direction}:{first}:{last}:0",
+                    (NOW-timedelta(minutes=age)).isoformat(),
+                    json.dumps({"operationaldatas":[row],"meta":{"count":1,"total":2,"offset":0}}))
+    put(DAY,DAY,DAY,0,180)
+    put(DAY-timedelta(days=1),DAY,DAY-timedelta(days=1),1000000,120)
+    put(DAY-timedelta(days=2),DAY,DAY-timedelta(days=2),2000000,60)
+    # Both newer requested windows cover DAY but contain no observation for it.
+    audit={}
+    snapshots,_,_,_=g.cached_sources(store,network,NOW,DAY,DAY,network_audit=audit)
+    rows=[o for o in merge_observations(snapshots) if o.gas_day==DAY]
+    assert len(rows)==1 and rows[0].value==0
+    assert rows[0].publication_status=="Provisional"
+    assert rows[0].retrieved_at==NOW-timedelta(minutes=180)
+    assert audit[b.point_direction]["parsed_pages"]==3
+    assert all(s.partial for s in snapshots)
+    report=g.entsog_cache_audit({"first":DAY,"last":DAY,"snapshots":snapshots,"entsog_cache_audit":audit},
+        network,{"attempts":{b.point_direction:{str(DAY):[NOW.isoformat(),True,True]}}},DAY,NOW)
+    row=next(r for r in report["points"] if r["point_direction"]==b.point_direction)
+    assert row["projected_days"]==row["journal_observed_days"]==[str(DAY)]
+    assert row["journal_observed_not_projected"]==[]
+
+
+def test_cache_audit_distinguishes_unreadable_payload_and_journal_success(network,tmp_path,monkeypatch):
+    store=Store(tmp_path/"cache.sqlite3")
+    b=next(b for b in network.bindings_for("INET_BP_65","ENTSOG") if b.direction=="entry")
+    key=f"italian-map-ops-v1:{b.point_direction}:{DAY}:{DAY}:0"
+    store.cache(key,NOW.isoformat(),"not valid JSON")
+    audit={}
+    snapshots,_,_,_=g.cached_sources(store,network,NOW,DAY,DAY,network_audit=audit)
+    assert audit[b.point_direction]["invalid_pages"]==1 and not snapshots
+    report=g.entsog_cache_audit({"first":DAY,"last":DAY,"snapshots":snapshots,"entsog_cache_audit":audit},
+        network,{"attempts":{b.point_direction:{str(DAY):[NOW.isoformat(),True,True]}}},DAY,NOW)
+    row=next(r for r in report["points"] if r["point_direction"]==b.point_direction)
+    assert row["journal_observed_not_projected"]==[str(DAY)]
+    assert report["journal_observed_not_projected"]==1
+    assert report["projected"]==0
+
+
+def test_cache_exact_day_recovery_can_read_fourteen_pages_per_point(network,tmp_path):
+    store=Store(tmp_path/"cache.sqlite3")
+    b=next(b for b in network.bindings_for("INET_BP_65","ENTSOG") if b.direction=="entry")
+    for i in range(14):
+        d=DAY-timedelta(days=i)
+        start,stop=gas_day_bounds(d)
+        row={"operatorKey":b.operator_id,"pointKey":b.external_id,"directionKey":b.direction,
+             "indicator":"Physical Flow","periodType":"day","unit":"kWh/d","value":0,
+             "periodFrom":start.isoformat(),"periodTo":stop.isoformat(),"flowStatus":"Provisional"}
+        store.cache(f"italian-map-ops-v1:{b.point_direction}:{d}:{d}:0",NOW.isoformat(),
+                    json.dumps({"operationaldatas":[row],"meta":{"count":1,"total":2,"offset":0}}))
+    audit={}
+    snapshots,_,_,_=g.cached_sources(store,network,NOW,DAY-timedelta(days=13),DAY,network_audit=audit)
+    assert len(snapshots)==14 and audit[b.point_direction]["parsed_pages"]==14
+    assert audit[b.point_direction]["bytes_read"]<=3*g.MAX_CACHE_BYTES//4//16
