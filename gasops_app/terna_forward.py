@@ -139,9 +139,13 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None,wi
         if not isinstance(raw,list):
             raise SourceSchemaError("Array previsioni Terna non riconosciuto",code="schema_missing_field")
     ev["received"]=len(raw)
-    if not raw or len(raw)>24000:
-        ev["schema"]="empty_array" if not raw else "array_too_large"
-        raise SourceSchemaError("Previsioni Terna assenti o oltre limite")
+    if not raw:
+        ev["schema"]="empty_array"
+        ev["availability"]="no_rows_returned"
+        raise SourceSchemaError("Nessuna previsione restituita per la richiesta",code="no_observation")
+    if len(raw)>24000:
+        ev["schema"]="array_too_large"
+        raise SourceSchemaError("Previsioni Terna oltre limite")
     ev["schema"]=schema
     ev["missing_fields"]={k:0 for k in required}
     ev["minute_counts"]={str(i):0 for i in (0,15,30,45)}
@@ -218,16 +222,21 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None,wi
     for key in civil_invalid:civil.pop(key,None)
     # Civil-day coverage is a separate diagnostic: never an operational row.
     ev["civil_days"]=[]
+    # A subhour observation anywhere in the bounded response establishes
+    # a minimum cadence for this edition. Never downgrade a sparse day.
+    response_minutes=15 if any(t.astimezone(ROME).minute for t in civil_times|seen_times) else 60
+    ev["response_minutes"]=response_minutes if civil_times or seen_times else None
     for i in range((last-first).days+2):
         d=first+timedelta(days=i)
         a=datetime.combine(d,time.min,ROME).astimezone(timezone.utc)
         b=datetime.combine(d+timedelta(days=1),time.min,ROME).astimezone(timezone.utc)
-        minutes=15 if any(t.astimezone(ROME).minute for t in civil_times if a<=t<b) else 60
+        minutes=response_minutes
         slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
         counts={z:sum((t,z) in civil for t in slots) for z in sorted(REQUIRED)}
         complete=all(n==len(slots) for n in counts.values())
         ev["civil_days"].append({"day":str(d),"minutes":minutes,"expected_slots_per_zone":len(slots),
-            "valid_slots_by_zone":counts,"complete":complete})
+            "valid_slots_by_zone":counts,"complete":complete,
+            "coverage_state":"complete" if complete else "not_returned" if not any(counts.values()) else "partial"})
         if civil_preview is not None and kind=="load" and first<=d<=last and complete:
             # Separate local preview, never a gas-day archive entry. Require
             # an unambiguous cadence and a clean response (except window rows).
@@ -239,7 +248,7 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None,wi
     for day in pd.date_range(first,last):
         d=day.date()
         a,b=_start(d),_start(d+timedelta(days=1))
-        minutes=15 if any(t.astimezone(ROME).minute for t in seen_times if a<=t<b) else 60
+        minutes=response_minutes
         slots=pd.date_range(a,b,freq=f"{minutes}min",inclusive="left")
         in_day={t for t,z in hourly if a<=t<b}
         by_zone={z:sum((t,z) in hourly for t in slots) for z in sorted(REQUIRED)}
@@ -251,11 +260,15 @@ def parse(payload,kind,first,last,acquired,*,evidence=None,civil_preview=None,wi
                   "next_civil_day_slots_per_zone":len(suffix),
                   "same_civil_day_valid_by_zone":{z:sum((t,z) in hourly for t in prefix) for z in sorted(REQUIRED)},
                   "next_civil_day_valid_by_zone":{z:sum((t,z) in hourly for t in suffix) for z in sorted(REQUIRED)}}
+        coverage["coverage_state"]=("not_returned" if not any(by_zone.values()) else
+            "missing_next_civil_tail" if all(v==len(prefix) for v in coverage["same_civil_day_valid_by_zone"].values()) and
+            not any(coverage["next_civil_day_valid_by_zone"].values()) else "partial")
         ev["days"].append(coverage)
         if in_day!=set(slots) or any(n!=len(slots) for n in by_zone.values()):continue
         val=sum(hourly[t,z] for t in slots for z in REQUIRED)*minutes/60000
         out.append({"day":d.isoformat(),"metric":kind,"gwh":float(val),"slots":len(slots),"minutes":minutes})
         coverage["complete"]=True
+        coverage["coverage_state"]="complete"
     return out
 
 
