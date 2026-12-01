@@ -44,3 +44,16 @@ def test_inconsistent_capture_rejected(defect):
     elif defect=="certification":payload["operational_certification"]=True
     if defect!="digest":payload["capture_digest"]=digest({k:v for k,v in payload.items() if k!="capture_digest"})
     with pytest.raises(ValueError):audit(payload,NOW)
+
+
+def test_full_numeric_grid_does_not_promote_qualification():
+    payload=fixture()
+    cache=payload["cache_audit"]
+    for row in cache["points"]:
+        row["projected_days"]=row["missing_projected_days"]
+        row["missing_projected_days"]=[]
+    cache["projected"]=224
+    payload["capture_digest"]=digest({k:v for k,v in payload.items() if k!="capture_digest"})
+    result=audit(payload,NOW)
+    assert result["entsog_cache"]["full_14_day_numeric_grid"]
+    assert result["balance"]["qualified"]==0 and not result["operational_certification"]
