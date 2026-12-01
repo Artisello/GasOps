@@ -230,7 +230,9 @@ def build(bundle,now):
                    "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
                   for d,v in series.tail(28).items()]
     return {**report,"available":True,"model":selected,"last_observed":last.date().isoformat(),
-            "selection_scores":scores,"selection_n":len(selection),"calibration_start":split.date().isoformat(),
+            "selection_scores":scores,"selection_n":len(selection),
+            "calibration_scores":{m:_score(calibration,m) for m in models},
+            "calibration_start":split.date().isoformat(),
             "calibration_paths":len(calibration),"points":points,"history":history_rows,"risk":risk,
             "provisional_inputs":sum("publication_confirmed" not in flags.get(d.date().isoformat(),[]) for d in observed.index),
             "limitation":"Retrospective latest observed SRG series, not verified historical vintages or national demand."}
