@@ -24,7 +24,7 @@ CONTEXT="assistant_context_v1"
 HISTORY_LIMIT=12
 STARTERS=(
     ("Consumi","Come è cambiata la domanda di gas nell’ultimo periodo?"),
-    ("Previsioni","Qual è la prossima previsione della domanda di gas?"),
+    ("Previsioni SRG","Qual è la prossima previsione dei prelievi SRG?"),
     ("Stress +10%","Simula uno scenario in cui la domanda aumenta del 10%."),
 )
 
@@ -337,6 +337,10 @@ def _report(report:Run,selection,*,fresh=False):
         st.markdown("**Report di calcolo (senza AI)**")
         if not report.results:
             st.text(report.summary or "Nessun risultato disponibile.")
+    from .assistant_srg import KEY as SRG_KEY, DIRECT as SRG_DIRECT, lines as srg_lines
+    if SRG_KEY in report.assumptions and not report.assumptions.get(SRG_DIRECT):
+        with st.expander("Previsione giornaliera SRG e rischio domanda · calcolo locale"):
+            for line in srg_lines(report.assumptions[SRG_KEY],compact=True):st.text(line)
     if "assistant_comparison" in report.assumptions:
         rows=report.assumptions["assistant_comparison"]
         if rows:
