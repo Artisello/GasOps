@@ -84,7 +84,7 @@ def audit(row):
                 "net_withdrawal_gwh_d":_json_number(n),
                 "calculated_net_gwh_d":_json_number(computed),
                 "residual_gwh_d":_json_number(residual),
-                "residual_decimal_gwh_d":str(residual) if residual is not None and not invalid else None,
+                "residual_decimal_gwh_d":str(residual.normalize()) if residual is not None and not invalid else None,
                 "mixed_grid_assessment":mixed,
                 "mixed_grid_conditional_bound_gwh_d":float(MIXED_BOUND),
                 "absolute_residual_gwh_d":_json_number(abs(residual)) if residual is not None else None,
