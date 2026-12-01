@@ -1,0 +1,91 @@
+"""Local readout of the exact SRG forecast used in Panoramica.
+
+Derived public-data output, never a new remote inference or a national/price
+risk estimate. The full briefing keeps this annex outside the LLM payload.
+"""
+from datetime import datetime
+from math import fsum
+import re
+import sqlite3
+
+from .italiano import numero
+from .models import Kind,Origin,Run
+
+KEY="assistant_srg_forecast_v1"
+DIRECT="assistant_srg_readout"
+QUESTION="Qual è la prossima previsione dei prelievi SRG?"
+LIMIT=("Perimetro: prelievi SRG, non consumi nazionali. Rischio volumetrico a sette giorni, "
+       "non deficit fisico, VaR monetario o settlement. Backtest retrospettivo su dati revisionabili.")
+
+# Intentionally narrow readout commands. Explicit dates, other horizons,
+# hypothetical shocks, financial risk and mixed questions retain their routes.
+def intent(question):
+    text=re.sub(r"\s+"," ",question.casefold().strip().rstrip("?.!"))
+    return text==QUESTION.casefold().rstrip("?") or bool(re.fullmatch(
+        r"(?:mostra(?:mi)? |dammi |qual è (?:il |la )?)?"
+        r"(?:prevision[ei](?: del | dei | di | )?(?:fabbisogno gas |prelievi |domanda |domanda gas )?"
+        r"|forecast(?:ing)? |monte carlo |var(?: e cvar)? |cvar |rischio (?:domanda |volumetrico )?)"
+        r"(?:srg|della panoramica)(?: (?:dei |del )?prossimi 7 giorni)?",text))
+
+
+def capture(store,now):
+    from .operational_demand_forecast_page import current_report
+    try:
+        return current_report(store,now)
+    except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError,ArithmeticError,sqlite3.Error):
+        return {"available":False,"reason":"Previsione SRG non disponibile nella cache; nessun valore sostitutivo."}
+
+
+def lines(data,*,compact=False):
+    if not data.get("available"):
+        return ["Previsione SRG: "+data.get("reason","Non disponibile.")+
+                (" · "+str(data["observed_days"])+" giorni validi." if "observed_days" in data else "")]
+    pts=data["points"]
+    risk=data["risk"]
+    fmt=lambda v:numero(v,1)
+    output=["Previsione prelievi SRG · "+pts[0]["day"]+" – "+pts[-1]["day"]+" · "+data["model"]+".",
+            "Input del modello: "+data["model_training_first"]+" – "+data["model_training_last"]+
+            " · "+str(data["model_training_days"])+" giorni validi; storico disponibile: "+
+            str(data["observed_days"])+" giorni, "+str(data["provisional_inputs"])+" non confermati.",
+            "Fonte ENTSOG · acquisizione "+data["source_acquired"]+
+            (" · aggiornamento fallito, copia conservata." if data["refresh_failed"] else "."),
+            "Totale stimato dei sette giorni: "+fmt(fsum(p["estimate"] for p in pts))+" GWh."]
+    for p in (pts[:1] if compact else pts):
+        label="Stima giorno chiuso senza osservazione" if p["period_state"]=="closed_unobserved" else "Previsione"
+        output.append(label+" "+p["day"]+": "+fmt(p["estimate"])+" GWh/d.")
+    if risk["available"]:
+        lo,hi=risk["p80_total_gwh"]
+        conditioning=risk.get("conditioning",{})
+        output.append("Monte Carlo: "+str(risk["simulations"])+" estrazioni da "+str(risk["calibration_paths"])+
+                      " percorsi storici · "+str(risk["nonoverlapping_paths"])+" finestre non sovrapposte · "+
+                      ("campione stagionale" if conditioning.get("method")=="seasonal_calendar" else "campione complessivo")+
+                      ". Intervallo empirico P10–P90 del totale: "+fmt(lo)+"–"+fmt(hi)+" GWh.")
+        for level in ("90","95","99"):
+            t=risk["tails"][level]
+            if t["available"] and t["var"] is not None and t["cvar"] is not None:
+                output.append("VaR "+level+"%: "+fmt(t["var"])+" GWh; CVaR "+level+"%: "+fmt(t["cvar"])+" GWh · esplorativi.")
+            else:
+                output.append("VaR/CVaR "+level+"%: non disponibili (supporto storico insufficiente).")
+    else:
+        output.append("Monte Carlo e VaR/CVaR non disponibili: "+risk.get("reason","Campione insufficiente."))
+    back=risk.get("backtest",{})
+    if back:
+        coverage=back.get("interval80_coverage")
+        output.append("Replay rischio: "+str(back["windows"])+" settimane valutate · copertura 80%: "+
+                      ("N/D" if coverage is None else fmt(coverage*100)+"%")+
+                      " · "+("campione insufficiente" if back["interval_status"]=="insufficient_evaluation_support"
+                              else "diagnostica descrittiva")+".")
+    output.append(LIMIT+" Nessuna probabilità calibrata o certificazione statistica.")
+    return output
+
+
+def report(question,store,now):
+    data=capture(store,now)
+    acquired=datetime.fromisoformat(data["source_acquired"]) if data.get("source_acquired") else now
+    return Run(question=question,source=Origin(name="ENTSOG · prelievi SRG / previsione locale",
+        kind=Kind.FORECAST,grain="daily",fields=(),description=LIMIT,retrieved_at=acquired,
+        latest_period=data.get("last_observed"),refresh_failed=data.get("refresh_failed",False),
+        cached=bool(data.get("source_acquired"))),
+        input_sha256=data.get("source_fingerprint",""),started_at=now,finished_at=now,
+        assumptions={KEY:data,DIRECT:True,"ai_mode_reason":"Risultati locali condivisi con Panoramica · nessuna chiamata al modello"},
+        summary="\n".join(lines(data)))
