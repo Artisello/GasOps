@@ -66,10 +66,12 @@ def history(bundle,now):
     raw=bundle.rows
     flags={}
     for d,group in raw.groupby("period"):
-        if len(group)!=1:continue
-        flag=str(group.iloc[0]["source_flag"]).split()
         try:day=pd.Timestamp(d)
         except (ValueError,TypeError):continue
+        if len(group.drop_duplicates())!=1:
+            if day in series.index:series.loc[day]=np.nan
+            continue
+        flag=str(group.iloc[0]["source_flag"]).split()
         acquired=srg_acquired(" ".join(flag),None,now)
         if ("versioni_in_conflitto" in flag or "aggregati_incompleti" in flag
             or acquired is None or day.date()>closed_gas_day(acquired)):
@@ -187,7 +189,7 @@ def build(bundle,now):
         risk={"available":True,"calibration_paths":len(calibration),"simulations":SIMULATIONS,"seed":SEED,
               "loss_definition":risk["loss_definition"],"tails":tails,
               "p80_total_gwh":[float(x) for x in np.quantile(sample.sum(axis=1),[.1,.9])],
-              "probability_above_point":float(np.mean(losses>0)),
+              "scenario_frequency_above_point":float(np.mean(losses>0)),
               "overlapping_paths":True,"nonoverlapping_paths":len(nonoverlap),"calibrated_probability":False,
               "limitation":"Retrospective empirical scenario frequencies; revised labels, overlapping paths; not market shortfall or monetary VaR."}
     history_rows=[{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
