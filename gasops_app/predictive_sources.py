@@ -2,6 +2,7 @@
 from datetime import timedelta
 import pandas as pd
 from .predictive import Covariate,series_from_rows
+from .models import utc_now
 from .weather_gas import fetch
 from .weather import SOURCE as WEATHER
 from .entsog import SOURCE as ENTSOG
@@ -80,14 +81,14 @@ def historical_weather(store,frame,now,*,snapshot=None):
     for a,b in weather_windows(first,last):
         expected=pd.date_range(a,b,freq="D")
         piece=None
-        if snapshot and snapshot["acquired"]<=now:
+        if snapshot and snapshot["acquired"].utcoffset() is not None and snapshot["acquired"]<=now:
             candidate=snapshot["frame"].loc[str(a):str(b)]
             if candidate.index.equals(expected) and candidate["hdd"].notna().all():
                 piece=(candidate,snapshot["acquired"],snapshot["cached"],snapshot["failed"])
         if piece is None:
             piece=fetch(store,a,b,"era5")
         weather,at,cached,failed=piece
-        if at.utcoffset() is None or at>now or not weather.index.equals(expected):
+        if at.utcoffset() is None or at>max(now,utc_now()) or not weather.index.equals(expected):
             raise ValueError("Copertura o acquisizione meteo non valida.")
         chunks.append(piece)
     weather=pd.concat([p[0] for p in chunks])
