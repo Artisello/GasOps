@@ -18,7 +18,8 @@ from .forecast_calendar import seasonal_reference
 WINDOW=1096
 ANNUAL_MIN_DAYS=730
 ANNUAL_MIN_OBS=650
-ANNUAL_BACKTEST_DAYS=180
+ANNUAL_BACKTEST_DAYS=730
+ANNUAL_SELECTION_DAYS=90
 ANNUAL="Seasonal regression"
 HORIZON=7
 MIN_TRAIN=14
@@ -114,8 +115,9 @@ def _paths(series,models=None):
     """Same calendar, all seven outcomes present; no compressed-time lag."""
     models=models or _models(series)
     result=[]
-    # Only recent origins; the training prefix still contains the entire
-    # available history. Keep page computation bounded even at 36 months.
+    # At most two years of origins, each with a strictly earlier training
+    # prefix. The annual candidate still needs a complete seasonal cycle
+    # at each historical origin; no in-sample fitted residuals.
     replay_days=ANNUAL_BACKTEST_DAYS if ANNUAL in models else 365
     for i in range(max(MIN_TRAIN,len(series)-replay_days),len(series)-HORIZON+1):
         train=series.iloc[:i]
@@ -306,11 +308,17 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     candidates={m:_predict(series,dates,m) for m in models}
     if not np.isfinite(candidates[BASELINE]).all():
         return {**report,"reason":"Settimana di riferimento incompleta; nessuna imputazione."}
-    # Reserve the last 60% of the observed calendar (minimum 28 days)
-    # for calibration; eliminate selection paths overlapping these targets.
-    # A short history cannot promote a challenger or certify the tails.
-    split=last-timedelta(days=89 if ANNUAL in models else max(27,int(min(len(series),365)*.60)-1))
+    # For annual models, freeze selection on the first 90 calendar days
+    # of comparable replay origins. Only subsequent, disjoint target paths
+    # may enter calibration. This preserves older seasonal errors without
+    # selecting a model on outcomes later reused for risk calibration.
+    # Short exploratory histories retain their existing split.
     paths=_paths(series,models)
+    if ANNUAL in models:
+        split=(paths[0][0]+timedelta(days=ANNUAL_SELECTION_DAYS)
+               if paths else last+timedelta(days=1))
+    else:
+        split=last-timedelta(days=max(27,int(min(len(series),365)*.60)-1))
     selection=[r for r in paths if r[0]+timedelta(days=HORIZON-1)<split]
     calibration=[r for r in paths if r[0]>=split]
     scores={m:_score(selection,m) for m in candidates}
@@ -376,6 +384,15 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
             "selection_scores":scores,"selection_n":len(selection),
             "calibration_scores":{m:_score(calibration,m) for m in models},
             "calibration_start":split.date().isoformat(),
-            "calibration_paths":len(calibration),"points":points,"history":history_rows,"risk":risk,
+            "calibration_paths":len(calibration),
+            "replay_history":{"maximum_calendar_days":ANNUAL_BACKTEST_DAYS if ANNUAL in models else 365,
+                "selection_first":selection[0][0].date().isoformat() if selection else None,
+                "selection_last_target":(selection[-1][0]+timedelta(days=HORIZON-1)).date().isoformat() if selection else None,
+                "calibration_first":calibration[0][0].date().isoformat() if calibration else None,
+                "calibration_last_target":(calibration[-1][0]+timedelta(days=HORIZON-1)).date().isoformat() if calibration else None,
+                "calibration_nonoverlapping_paths":_nonoverlap(calibration),
+                "calibration_years":sorted({r[0].year for r in calibration}),
+                "selection_policy":"first_90_calendar_days_purged" if ANNUAL in models else "existing_recent_split"},
+            "points":points,"history":history_rows,"risk":risk,
             "provisional_inputs":sum("publication_confirmed" not in flags.get(d.date().isoformat(),[]) for d in observed.index),
             "limitation":"Retrospective latest observed SRG series, not verified historical vintages or national demand."}
