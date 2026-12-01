@@ -149,7 +149,9 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                          TTL[source] if targeted else
                          RETRY if (not ok or not observed) and (not automatic or day>=cutoff or recovering and not ok) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)
-                request=saved.get("request_attempts",{}).get(key,{})
+                request=saved.get("daily_request_failures",{}).get(key,{}).get(str(day),{})
+                if request.get("at")!=status[0]:
+                    request=saved.get("request_attempts",{}).get(key,{})
                 if not ok and request.get("at")==status[0]:
                     delay=max(delay,retry_delay(request,force=force))
                 if now-at>=delay or (source in ("srg","network") and day==closed and key in confirmation_keys):
@@ -331,6 +333,21 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                   "outcome":"failed" if not ok else "no_observation" if no_observation else "cached" if cached else
                             "partial" if response_partial else "acquired"}
             if task["last"]>=previous.get("last",""):saved_requests[key]=task
+            # The latest-window summary cannot represent a failure in an older
+            # window. Retain bounded, exact-day retry evidence independently.
+            daily_failures=saved.setdefault("daily_request_failures",{}).setdefault(key,{})
+            for day in _days(first,last):
+                day_key=str(day)
+                if ok:
+                    daily_failures.pop(day_key,None)
+                    continue
+                old=daily_failures.get(day_key,{})
+                same=(old.get("reason_code")==reason_code and old.get("http_status")==fields["http_status"])
+                daily_failures[day_key]={"at":at,"outcome":"failed",**fields,
+                    "failure_streak":min(8,old.get("failure_streak",0)+1) if same else 1}
+            if len(daily_failures)>180:
+                daily_failures=dict(sorted(daily_failures.items(),key=lambda item:(item[1]["at"],item[0]))[-180:])
+                saved["daily_request_failures"][key]=daily_failures
             if source in ("srg","network"):
                 states=publication_attempts.setdefault(key,{})
                 states.update(publication if ok else {day.isoformat():"refresh_failed" for day in _days(first,last)})
@@ -375,6 +392,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                    if source=="agsi" and k in saved}
             if source=="alsi" and "alsi_recovery" in saved:extra["alsi_recovery"]=saved["alsi_recovery"]
             checkpoint(store,at,replace=extra,attempts={key:attempts[key]},request_attempts={key:saved_requests[key]},
+                       daily_request_failures={key:daily_failures},
                        publication_attempts={key:publication_attempts[key]} if key in publication_attempts else {},
                        connections={source:health[source]},tally=(family,not ok))
     if event_tasks:
