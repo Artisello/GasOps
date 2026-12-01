@@ -106,3 +106,26 @@ def test_italian_storage_label_cannot_use_european_value():
         check("Riempimento degli stoccaggi italiani: 80%.",public)
     public["AGSI+"]={"status":"available","scope":"IT","values":{"fill_pct":80}}
     check("Riempimento degli stoccaggi italiani: 80%.",public)
+
+
+@pytest.mark.parametrize("kind",["forecast","estimated","simulation","synthetic"])
+def test_mixed_citations_cannot_promote_nonobserved_numeric_value(kind):
+    public={**GAS,"Fixture estimate":{"status":"available","kind":kind,
+            "grain":"giorno gas","values":{"demand_gwh":900}}}
+    refs=["src:"+src.DAILY,"src:Fixture estimate"]
+    with pytest.raises(InvalidSynthesis,match="consuntiva") as caught:
+        check("Consumo osservato: 900 GWh/d. PRIVATE_FIXTURE",public,refs=refs)
+    detail=caught.value.detail
+    assert detail["reason"]=="nonobserved_claim"
+    assert detail["nonobserved_kinds"]==[kind]
+    assert detail["observational_numeric_support"] is False
+    assert "PRIVATE_FIXTURE" not in str(detail)
+    check("Consumo osservato: 700 GWh/d. Stima: 900 GWh/d.",public,refs=refs)
+
+
+def test_same_number_at_wrong_frequency_does_not_support_observation():
+    public={src.MONTHLY:{"status":"available","grain":"mese","values":{"demand_gwh":900}},
+            "Fixture estimate":{"status":"available","kind":"forecast","grain":"giorno gas",
+                                "values":{"demand_gwh":900}}}
+    with pytest.raises(InvalidSynthesis,match="consuntiva"):
+        check("Consumo osservato: 900 GWh/d.",public)
