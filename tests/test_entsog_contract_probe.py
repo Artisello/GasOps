@@ -70,7 +70,7 @@ def test_probe_stops_after_two_transport_failures(monkeypatch,tmp_path):
     out=tmp_path/"probe.json"
     monkeypatch.setattr(sys,"argv",["probe","--day","2020-01-01","--output",str(out)])
     monkeypatch.setattr(p.time,"sleep",lambda _:None)
-    monkeypatch.setattr(p,"probe",lambda label,endpoint,params:{"case":label,"transport_error":"TimeoutError"})
+    monkeypatch.setattr(p,"probe",lambda label,endpoint,params,**kw:{"case":label,"transport_error":"TimeoutError"})
     p.main()
     report=json.loads(out.read_text())
     assert report["attempted"]==2 and report["planned"]==9
