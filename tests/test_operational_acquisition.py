@@ -582,3 +582,44 @@ def test_entsog_diagnostic_dimensions_are_independent(provider,monkeypatch,publi
     assert row["confirmed_publication_days"]==expected_confirmed
     assert row["revision_scope_complete_days"]==expected_scope
     assert row["qualified"]==int(expected_confirmed and expected_scope)
+
+
+def test_cold_network_acquisition_prioritizes_all_fifteen_visible_days():
+    network=load_network_assets()
+    tasks=ops.plan(network,{},NOW,sources=("network",))
+    n=len(verified_bindings(network))
+    visible=tasks[:n]
+    assert len(visible)==n and len({t[1] for t in visible})==n
+    assert all(t[3:5]==(DAY-timedelta(days=14),DAY) for t in visible)
+    assert all(t[4]<DAY-timedelta(days=14) for t in tasks[n:])
+    assert sum((b-a).days+1 for _,_,_,a,b,_ in tasks)==90*n
+
+
+def test_partial_network_cache_recovers_dashboard_gaps_before_deep_history():
+    network=load_network_assets()
+    keys=[b.point_direction for b in verified_bindings(network)]
+    saved={"attempts":{k:{str(DAY-timedelta(days=i)):[NOW.isoformat(),True,True]
+                         for i in range(7)} for k in keys}}
+    tasks=ops.plan(network,saved,NOW,sources=("network",))
+    assert all(t[3:5]==(DAY-timedelta(days=14),DAY-timedelta(days=7)) for t in tasks[:len(keys)])
+    assert all(t[4]<DAY-timedelta(days=14) for t in tasks[len(keys):])
+    assert not any(t[4]>=DAY-timedelta(days=6) for t in tasks)
+
+
+def test_event_recovery_does_not_interrupt_visible_flow_backfill(provider,monkeypatch):
+    from gasops_app import event_recovery
+    network,store,run=provider
+    b=verified_bindings(network)[0]
+    calls=[]
+    original=ops.load_point
+    def load(store,binding,first,last,**kw):
+        calls.append(("flow",first,last))
+        return original(store,binding,first,last,**kw)
+    monkeypatch.setattr(ops,"load_point",load)
+    monkeypatch.setattr(event_recovery,"execute",lambda *a,**kw:calls.append(("events",)) or set())
+    work=tuple(("network",b.point_direction,b,a,z,False) for a,z in (
+        (DAY-timedelta(days=6),DAY),(DAY-timedelta(days=14),DAY-timedelta(days=7)),
+        (DAY-timedelta(days=28),DAY-timedelta(days=15))))
+    ops.synchronize(store,network,work,NOW,clock=lambda:NOW,pause=0,
+                    event_tasks=(("interruptions:"+b.point_direction,b,DAY),))
+    assert [c[0] for c in calls]==["flow","flow","events","flow"]
