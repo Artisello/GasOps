@@ -27,7 +27,7 @@ def policy():
         baseline_min_days=st.session_state.get("system_baseline_min_days", 14))
 
 
-def header(status, *, include_metrics=True):
+def header(status, *, include_metrics=True, compact=False):
     st.session_state[SELECTED_DAY] = status.gas_day
     with st.container(key="system_status_header"):
         label, date_col, settings = st.columns([3, 1.2, .6], vertical_alignment="bottom")
@@ -38,7 +38,7 @@ def header(status, *, include_metrics=True):
                     +chip(data_status, "review" if status.source_status != "observed" else "ok")+'</div>')
             st.caption(f"{status.source_coverage.valid}/{status.source_coverage.expected} componenti · "
                        f"06:00–06:00 (ora italiana) · {status.hours} ore")
-            if status.snapshot_id:
+            if status.snapshot_id and not compact:
                 st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
             if status.acquisition_progress.get("in_progress"):
                 st.caption("Fotografia acquisita durante l’aggiornamento delle fonti.")
@@ -49,6 +49,8 @@ def header(status, *, include_metrics=True):
                 max_value=status.active_gas_day, min_value=status.active_gas_day.replace(year=2000, month=1, day=1),
                 key=DAY_KEY, format="DD/MM/YYYY", on_change=_remember_day)
         with settings, st.popover("Soglie", icon=":material/tune:", width="stretch"):
+            if compact and status.snapshot_id:
+                st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
             st.caption("Soglie per gli indicatori, non limiti ufficiali.")
             st.number_input("Utilizzo capacità · %", min_value=1, max_value=200, value=90, key="system_capacity_pct")
             st.number_input("Scarto mediana / soglia alta D−1 · %", min_value=1, max_value=1000, value=30, key="system_deviation_pct",
@@ -73,7 +75,7 @@ def header(status, *, include_metrics=True):
         metrics(status)
 
 
-def metrics(status):
+def metrics(status, *, include_gme=True):
     demand = status.demand_forecast if status.demand_actual.value is None and status.demand_forecast.value is not None else status.demand_actual
     cards = []
     from .measure_qualification import classify, LABELS
@@ -97,7 +99,7 @@ def metrics(status):
     with st.container(key="system_status_kpis"):
         kpi_grid(cards)
     from .gme_market import api_configured as gme_configured
-    if gme_configured():
+    if include_gme and gme_configured():
         from .gme_market_page import overview_kpis
         overview_kpis(status.gas_day)
 
@@ -365,11 +367,14 @@ def storage_intelligence(status):
                            "igor-storage-linepack.json","application/json",key="storage_intelligence_export",on_click="ignore")
 
 
-def operational_priorities(status):
+def operational_priorities(status, *, compact=False):
     data=status.operational_priorities
     if not data:return
     st.subheader("Priorità operative")
-    st.caption(f'{data["groups"]} verifiche raggruppate · {data["signals"]} segnali · {data["gas_day"]}')
+    if compact:
+        st.caption(f'{data["groups"]} verifiche · {data["gas_day"]}')
+    else:
+        st.caption(f'{data["groups"]} verifiche raggruppate · {data["signals"]} segnali · {data["gas_day"]}')
     labels={0:"Verifica immediata",1:"Priorità alta",2:"Qualità da verificare",3:"Approfondimento",4:"Lacuna strutturale"}
     categories={"event":"Avviso","coverage":"Copertura","screening":"Screening","revision":"Revisione","deadline":"Scadenza"}
     def show(g):
@@ -379,7 +384,12 @@ def operational_priorities(status):
         st.text(primary["detail"])
         st.caption(g["next_check"])
         if primary.get("source_url"):st.markdown("[Fonte ufficiale]("+primary["source_url"]+")")
-    for g in data["rows"][:5]:show(g)
+    if compact:
+        for g in data["rows"][:3]:
+            st.markdown("**"+g["title"]+"** · "+labels[g["rank"]])
+            st.caption(g["next_check"])
+    else:
+        for g in data["rows"][:5]:show(g)
     if not data["rows"]:st.caption("Nessuna verifica generata dalle evidenze disponibili; copertura non certificata.")
     with st.expander("Tutte le verifiche e le evidenze"):
         st.dataframe([{"Oggetto":g["title"],"Priorità":labels[g["rank"]],"Segnali":g["signal_count"],

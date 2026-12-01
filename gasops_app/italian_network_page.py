@@ -597,8 +597,8 @@ def overview_panel():
     perimeter = network.infrastructure
     direction = st.session_state.get("net_overview_direction")
     with map_slot, st.container(key="network_overview"):
-        system.header(status,include_metrics=False)
-        system.metrics(status)
+        system.header(status,include_metrics=False,compact=True)
+        system.metrics(status,include_gme=False)
         reading = _mode_selector("overview")
         flow_lens = _flow_lens("overview",reading)
         event_ids = {e["infrastructure_id"] for e in status.active_events}
@@ -634,19 +634,22 @@ def overview_panel():
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
     if not archive:
+        from .gme_market_page import overview_kpis
+        overview_kpis(status.gas_day,compact=True)
         from .gas_market_context_page import panel as gas_market_context
         from .access import terna_session_allowed
         gas_market_context(status,state,store,now,current=chosen is None,
                            terna_allowed=terna_session_allowed())
-    system.operational_priorities(status)
+    system.operational_priorities(status,compact=True)
     if morning_projection is not None:
         from .morning_briefing_page import panel as morning_panel
         morning_panel(morning_projection,now)
-    if not status.operational_priorities or st.toggle("Approfondimenti operativi",key="system_show_operational_details"):
+    if st.toggle("Dettagli operativi",key="system_show_operational_details",value=False):
         system.early_warning(status)
         system.programmed_actual(status)
         system.revision_reconciliation(status)
         system.storage_intelligence(status)
+    with st.expander("Segnalazioni operative · "+str(len(status.attention))):
         system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
 

@@ -78,6 +78,11 @@ def test_secondary_evidence_is_collapsed_but_complete_and_exportable(offline):
     secondary=[e for e in app.expander if e.label.startswith(("Bilancio giornaliero ·","Qualità delle fonti ·"))
                or e.label=="Capacità e dati commerciali"]
     assert len(secondary)==3 and all(not e.proto.expanded for e in secondary)
+    findings=next(e for e in app.expander if e.label.startswith("Segnalazioni operative ·"))
+    assert not findings.proto.expanded
+    assert not app.toggle(key="system_show_operational_details").value
+    assert any(b.key and b.key.startswith("system_attention_") for b in app.button)
+    assert any(b.proto.label=="Scarica evidenze qualità" for b in app.get("download_button"))
     assert sum(h.proto.body.count('class="gas-balance-cell"') for h in app.get("html"))==9
     assert any("Bilancio non riconciliabile" in c.value for c in app.caption)
     commercial=next(d.value for d in app.dataframe if "Periodo e validità" in d.value.columns)

@@ -49,7 +49,11 @@ def test_both_home_modes_open_map_and_side_panel_without_api_calls(monkeypatch,t
         assert not any(b.key and b.key.startswith("demo_example_") for b in app.button)
         assert len(app.get("plotly_chart")) == 1
     else:
-        assert app.button(key="workspace_example")
+        assert app.radio(key="overview_workspace").value=="Nessuno"
+        assert not any(b.key=="workspace_example" for b in app.button)
+        app.radio(key="overview_workspace").set_value("Scrivania BSO").run()
+        assert not app.exception and app.button(key="workspace_example")
+        assert len(app.get("deck_gl_json_chart"))==1
     assert not any(b.key in {"workspace_open_balancing","workspace_open_settlement","workspace_open_operations"} for b in app.button)
 
 

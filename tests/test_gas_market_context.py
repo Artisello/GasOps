@@ -97,9 +97,10 @@ def test_panel_keeps_gas_first_and_respects_terna_access(monkeypatch):
     result=LNG(({"date":"2026-11-30","eu":Decimal("81")},),AT,"fixture","download ufficiale")
     state={SNAPSHOT:power([row()]),"acer_lng_result_v1":result}
     page.panel(status,state,None,NOW,current=True,terna_allowed=True)
-    assert [r[0] for r in cards]==["Gas per termoelettrico","Produzione termoelettrica","Prezzo GNL UE"]
-    assert [r[2] for r in cards]==["GWh gas/d","GWh elettrici","€/MWh"]
+    assert [r[0] for r in cards]==["Gas per centrali elettriche","Prezzo GNL europeo"]
+    assert [r[2] for r in cards]==["GWh gas/d","€/MWh"]
+    assert any("Produzione termoelettrica" in r["Indicatore"] and r["Unità"]=="GWh elettrici" for table in tables for r in table)
     cards.clear();tables.clear()
     page.panel(status,state,None,NOW,current=True,terna_allowed=False)
-    assert [r[0] for r in cards]==["Gas per termoelettrico","Prezzo GNL UE"]
+    assert [r[0] for r in cards]==["Gas per centrali elettriche","Prezzo GNL europeo"]
     assert not any("Produzione termoelettrica" in r["Indicatore"] for table in tables for r in table)

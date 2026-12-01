@@ -25,33 +25,26 @@ def panel(status,state,store,now,*,current,terna_allowed):
     results=(state.get("acer_lng_result_v1"),cached)
     lng=acer_observation(results,"eu",now,last=None if current else day)
     if not any((gas,power,lng)):return
-    st.subheader("Gas · domanda termoelettrica e mercato GNL")
     cards=[]
-    if gas:cards.append(("Gas per termoelettrico",gas["value"],"GWh gas/d",_detail(gas,"ENTSOG · SRG"),1,"teal"))
-    if power:cards.append(("Produzione termoelettrica",power["value"],"GWh elettrici",_detail(power,"Terna · tutti i combustibili"),1,""))
-    if lng:cards.append(("Prezzo GNL UE",lng["value"],"€/MWh",_detail(lng,"ACER · pubblicazione"),2,""))
-    kpi_grid(cards)
-    with st.expander("Approfondisci domanda elettrica e prezzi GNL"):
+    if gas:cards.append(("Gas per centrali elettriche",gas["value"],"GWh gas/d",_detail(gas,"ENTSOG · SRG"),1,"teal"))
+    if lng:cards.append(("Prezzo GNL europeo",lng["value"],"€/MWh",_detail(lng,"ACER"),2,""))
+    if cards:kpi_grid(cards)
+    with st.expander("Fattori della domanda gas · Terna e ACER"):
         rows=[]
-        for label,item,unit in (("Prelievi SRG per termoelettrico",gas,"GWh gas/d"),
-                                ("Produzione termoelettrica (tutti i combustibili)",power,"GWh elettrici"),
-                                ("Valutazione prezzo GNL UE",lng,"€/MWh")):
-            if item:rows.append({"Indicatore":label,"Valore":round(item["value"],3),"Unità":unit,
-                "Periodo":data_it(item["day"]),"Acquisito":local_time(item["acquired"]),
-                "Stato":"Da verificare" if item.get("review") else "Da aggiornare" if item.get("stale") else "Disponibile"})
+        def add(label,item,unit,source):
+            if not item:return
+            rows.append({"Indicatore":label,"Valore":round(item["value"],3),"Unità":unit,
+                         "Fonte e data":_detail(item,source),"Acquisito":local_time(item["acquired"])})
+        add("Prelievi SRG per termoelettrico",gas,"GWh gas/d","ENTSOG")
+        add("Prezzo GNL UE",lng,"€/MWh","ACER")
         if terna_allowed:
-            # Use the same selected gas day for supporting observations; no
-            # implicit combination of distinct periods or subtraction.
+            add("Produzione termoelettrica (tutti i combustibili)",power,"GWh elettrici","Terna")
             for metric,label in (("load","Fabbisogno elettrico"),("Wind","Produzione eolica"),
                                  ("Photovoltaic","Produzione fotovoltaica")):
-                item=power_observation(state,metric,day,now,allow_previous=False)
-                if item:rows.append({"Indicatore":label,"Valore":round(item["value"],3),"Unità":"GWh elettrici",
-                                     "Periodo":data_it(item["day"]),"Acquisito":local_time(item["acquired"])})
+                add(label,power_observation(state,metric,day,now,allow_previous=False),"GWh elettrici","Terna")
         for field,label in (("benchmark","Differenziale GNL–TTF"),("nwe","GNL Nord-Ovest Europa"),("south","GNL Sud Europa")):
-            item=acer_observation(results,field,now,last=None if current else day)
-            if item:rows.append({"Indicatore":label,"Valore":round(item["value"],3),"Unità":"€/MWh",
-                                 "Periodo":data_it(item["day"]),"Acquisito":local_time(item["acquired"])})
-        st.dataframe(rows,hide_index=True,width="stretch")
+            add(label,acer_observation(results,field,now,last=None if current else day),"€/MWh","ACER")
+        if rows:st.dataframe(rows,hide_index=True,width="stretch")
         if current and terna_allowed:
             today=now.astimezone(ROME).date()
             previews=[]
