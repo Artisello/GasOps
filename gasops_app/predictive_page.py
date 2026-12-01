@@ -88,7 +88,7 @@ def panel():
         st.caption("Nessuna variabile esterna compatibile caricata; modalità multivariata settoriale disponibile.")
     if use_recent:
         st.caption("AGSI+ Italia, ENTSOG interconnessioni e Terna si caricano nelle viste dedicate. Finestre brevi possono non bastare al backtest.")
-    from .weather_source import enabled,refresh as refresh_weather,archive as weather_archive
+    from .weather_source import enabled,archive as weather_archive
     weather=st.checkbox("HDD Open-Meteo · demo non commerciale",value=bool(use_recent and enabled(st.session_state)),disabled=not enabled(st.session_state),key="predictive_weather_"+("recent" if use_recent else "archive"))
     weather=weather and enabled(st.session_state)
     horizon=st.selectbox("Orizzonte",HORIZONS,format_func=lambda h:f"{h} giorno" if h==1 else f"{h} giorni",
@@ -102,8 +102,6 @@ def panel():
                 weather_note=None
                 if weather:
                     try:
-                        if use_recent:
-                            refresh_weather(st.session_state,database(),now)
                         cov.append(historical_weather(database(),frame,now,snapshot=weather_archive(st.session_state,now) if use_recent else None))
                     except (ValueError,SourceUnavailable):
                         weather_note="HDD non disponibile: confronto esplicitamente senza meteo."
