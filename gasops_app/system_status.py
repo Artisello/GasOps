@@ -272,7 +272,7 @@ def _demand(state, day, now, inspections, policy):
     source_id, label = "ENTSOG:SRG:sectors", "ENTSOG · prelievi SRG"
     missing = lambda expected: _missing(day, source_id, label, "Prelievi settoriali SRG non disponibili",
                                         expected=expected,scope="SRG · tre aggregati")
-    if (day > closed_gas_day(now) or bundle is None or bundle.origin.url != ENTSOG or bundle.origin.archive
+    if (day > closed_gas_day(now) or bundle is None or bundle.origin.grain!="daily" or bundle.origin.url != ENTSOG or bundle.origin.archive
             or bundle.origin.kind not in (Kind.LIVE, Kind.HISTORICAL) or bundle.origin.retrieved_at > now):
         return tuple(missing(expected) for expected in (3,2,1)), None
     try:
