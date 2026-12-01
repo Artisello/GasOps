@@ -112,3 +112,58 @@ def test_forecast_reports_actual_training_sample_with_short_covariate():
     assert 45<=short["train_n"]<=150
     assert short["train_target_first"]>full["train_target_first"]
     assert short["train_target_end"]==full["train_target_end"]
+
+
+def test_weather_history_uses_actual_demand_span_and_annual_windows(monkeypatch):
+    from gasops_app import predictive_sources as sources
+    from datetime import date
+    now=datetime(2026,12,1,18,tzinfo=timezone.utc)
+    idx=pd.date_range("2023-12-01","2026-11-30")
+    frame=pd.DataFrame({"demand_gwh":100.},index=idx)
+    frame.loc[:"2023-12-31","demand_gwh"]=np.nan
+    frame.loc["2026-11-28":,"demand_gwh"]=np.nan
+    calls=[]
+    def fetch(store,a,b,kind):
+        calls.append((a,b,kind))
+        return pd.DataFrame({"hdd":8.},index=pd.date_range(a,b)),now,True,False
+    monkeypatch.setattr(sources,"fetch",fetch)
+    c=sources.historical_weather(None,frame,now)
+    assert calls==[(date(2024,1,1),date(2024,12,31),"era5"),
+        (date(2025,1,1),date(2025,12,31),"era5"),
+        (date(2026,1,1),date(2026,11,24),"era5")]
+    assert len(c.values)==1059 and c.values.index.is_unique
+    assert "1059/1059" in c.provenance and "06–06" in c.provenance
+
+
+def test_weather_snapshot_reused_only_when_complete_and_not_future(monkeypatch):
+    from gasops_app import predictive_sources as sources
+    from datetime import timedelta
+    now=datetime(2026,12,1,18,tzinfo=timezone.utc)
+    idx=pd.date_range("2026-01-01","2026-11-24")
+    frame=pd.DataFrame({"demand_gwh":100.},index=idx)
+    snapshot={"frame":pd.DataFrame({"hdd":8.},index=idx),"acquired":now,
+              "cached":True,"failed":False}
+    calls=[]
+    def fetch(store,a,b,kind):
+        calls.append(kind)
+        return snapshot["frame"],now,False,False
+    monkeypatch.setattr(sources,"fetch",fetch)
+    assert sources.historical_weather(None,frame,now,snapshot=snapshot).values.eq(8).all()
+    assert not calls
+    sources.historical_weather(None,frame,now,snapshot={**snapshot,"acquired":now+timedelta(days=1)})
+    assert calls==["era5"]
+
+
+def test_weather_missing_days_are_not_imputed(monkeypatch):
+    from gasops_app import predictive_sources as sources
+    now=datetime(2026,12,1,18,tzinfo=timezone.utc)
+    idx=pd.date_range("2026-01-01","2026-04-30")
+    frame=pd.DataFrame({"demand_gwh":100.},index=idx)
+    weather=pd.DataFrame({"hdd":8.},index=idx)
+    weather.iloc[20,0]=np.nan
+    monkeypatch.setattr(sources,"fetch",lambda *a:(weather,now,True,False))
+    c=sources.historical_weather(None,frame,now)
+    assert c.values.isna().sum()==1 and "119/120" in c.provenance
+    monkeypatch.setattr(sources,"fetch",lambda *a:(weather.iloc[1:],now,True,False))
+    with pytest.raises(ValueError,match="Copertura"):
+        sources.historical_weather(None,frame,now)
