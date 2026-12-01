@@ -645,7 +645,8 @@ def test_bulk_documentary_bootstrap_projects_224_cells_in_two_calls(provider):
     assert report["projected"]==224 and not ops.journal(store).get("attempts")
     status=observed(network,store,NOW,DAY)
     assert status.entry_flow_observed.value==6 and status.entry_flow_observed.coverage.valid==6
-    assert not status.indicator_qualifications.get("entry",{}).get("qualified",False)
+    from gasops_app.measure_qualification import classify
+    assert not classify(status.entry_flow_observed,DAY,NOW,"GWh/d")["qualified"]
     before=len(run["requests"])
     entsog_bulk.recover(store,network,catalog,DAY,NOW,clock=lambda:NOW,pause=lambda _:None)
     assert len(run["requests"])==before
@@ -681,3 +682,14 @@ def test_bulk_provider_quota_pauses_sequential_fallback(provider,monkeypatch):
     saved=ops.journal(store)
     assert len(saved["bulk_flow_attempts"])==1
     assert saved["provider_retry_at"]["entsog"]==(NOW+timedelta(hours=2)).isoformat()
+
+
+def test_bulk_runs_before_detailed_loader_in_entsog_lane(provider):
+    network,store,run=provider
+    b=verified_bindings(network)[0]
+    work=(("network",b.point_direction,b,DAY,DAY,False),)
+    ops.synchronize(store,network,work,NOW,clock=lambda:NOW,pause=0,bulk_day=DAY)
+    requests=[params for url,params in run["requests"] if "operationaldatas" in url]
+    assert len(requests)==3
+    assert [len(p["pointDirection"].split(",")) for p in requests]==[8,8,1]
+    assert ops.journal(store)["attempts"][b.point_direction][str(DAY)][1:]==[True,True]
