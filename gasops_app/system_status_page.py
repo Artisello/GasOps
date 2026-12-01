@@ -177,6 +177,13 @@ def balance(status, *, compact=False):
             st.caption("Verifiche delle fonti")
             st.dataframe([{"Fonte":r["source"], "Stato":r["status"], "Ultimo periodo":r["latest"],
                 "Copertura":f"{r['valid']}/{r['expected']}"} for r in status.source_health], hide_index=True, width="stretch")
+            acer=next((r for r in status.source_health if r["source"]=="ACER · LNG"),{})
+            if acer.get("metric_coverage"):
+                labels={"eu":"Prezzo UE","nwe":"Nord-Ovest","south":"Sud Europa","benchmark":"Differenziale GNL–TTF"}
+                st.caption("ACER · disponibilità per indicatore (ultime 14 righe ricevute)")
+                st.dataframe([{"Indicatore":labels[k],"Ultima data":v["latest"],
+                               "Copertura":f"{v['valid']}/{v['expected']}","Stato":v["status"]}
+                              for k,v in acer["metric_coverage"].items()],hide_index=True,width="stretch")
             st.caption(f"Copertura ENTSOG verificata: {status.event_coverage.valid}/{status.event_coverage.expected} punti/direzioni. Copertura non nazionale.")
             m=status.event_monitoring
             st.caption(f"Recupero ENTSOG · giorno gas {m.get('entsog_target_day',status.gas_day)} · tentativi registrati: {m.get('entsog_attempted',0)}/{status.event_coverage.expected}")

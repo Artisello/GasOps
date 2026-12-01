@@ -567,17 +567,34 @@ def _terna(state,now,metric):
 
 def _acer(state,now):
     from .live_sources import STATUS
+    from .acer_market import FIELDS
     r=state.get("acer_lng_result_v1")
-    vals={}
-    expected=[]
+    today=now.astimezone(ROME).date()
+    # Report the full-row window and each individual series independently.
+    # An absent benchmark must not backdate the EU assessment.
+    by_day={}
     if r:
-        for v in r.rows[-14:]:
-            d=date.fromisoformat(v["date"]);expected.append(d)
-            if all(finite(v.get(k)) for k in ("nwe","south","eu","benchmark")):vals[d]=v["eu"]
-    return row("ACER · LNG","Europa","Osservato",vals,expected,now,
-               acquired=r.acquired if r else None,failed=r.failed if r else False,cached=bool(r and r.cached),
-               age_limit=timedelta(days=4),attempt=state.get(STATUS,{}).get("sources",{}).get("acer"),
-               period_limit=now.astimezone(ROME).date(),note="Ultime 14 righe ricevute, non calendario atteso della fonte")
+        for v in r.rows:
+            d=date.fromisoformat(v["date"])
+            if d>today:continue
+            if d in by_day:raise ValueError("Date ACER duplicate.")
+            by_day[d]=v
+    expected=sorted(by_day)[-14:]
+    kwargs=dict(acquired=r.acquired if r else None,failed=r.failed if r else False,
+                cached=bool(r and r.cached),cache_ttl=timedelta(hours=24),
+                age_limit=timedelta(days=4),attempt=state.get(STATUS,{}).get("sources",{}).get("acer"),
+                period_limit=today)
+    result=row("ACER · LNG","Europa","Osservato",
+               {d:by_day[d]["eu"] for d in expected if all(finite(by_day[d].get(k)) for k in FIELDS)},
+               expected,now,**kwargs,note="Copertura congiunta delle quattro serie; ultime 14 righe ricevute, non calendario atteso della fonte")
+    series={}
+    for field in FIELDS:
+        item=row("ACER · "+field,"Europa","Osservato",
+                 {d:by_day[d].get(field) for d in expected},expected,now,**kwargs)
+        series[field]={k:item[k] for k in ("valid","expected","latest","status","data_status","partial","stale","refresh_failed")}
+    result["metric_coverage"]=series
+    result["coverage_basis"]="righe ricevute, quattro serie congiunte"
+    return result
 
 
 def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_rows=None,interruptions=(),store=None,

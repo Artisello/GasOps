@@ -56,3 +56,38 @@ def test_acer_health_recovers_persistent_csv_but_not_future_or_corrupt_data(tmp_
     assert row()["valid"]==0
     store.cache(CACHE_KEY,(NOW+timedelta(hours=1)).isoformat(),HEAD+"2026-11-17,1,2,3,4\n")
     assert row()["valid"]==0
+
+
+def test_health_does_not_backdate_eu_when_benchmark_missing():
+    from gasops_app.source_health import _acer
+    at=datetime(2026,11,30,19,31,tzinfo=timezone.utc)
+    result=parse_lng(HEAD+"2026-11-27,86.523,86.866,86.598,3.402\n2026-11-30,85.195,85.198,85.391,\n",at)
+    health=_acer({"acer_lng_result_v1":result},at)
+    assert health["valid"]==1 and health["expected"]==2
+    assert health["latest"]=="2026-11-27"
+    assert health["metric_coverage"]["eu"]["valid"]==2
+    assert health["metric_coverage"]["eu"]["latest"]=="2026-11-30"
+    assert health["metric_coverage"]["eu"]["status"]=="Copertura verificata"
+    assert health["metric_coverage"]["benchmark"]["valid"]==1
+    assert health["metric_coverage"]["benchmark"]["latest"]=="2026-11-27"
+    assert health["metric_coverage"]["benchmark"]["status"]=="Da verificare"
+
+
+def test_health_missing_series_never_becomes_zero_or_qualified():
+    from gasops_app.source_health import _acer
+    r=parse_lng(HEAD+"2026-11-17,1,2,3,\n",NOW)
+    health=_acer({"acer_lng_result_v1":r},NOW)
+    assert health["metric_coverage"]["benchmark"]["valid"]==0
+    assert health["metric_coverage"]["benchmark"]["latest"] is None
+    assert health["valid"]==0
+
+
+def test_health_uses_24_hour_acer_cache_ttl_and_failed_refresh():
+    from gasops_app.source_health import _acer
+    from datetime import timedelta
+    from dataclasses import replace
+    r=parse_lng(HEAD+"2026-11-17,1,2,3,4\n",NOW)
+    state={"acer_lng_result_v1":r}
+    assert not _acer(state,NOW+timedelta(hours=23))["metric_coverage"]["eu"]["stale"]
+    assert _acer(state,NOW+timedelta(hours=25))["metric_coverage"]["eu"]["stale"]
+    assert _acer({"acer_lng_result_v1":replace(r,failed=True)},NOW)["metric_coverage"]["eu"]["refresh_failed"]
