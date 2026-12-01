@@ -97,12 +97,12 @@ def acer_observation(results,field,now,*,last=None):
 
 def gas_power_measure(status,now):
     m=next((c.measure for c in status.components if c.id=="power"),None)
-    if m is None or m.gas_day!=status.gas_day or m.status!="observed":return None
+    if m is None or m.gas_day!=status.gas_day or m.status not in ("observed","historical"):return None
     at=timestamp(m.retrieved_at);v=finite(m.value)
     if at is None or at>now or v is None or v<0 or m.unit!="GWh/d":return None
     if not 0<m.coverage.valid==m.coverage.expected:return None
     return {"value":v,"day":m.gas_day,"acquired":at,
-            "review":m.freshness=="partial" or bool(m.warnings),
+            "review":m.freshness=="partial",
             "stale":m.freshness=="stale"}
 
 
