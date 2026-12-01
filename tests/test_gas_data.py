@@ -400,3 +400,59 @@ def test_cache_exact_day_recovery_can_read_fourteen_pages_per_point(network,tmp_
     snapshots,_,_,_=g.cached_sources(store,network,NOW,DAY-timedelta(days=13),DAY,network_audit=audit)
     assert len(snapshots)==14 and audit[b.point_direction]["parsed_pages"]==14
     assert audit[b.point_direction]["bytes_read"]<=3*g.MAX_CACHE_BYTES//4//16
+
+def test_audit_sized_cache_pages_keep_all_fourteen_days_for_every_direction(network,tmp_path,monkeypatch):
+    from gasops_app.italian_network import verified_bindings,merge_observations
+    monkeypatch.setattr(requests,"get",lambda *a,**kw:pytest.fail("Unexpected network request"))
+    store=Store(tmp_path/"large-cache.sqlite3")
+    bindings=tuple(verified_bindings(network))
+    first=DAY-timedelta(days=13)
+    # 64 pages of roughly 180 kB: representative of the deployment audit,
+    # where a fixed 375 kB slice discarded pages after two or three reads.
+    for b in bindings:
+        for i,j in ((0,3),(4,7),(8,10),(11,13)):
+            left,right=first+timedelta(days=i),first+timedelta(days=j)
+            records=[]
+            for n in range(i,j+1):
+                d=first+timedelta(days=n)
+                start,stop=gas_day_bounds(d)
+                records.append({"operatorKey":b.operator_id,"pointKey":b.external_id,
+                    "directionKey":b.direction,"indicator":"Physical Flow","periodType":"day",
+                    "unit":"kWh/d","value":0,"periodFrom":start.isoformat(),"periodTo":stop.isoformat(),
+                    "flowStatus":"Provisional"})
+            records[0]["generalRemarks"]="x"*180_000
+            store.cache(f"italian-map-ops-v1:{b.point_direction}:{left}:{right}:0",NOW.isoformat(),
+                        json.dumps({"operationaldatas":records,
+                                    "meta":{"count":len(records),"total":2*len(records),"offset":0}}))
+    audit={}
+    snapshots,_,_,_=g.cached_sources(store,network,NOW,first,DAY,network_audit=audit)
+    report=g.entsog_cache_audit({"first":first,"last":DAY,"snapshots":snapshots,"entsog_cache_audit":audit},
+                               network,{},DAY,NOW)
+    assert report["projected"]==report["expected"]==14*len(bindings)==224
+    assert sum(r["parsed_pages"] for r in audit.values())==4*len(bindings)
+    assert not any(r["byte_budget_skipped"] for r in audit.values())
+    assert all(r["bytes_read"]>375_000 for r in audit.values())
+    assert sum(r["bytes_read"] for r in audit.values())<=g.MAX_NETWORK_CACHE_BYTES
+    assert all(s.partial for s in snapshots)
+    assert all(o.value==0 and o.publication_status=="Provisional" for o in merge_observations(snapshots))
+
+
+@pytest.mark.parametrize("point_budget,shared_budget,reason",[(100,10000,"point_budget_skipped"),
+                                                               (10000,100,"shared_budget_skipped")])
+def test_cache_budget_exclusions_have_explicit_reason(network,tmp_path,monkeypatch,point_budget,shared_budget,reason):
+    monkeypatch.setattr(g,"MAX_NETWORK_POINT_BYTES",point_budget)
+    monkeypatch.setattr(g,"MAX_NETWORK_CACHE_BYTES",shared_budget)
+    store=Store(tmp_path/"bounded-cache.sqlite3")
+    b=next(b for b in network.bindings_for("INET_BP_65","ENTSOG") if b.direction=="entry")
+    start,stop=gas_day_bounds(DAY)
+    raw=json.dumps({"operationaldatas":[{"operatorKey":b.operator_id,"pointKey":b.external_id,
+        "directionKey":b.direction,"indicator":"Physical Flow","periodType":"day","unit":"kWh/d",
+        "value":0,"periodFrom":start.isoformat(),"periodTo":stop.isoformat(),"flowStatus":"Provisional"}],
+        "meta":{"count":1,"total":2,"offset":0}})
+    store.cache(f"italian-map-ops-v1:{b.point_direction}:{DAY}:{DAY}:0",NOW.isoformat(),raw)
+    audit={}
+    snapshots,_,_,_=g.cached_sources(store,network,NOW,DAY,DAY,network_audit=audit)
+    row=audit[b.point_direction]
+    assert not snapshots and row["parsed_pages"]==0 and row[reason]==1
+    assert row["byte_budget_skipped"]==1 and row["byte_budget_skipped_bytes"]==len(raw.encode())
+    assert row["candidate_bytes"]==row["selected_bytes"]==len(raw.encode())
