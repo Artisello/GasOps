@@ -515,12 +515,11 @@ def overview() -> None:
     with st.container(key="network_home_title"):
         header("I.G.O.R. - Sistema Gas Italiano", "")
     network_panel(mode="overview")
-    st.divider()
-    top = st.container()
-    view = st.radio("Vista iniziale", ["Scrivania BSO", "Mercato in sintesi"],
-                    horizontal=True, label_visibility="collapsed", key="overview_workspace")
-    with top:
-        st.subheader("Scrivania operativa" if view == "Scrivania BSO" else "Panoramica del mercato")
+    view = st.radio("Altri strumenti", ["Nessuno", "Scrivania BSO", "Mercato in sintesi"],
+                    horizontal=True, key="overview_workspace")
+    if view == "Nessuno":
+        return
+    st.subheader("Scrivania operativa" if view == "Scrivania BSO" else "Panoramica del mercato")
     if view == "Scrivania BSO":
         getting_started()
         return
