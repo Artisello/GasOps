@@ -24,7 +24,7 @@ def fixture(n=365,*,gap=(),last=LAST):
             "source_flag":"publication_provisional acquisition_oldest="+NOW.isoformat()})
     return frame_bundle(pd.DataFrame(rows),Origin(name="ENTSOG · aggregati di prelievo SRG",
         kind=Kind.HISTORICAL,grain="daily",fields=("demand_gwh","distribution_gwh","industry_gwh","power_gwh"),
-        retrieved_at=NOW,latest_period=str(last)))
+        description="Synthetic regression fixture only",retrieved_at=NOW,latest_period=str(last)))
 
 def test_bounded_forecast_reproducible_and_real_calendar():
     bundle=fixture()
