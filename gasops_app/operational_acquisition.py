@@ -21,6 +21,8 @@ from .public_data import SourceUnavailable, SourceNoObservation, network_allowed
 
 HISTORY_DAYS = 90
 REVISION_DAYS = 7
+# Cover the 14-day dashboard even when the briefing uses D-1 of the last closed day.
+NETWORK_PRIORITY_DAYS = 15
 TTL = {"srg": timedelta(hours=12), "agsi": timedelta(hours=24),
        "alsi": timedelta(hours=24), "network": timedelta(hours=12)}
 NAMES = {"srg": "Prelievi SRG", "agsi": "GIE · AGSI+", "alsi": "GIE · ALSI", "network": "ENTSOG · rete"}
@@ -110,6 +112,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
     if not 0 <= (last-first).days < HISTORY_DAYS:
         return ()
     cutoff = closed-timedelta(days=REVISION_DAYS-1)
+    priority_cutoff=closed-timedelta(days=NETWORK_PRIORITY_DAYS-1)
     attempts = saved.get("attempts", {})
     work = []
     from .entsog_confirmation import priority_keys
@@ -174,7 +177,13 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     if day not in needed and (key,day) not in excluded:work.append((source,key,binding,day,day,True))
             if not needed:
                 continue
-            if automatic and source in ("srg","network"):
+            if automatic and source=="network":
+                # On a cold/partial cache, acquire the visible horizon first.
+                # Existing observations outside the normal revision tail are
+                # still not refreshed; only due days enter these windows.
+                groups=([d for d in needed if d>=priority_cutoff],
+                        [d for d in needed if d<priority_cutoff])
+            elif automatic and source=="srg":
                 groups = ([d for d in needed if d>=cutoff],[d for d in needed if d<cutoff])
             else:
                 groups = (needed,)
@@ -257,8 +266,11 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
     deferred_inventory=set()
     latest=work[0][4] if work else None
+    priority_cutoff=closed_gas_day(now)-timedelta(days=NETWORK_PRIORITY_DAYS-1)
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
-        if event_tasks and last!=latest:
+        # Complete due dashboard-horizon flow work before event/history work.
+        # For an explicitly older scope retain the existing newest-first order.
+        if event_tasks and last!=latest and (latest<priority_cutoff or last<priority_cutoff):
             throttled.update(execute(store,event_tasks,saved,api_key=api_key,clock=clock,
                                      verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
             event_tasks=()
