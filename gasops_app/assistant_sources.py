@@ -290,7 +290,7 @@ COMMANDS={
     "/prezzi":"Qual è il riferimento mensile ARERA CMEM,m?",
     "/produzione":"Qual è la produzione nazionale mensile di gas Eurostat?",
     "/mase":"Qual è la produzione di gas nell’archivio MASE UNMIG?",
-    "/previsioni":"Qual è la prossima previsione della domanda di gas?",
+    "/previsioni":"Qual è la prossima previsione dei prelievi SRG?",
     "/bollettino":"Bollettino sul mercato del gas",
     "/avvisi":"Quali record UMM sono disponibili nella finestra IIP?",
     "/igi":"Qual è l’ultimo indice IGI GME già acquisito?",
