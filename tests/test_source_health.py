@@ -152,11 +152,10 @@ def test_eurostat_health_matches_monthly_publication_policy():
                     "energy_unit":"GWh","price_unit":"","source_flag":"","demand_gwh":[100.]*6})
     b=frame_bundle(f,Origin(name="Eurostat · Italia",kind=Kind.HISTORICAL,fields=("demand_gwh",),
                            grain="monthly",description="fixture",retrieved_at=NOW-timedelta(hours=9)))
-    from dataclasses import replace
     state={BUNDLES:{"monthly":b}}
     result=h._bundle(state,"monthly",NOW,"demand_gwh","Eurostat · consumo","Italia")
     assert result["valid"]==6 and not result["stale"]
     late=NOW.replace(day=25)
-    b2=frame_bundle(f,replace(b.origin,retrieved_at=late-timedelta(hours=9)))
+    b2=frame_bundle(f,b.origin.model_copy(update={"retrieved_at":late-timedelta(hours=9)}))
     result=h._bundle({BUNDLES:{"monthly":b2}},"monthly",late,"demand_gwh","Eurostat · consumo","Italia")
     assert result["valid"]==6 and result["stale"]
