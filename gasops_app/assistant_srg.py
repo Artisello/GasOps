@@ -57,6 +57,10 @@ def lines(data,*,compact=False):
     for p in (pts[:1] if compact else pts):
         label="Stima giorno chiuso senza osservazione" if p["period_state"]=="closed_unobserved" else "Riferimento settimanale" if data.get("reference_only") or data.get("publication_state")=="evaluated_reference" else "Previsione"
         output.append(label+" "+p["day"]+": "+fmt(p["estimate"])+" GWh/d.")
+    replay=data.get("replay_history",{})
+    if replay.get("calibration_first"):
+        output.append("Archivio errori retrospettivi: "+replay["calibration_first"]+" – "+
+            replay["calibration_last_target"]+" · "+str(data["calibration_paths"])+" percorsi prima del filtro stagionale.")
     if risk["available"]:
         lo,hi=risk["p80_total_gwh"]
         conditioning=risk.get("conditioning",{})
@@ -91,5 +95,5 @@ def report(question,store,now):
         latest_period=data.get("last_observed"),refresh_failed=data.get("refresh_failed",False),
         cached=bool(data.get("source_acquired"))),
         input_sha256=data.get("source_fingerprint",""),started_at=now,finished_at=now,
-        assumptions={KEY:data,DIRECT:True,"ai_mode_reason":"Risultati locali condivisi con Panoramica · nessuna chiamata al modello"},
+        assumptions={KEY:data,DIRECT:True,"ai_mode_reason":"Risultati locali condivisi con il laboratorio previsionale · nessuna chiamata al modello"},
         summary="\n".join(lines(data)))

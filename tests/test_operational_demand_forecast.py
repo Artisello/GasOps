@@ -116,6 +116,15 @@ def test_multiyear_model_uses_existing_regression_and_full_input_span():
     assert r["model_training_last"]==str(LAST)
     assert r["annual_candidate_training_days"]==f.WINDOW
     assert r["selection_n"]+r["calibration_paths"]<=f.ANNUAL_BACKTEST_DAYS
+    assert r["calibration_paths"]>365
+    replay=r["replay_history"]
+    assert replay["selection_last_target"]<replay["calibration_first"]
+    assert replay["calibration_last_target"]==str(LAST)
+    assert replay["calibration_nonoverlapping_paths"]>=52
+    assert r["risk"]["conditioning"]["used_midpoint_years"]==[2025,2026]
+    assert r["risk"]["conditioning"]["method"]=="seasonal_calendar"
+    assert r["risk"]["backtest"]["windows"]>=20
+    assert not r["risk"]["backtest"]["validated"]
     assert r["selection_scores"][f.ANNUAL]["mae_path"]<r["selection_scores"][f.BASELINE]["mae_path"]
     json.dumps(r,allow_nan=False)
 
@@ -286,3 +295,27 @@ def test_publication_resumes_after_complete_batch():
     assert r["available"] and r["annual_candidate_ready"]
     assert r["publication_state"] in ("evaluated_reference","evaluated_challenger")
     assert len(r["points"])==7
+
+
+def test_biennial_history_extends_calibration_without_using_selection_targets():
+    r=f.build(seasonal_fixture(730),NOW,require_annual=True)
+    assert r["available"] and r["annual_candidate_ready"]
+    assert r["selection_n"]>=f.MIN_SELECTION
+    assert r["calibration_paths"]>180
+    replay=r["replay_history"]
+    assert replay["selection_policy"]=="first_90_calendar_days_purged"
+    assert replay["selection_last_target"]<replay["calibration_first"]
+    assert replay["calibration_nonoverlapping_paths"]>=20
+    assert all(x["calibration_last_end"]<x["start"] for x in r["risk"]["backtest"]["evaluations"])
+    assert not r["risk"]["calibrated_probability"]
+
+
+def test_multiyear_seasonal_support_preserves_distinct_years():
+    dates=pd.date_range("2026-12-01",periods=7)
+    starts=[d for y in (2024,2025,2026) for d in pd.date_range(f"{y}-11-01",periods=30)]
+    rows=[(d,np.full(7,100.),{f.BASELINE:np.full(7,90.)}) for d in starts]
+    pool,info=f._calibration_pool(rows,dates)
+    assert len(pool)==90
+    assert info["used_midpoint_years"]==[2024,2025,2026]
+    assert info["used_nonoverlapping_paths"]==15
+    assert not f._tail_summary(np.full(len(pool),70.),15)["99"]["available"]
