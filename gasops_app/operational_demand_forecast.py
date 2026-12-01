@@ -12,9 +12,11 @@ from .data import ROME
 from .gas_calendar import closed_gas_day
 from .models import Kind
 from .quality import inspect
+from .public_data import SourceUnavailable
+from . import entsog
 from .risk import tail_metrics
 
-WINDOW=90
+WINDOW=365
 HORIZON=7
 MIN_TRAIN=14
 MIN_SELECTION=14
@@ -23,6 +25,30 @@ SEED=42
 SIMULATIONS=10000
 BASELINE="weekly_naive"
 CHALLENGER="weekday_median"
+
+
+def cached_bundle(store,now):
+    """Reuse the bounded SRG window cache and existing monthly SRG snapshots.
+
+    No retrieve/load calls; never touch API credentials or use bundled demo data.
+    """
+    last=closed_gas_day(now)
+    first=last-timedelta(days=WINDOW-1)
+    months=[m for _,_,m in entsog.cached_ranges(store,last-timedelta(days=89),last,now)]
+    for left,right in entsog.month_windows(last):
+        if right<first:break
+        try:
+            entry=store.cached_bounded(f"entsog-srg-three-v4-{left:%Y-%m}",max_bytes=1_000_000)
+            if entry is None:continue
+            stamp,raw=entry
+            at=pd.Timestamp(stamp).to_pydatetime()
+            if at.utcoffset() is None or at>now:continue
+            end=min(right,closed_gas_day(at))
+            if end<left:continue
+            months.append(entsog.parse_month(json.loads(raw),left,end,at,cached=True,allow_partial=True))
+        except (ValueError,TypeError,KeyError,SourceUnavailable):continue
+    try:return entsog.combine(months,first,last)
+    except SourceUnavailable:return None
 
 
 def history(bundle,now):
@@ -44,7 +70,9 @@ def history(bundle,now):
         if len(group)!=1:continue
         flag=str(group.iloc[0]["source_flag"]).split()
         if "versioni_in_conflitto" in flag or "aggregati_incompleti" in flag:
-            if pd.Timestamp(d) in series.index:series.loc[pd.Timestamp(d)]=np.nan
+            try:day=pd.Timestamp(d)
+            except (ValueError,TypeError):continue
+            if day in series.index:series.loc[day]=np.nan
         flags[d]=flag
     return series,flags
 
@@ -101,14 +129,15 @@ def build(bundle,now):
         return {**report,"reason":"Servono almeno 14 giornate complete con tutti e tre i settori SRG."}
     if (pd.Timestamp(closed_gas_day(now))-last).days>2:
         return {**report,"reason":"Ultima osservazione SRG troppo distante dal giorno gas chiuso."}
-    series=series.loc[:last]
+    series=series.loc[series.first_valid_index():last]
     dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
     candidates={m:_predict(series,dates,m) for m in (BASELINE,CHALLENGER)}
     if not np.isfinite(candidates[BASELINE]).all():
         return {**report,"reason":"Settimana di riferimento incompleta; nessuna imputazione."}
-    # Reserve latest 28 target-calendar days for calibration; eliminate
-    # selection paths overlapping calibration outcomes.
-    split=last-timedelta(days=27)
+    # Reserve the last 60% of the observed calendar (minimum 28 days)
+    # for calibration; eliminate selection paths overlapping these targets.
+    # A short history cannot promote a challenger or certify the tails.
+    split=last-timedelta(days=max(27,int(len(series)*.60)-1))
     paths=_paths(series)
     selection=[r for r in paths if r[0]+timedelta(days=HORIZON-1)<split]
     calibration=[r for r in paths if r[0]>=split]
