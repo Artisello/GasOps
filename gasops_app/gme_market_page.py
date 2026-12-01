@@ -463,7 +463,7 @@ def _headline_windows(day, kinds=("igi","prices")):
     return tuple(_window(kind,g.DATASETS[kind].segments[0],ending,31) for kind in kinds)
 
 
-def overview_kpis(day):
+def overview_kpis(day, *, compact=False):
     if not g.api_configured():
         return
     st.markdown("**Prezzi gas**")
@@ -471,7 +471,14 @@ def overview_kpis(day):
     diagnostics=[]
     cards = _prices(day,include_extremes=True,diagnostics=diagnostics)
     if cards:
-        kpi_grid(cards)
+        primary=[r for r in cards if r[0] in ("IGI · GME","Prezzo medio di remunerazione · GME")]
+        secondary=[r for r in cards if r[0] not in ("IGI · GME","Prezzo medio di remunerazione · GME")]
+        if compact:
+            if primary:kpi_grid(primary)
+            if secondary:
+                with st.expander("Prezzi di acquisto e vendita SRG"):
+                    kpi_grid(secondary)
+        else:kpi_grid(cards)
         st.caption("Fonte: " + g.SOURCE)
         if diagnostics:
             with st.expander("D−1 · dati non confrontabili"):
