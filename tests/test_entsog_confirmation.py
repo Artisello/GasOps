@@ -87,3 +87,18 @@ def test_known_blockers_follow_normal_refresh_not_extra_confirmation(state):
     # Missing observations still receive ordinary recovery priority.
     saved["attempts"]["srg"][str(DAY)]=[at.isoformat(),True,False]
     assert plan(network,saved,NOW,sources=("srg",))
+
+
+def test_due_coverage_gap_takes_priority_over_optional_confirmation():
+    network=load_network_assets()
+    keys=["srg",*(b.point_direction for b in verified_bindings(network))]
+    at=(NOW-timedelta(hours=4)).isoformat()
+    saved={"attempts":{k:{str(DAY-timedelta(days=i)):[at,True,True] for i in range(90)} for k in keys},
+           "publication_attempts":{k:{str(DAY):"review"} for k in keys}}
+    gap_key=keys[-1]
+    gap_day=DAY-timedelta(days=1)
+    saved["attempts"][gap_key][str(gap_day)]=[at,True,False]
+    work=plan(network,saved,NOW,sources=("srg","network"))
+    assert len(work)==1 and work[0][1]==gap_key and work[0][3:5]==(gap_day,gap_day)
+    saved["attempts"][gap_key][str(gap_day)]=[at,True,True]
+    assert len(plan(network,saved,NOW,sources=("srg","network")))==4
