@@ -2,7 +2,7 @@
 
 No network, no national balance or price/settlement implication.
 """
-from datetime import timedelta
+from datetime import date,timedelta
 import numpy as np
 import pandas as pd
 
@@ -24,6 +24,8 @@ HORIZON=7
 MIN_TRAIN=14
 MIN_SELECTION=14
 MIN_PATHS=20
+SEASON_RADIUS_DAYS=45
+MIN_SEASON_NONOVERLAP=4
 SEED=42
 SIMULATIONS=10000
 BASELINE="weekly_naive"
@@ -140,6 +142,46 @@ def _score(rows,model):
             "rmse_path":float(np.sqrt(np.mean(path_errors**2)))}
 
 
+def _nonoverlap(rows):
+    """Count disjoint seven-day target windows, not independent samples."""
+    starts=[]
+    for start,_,_ in sorted(rows,key=lambda row:row[0]):
+        if not starts or start>=starts[-1]+timedelta(days=HORIZON):starts.append(start)
+    return len(starts)
+
+
+def _season_distance(a,b):
+    # Fixed leap-year calendar: dates around New Year remain adjacent and
+    # February 29 has an explicit, deterministic position.
+    x=date(2000,a.month,a.day)
+    y=date(2000,b.month,b.day)
+    gap=abs((x-y).days)
+    return min(gap,366-gap)
+
+
+def _calibration_pool(rows,dates):
+    """Condition complete residual vectors on the calendar of their midpoint.
+
+    No calibration observation may be drawn from the model-selection block.
+    If too few nearby paths survive, use the whole existing calibration
+    block and explicitly mark it as pooled, not seasonally calibrated.
+    """
+    midpoint=dates[HORIZON//2]
+    nearby=[r for r in rows if _season_distance(r[0]+timedelta(days=HORIZON//2),midpoint)<=SEASON_RADIUS_DAYS]
+    nearby_disjoint=_nonoverlap(nearby)
+    seasonal=len(nearby)>=MIN_PATHS and nearby_disjoint>=MIN_SEASON_NONOVERLAP
+    used=nearby if seasonal else rows
+    return used,{"method":"seasonal_calendar" if seasonal else "pooled_fallback",
+                 "radius_days":SEASON_RADIUS_DAYS,"target_midpoint":midpoint.date().isoformat(),
+                 "available_paths":len(rows),"seasonal_paths":len(nearby),
+                 "seasonal_nonoverlapping_paths":nearby_disjoint,
+                 "minimum_paths":MIN_PATHS,"minimum_nonoverlapping_paths":MIN_SEASON_NONOVERLAP,
+                 "used_paths":len(used),"used_nonoverlapping_paths":_nonoverlap(used),
+                 "first_path":used[0][0].date().isoformat() if used else None,
+                 "last_path":used[-1][0].date().isoformat() if used else None,
+                 "seasonal_skill_verified":False}
+
+
 def build(bundle,now):
     data=history(bundle,now)
     if data is None:return {"available":False,"reason":"Fonte SRG giornaliera non disponibile."}
@@ -192,40 +234,45 @@ def build(bundle,now):
         annual_candidate_training_days=len(observed) if ANNUAL in models else 0,
         annual_candidate_min_observations=ANNUAL_MIN_OBS,
         annual_candidate_min_calendar_days=ANNUAL_MIN_DAYS)
-    errors=np.asarray([a-p[selected] for _,a,p in calibration],dtype=float)
+    pool,conditioning=_calibration_pool(calibration,dates)
+    errors=np.asarray([a-p[selected] for _,a,p in pool],dtype=float)
     points=[{"day":d.date().isoformat(),"estimate":float(v),"lower_80":None,"upper_80":None,
              "period_state":"closed_unobserved" if d.date()<=closed_gas_day(now) else "forecast"}
             for d,v in zip(dates,estimates,strict=True)]
-    risk={"available":False,"calibration_paths":len(calibration),"reason":"Campione insufficiente per simulare percorsi.",
+    risk={"available":False,"calibration_paths":len(pool),"conditioning":conditioning,"reason":"Campione insufficiente per simulare percorsi.",
           "loss_definition":"max(sum(SRG simulated)-sum(SRG point forecast),0) GWh over 7 gas days"}
-    if len(calibration)>=MIN_PATHS:
+    if len(pool)>=MIN_PATHS:
         # Draw complete error vectors, retaining cross-horizon dependence.
         # Overlapping historical paths are not independent tail observations.
         rng=np.random.default_rng(SEED)
-        sample=np.maximum(0,estimates+errors[rng.integers(len(errors),size=SIMULATIONS)])
-        low,high=np.quantile(sample,[.1,.9],axis=0)
+        # The finite empirical distribution is already known exactly.
+        # Monte Carlo scenarios remain reproducible, but display bands and
+        # tail statistics do not depend on sampling noise or seed.
+        support=np.maximum(0,estimates+errors)
+        sample=support[rng.integers(len(errors),size=SIMULATIONS)]
+        low,high=np.quantile(support,[.1,.9],axis=0)
         for i,p in enumerate(points):
             p.update(lower_80=float(low[i]),upper_80=float(high[i]))
         losses=np.maximum(0,sample.sum(axis=1)-estimates.sum())
-        empirical=np.maximum(0,np.maximum(0,estimates+errors).sum(axis=1)-estimates.sum())
+        empirical=np.maximum(0,support.sum(axis=1)-estimates.sum())
         # Discrete empirical support, not number of Monte Carlo draws.
-        nonoverlap=[]
-        for start,_,_ in calibration:
-            if not nonoverlap or start>=nonoverlap[-1]+timedelta(days=HORIZON):nonoverlap.append(start)
+        nonoverlap=conditioning["used_nonoverlapping_paths"]
         tails={}
         for level in (90,95,99):
-            mass=len(calibration)*(100-level)/100
+            mass=len(pool)*(100-level)/100
             # At least 5 historical path equivalents in the requested tail;
             # still exploratory because paths overlap and vintages are revised.
             tails[str(level)]={"historical_tail_mass":mass,
-                "available":mass>=5,"nonoverlapping_tail_mass":len(nonoverlap)*(100-level)/100,
+                "available":mass>=5,"nonoverlapping_tail_mass":nonoverlap*(100-level)/100,
                 **(tail_metrics(empirical,level/100) if mass>=5 else {"var":None,"cvar":None})}
-        risk={"available":True,"calibration_paths":len(calibration),"simulations":SIMULATIONS,"seed":SEED,
+        risk={"available":True,"calibration_paths":len(pool),"conditioning":conditioning,"simulations":SIMULATIONS,"seed":SEED,
               "loss_definition":risk["loss_definition"],"tails":tails,
-              "p80_total_gwh":[float(x) for x in np.quantile(sample.sum(axis=1),[.1,.9])],
+              "p80_total_gwh":[float(x) for x in np.quantile(support.sum(axis=1),[.1,.9])],
+              "interval_method":"exact_empirical_support",
+              "empirical_frequency_above_point":float(np.mean(empirical>0)),
               "scenario_frequency_above_point":float(np.mean(losses>0)),
-              "overlapping_paths":True,"nonoverlapping_paths":len(nonoverlap),"calibrated_probability":False,
-              "limitation":"Retrospective empirical scenario frequencies; revised labels, overlapping paths; not market shortfall or monetary VaR."}
+              "overlapping_paths":True,"nonoverlapping_paths":nonoverlap,"calibrated_probability":False,
+              "limitation":"Retrospective empirical scenario frequencies; calendar conditioning is not validated weather conditioning; revised labels and overlapping paths; not market shortfall or monetary VaR."}
     history_rows=[{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
                    "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
                   for d,v in series.tail(28).items()]
