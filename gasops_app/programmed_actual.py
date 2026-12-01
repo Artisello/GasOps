@@ -77,7 +77,7 @@ def _cell(records,indicator,day,now,ttl,*,preliminary=False):
     return candidates[0].value,evidence,None
 
 
-def _preliminary(binding,latest,indicator,day,now,ttl,*,failed=False):
+def _preliminary(binding,latest,indicator,day,now,ttl,*,failed=False,bulk_verified=False):
     """Use one acquired copy, never stitch together cells across releases."""
     start,stop=gas_day_bounds(day)
     empty={"available":False,"reason":None,"actual":None,"programmed":None,
@@ -95,7 +95,7 @@ def _preliminary(binding,latest,indicator,day,now,ttl,*,failed=False):
         actual,ae,ar=_cell(records,"Physical Flow",day,now,ttl,preliminary=True)
         planned,pe,pr=_cell(records,indicator,day,now,ttl,preliminary=True)
         if ar or pr:return unavailable(ar or pr)
-        flags=set()
+        flags={"copia_massiva_coerente"} if bulk_verified else set()
         if s.partial:flags.add("copia_parziale")
         if ae[0]["publication_class"]=="provisional":flags.add("flusso_provvisorio")
         cutoff=start if indicator=="Nomination" else stop
@@ -134,7 +134,6 @@ def _preliminary_copies(binding,copies,latest,day,now,ttl):
     if not detailed:return latest,False
     acquired=max(s.acquired for s in detailed)
     selected=[s for s in detailed if s.acquired==acquired]
-    start,stop=gas_day_bounds(day)
     def signature(s):
         records=[o for o in s.records if o.point_direction==binding.point_direction
                  and o.infrastructure_id==binding.infrastructure_id and o.mapping_confidence=="confirmed"]
@@ -207,13 +206,12 @@ def compare(network,observations,snapshots,day,now,*,failures=(),ttl_hours=12,de
                     row.update(delta_pct=str(pct),state="high" if magnitude>=red else "watch" if magnitude>=red/2 else "normal",
                                reason="soglia_superata" if magnitude>=red/2 else "entro_soglia")
             preliminary_copies,bulk_verified=_preliminary_copies(b,copies,latest,day,now,ttl)
-            row["preliminary"]=(_preliminary(b,preliminary_copies,indicator,day,now,ttl,failed=point in failures)
+            row["preliminary"]=(_preliminary(b,preliminary_copies,indicator,day,now,ttl,failed=point in failures,bulk_verified=bulk_verified)
                                 if row["delta_gwh_d"] is None else None)
             preliminary=row["preliminary"]
             if preliminary and preliminary["available"]:
                 preliminary["copy_acquired_at"]=preliminary_copies[0].acquired.isoformat()
                 if bulk_verified:
-                    preliminary["flags"]=sorted(set(preliminary["flags"])|{"copia_massiva_coerente"})
                     preliminary["bulk_checked_at"]=latest[0].acquired.isoformat()
             rows.append(row)
     order={"high":0,"watch":1,"unknown":2,"normal":3}
