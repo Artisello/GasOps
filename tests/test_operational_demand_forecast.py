@@ -60,7 +60,7 @@ def test_no_gap_imputation_and_explicit_closed_unobserved():
 def test_sector_mismatch_and_acquisition_before_closed_excluded():
     b=fixture(15)
     rows=b.rows.copy()
-    rows.loc[0,"demand_gwh"]="99999"
+    rows.loc[0,"demand_gwh"]=99999.0
     rows.loc[1,"source_flag"]="publication_provisional acquisition_oldest="+(NOW-timedelta(days=30)).isoformat()
     r=f.build(replace(b,rows=rows),NOW)
     assert not r["available"] and r["observed_days"]==13

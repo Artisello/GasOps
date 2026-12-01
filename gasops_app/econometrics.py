@@ -10,11 +10,7 @@ from threadpoolctl import threadpool_limits
 
 from .forecast import BacktestPoint, Forecast, ForecastPoint, horizon_point
 
-FIXED_HOLIDAYS = (101, 106, 425, 501, 602, 815, 1101, 1208, 1225, 1226)
-
-
-def exposure(index, daily):
-    return np.ones(len(index)) if daily else index.days_in_month.to_numpy(dtype=float)
+from .forecast_calendar import holidays, exposure
 
 
 def calendar(index, daily):
@@ -23,9 +19,8 @@ def calendar(index, daily):
         return None
     days = (index - pd.Timestamp("2020-01-01")).days.to_numpy()
     phase = 2*np.pi*days/365.2425
-    month_day = index.month.to_numpy()*100 + index.day.to_numpy()
     return np.column_stack((np.sin(phase), np.cos(phase), np.sin(2*phase),
-                           np.cos(2*phase), np.isin(month_day, FIXED_HOLIDAYS).astype(float)))
+                           np.cos(2*phase), holidays(index).astype(float)))
 
 
 @dataclass

@@ -82,6 +82,8 @@ def features(index, hdd=None):
     angle=2*np.pi*(index-pd.Timestamp("2020-01-01")).days.to_numpy()/365.2425
     terms=[np.sin(angle),np.cos(angle),np.sin(2*angle),np.cos(2*angle)]
     terms.extend((index.dayofweek==d).astype(float) for d in range(6))
+    from .forecast_calendar import holidays
+    terms.append(holidays(index).astype(float))
     if hdd is not None:
         terms.append(np.asarray(hdd,dtype=float))
     return np.column_stack(terms)
