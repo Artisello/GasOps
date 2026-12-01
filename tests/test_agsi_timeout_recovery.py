@@ -116,3 +116,43 @@ def test_inventory_recovery_diagnostics_distinguish_missing_and_failed(source,la
     assert row["recovery"]["unresolved_failed_days"]==1
     assert row["recovery"]["unobserved_attempted_days"]==1
     assert row["recovery"]["unattempted_days"]==11
+
+
+@pytest.mark.parametrize("source",["agsi","alsi"])
+@pytest.mark.parametrize("age,hours",[(10,6),(20,24)])
+def test_omitted_old_gas_day_remains_recoverable(source,age,hours):
+    day=DAY-timedelta(days=age)
+    history={str(DAY-timedelta(days=i)):[NOW.isoformat(),True,True] for i in range(90)}
+    history[str(day)]=[NOW.isoformat(),True,False]
+    saved={"attempts":{source:history}}
+    options={"api_key":"fixture","sources":(source,)}
+    before=ops.plan(None,saved,NOW+timedelta(hours=hours,minutes=-1),**options)
+    assert all(not a<=day<=b for _,_,_,a,b,_ in before)
+    after=ops.plan(None,saved,NOW+timedelta(hours=hours),**options)
+    assert [(a,b) for _,_,_,a,b,_ in after if a<=day<=b]==[(day,day)]
+    assert all(refresh for _,_,_,a,b,refresh in after if a<=day<=b)
+
+
+@pytest.mark.parametrize("source",["agsi","alsi"])
+def test_old_omitted_dates_have_bounded_fair_exact_day_retries(source):
+    gaps=[DAY-timedelta(days=i) for i in (8,9,10,20)]
+    history={str(DAY-timedelta(days=i)):[NOW.isoformat(),True,True] for i in range(90)}
+    for i,d in enumerate(gaps):history[str(d)]=[(NOW-timedelta(hours=30+i)).isoformat(),True,False]
+    saved={"attempts":{source:history}}
+    options={"api_key":"fixture","sources":(source,)}
+    work=ops.plan(None,saved,NOW,**options)
+    assert {a for _,_,_,a,b,_ in work if a==b}==set(gaps[1:3])
+    for _,_,_,a,b,_ in work:history[str(a)]=[NOW.isoformat(),True,False]
+    work=ops.plan(None,saved,NOW,**options)
+    assert {a for _,_,_,a,b,_ in work if a==b}=={gaps[0],gaps[3]}
+
+
+@pytest.mark.parametrize("source,label",[("agsi","GIE · AGSI+"),("alsi","GIE · ALSI")])
+def test_inventory_gap_diagnostic_even_without_transport_recovery(source,label):
+    saved={"attempts":{source:{str(DAY):[NOW.isoformat(),True,False],
+                               str(DAY-timedelta(days=1)):[NOW.isoformat(),False,False]}}}
+    row=next(r for r in session_health({"operational_acquisition":saved},NOW) if r["source"]==label)
+    gaps={r["gas_day"]:r for r in row["coverage_gaps"]}
+    assert gaps[str(DAY)]["outcome"]=="not_observed"
+    assert gaps[str(DAY-timedelta(days=1))]["outcome"]=="refresh_failed"
+    assert gaps[str(DAY-timedelta(days=2))]["outcome"]=="not_attempted"
