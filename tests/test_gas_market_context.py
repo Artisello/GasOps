@@ -79,3 +79,27 @@ def test_civil_preview_only_today_and_correct_basis():
     assert c.civil_preview(state,"wind",DAY,NOW) is None
     item["rows"][0]["quantity_basis"]="unknown"
     assert c.civil_preview(state,"wind",today,NOW) is None
+
+
+def test_panel_keeps_gas_first_and_respects_terna_access(monkeypatch):
+    from contextlib import nullcontext
+    from gasops_app import gas_market_context_page as page
+    cards=[];tables=[]
+    monkeypatch.setattr(page,"st",SimpleNamespace(subheader=lambda *a:None,
+        expander=lambda *a:nullcontext(),dataframe=lambda rows,**kwargs:tables.append(rows),
+        caption=lambda *a:None,markdown=lambda *a:None))
+    monkeypatch.setattr(page,"kpi_grid",lambda rows:cards.extend(rows))
+    monkeypatch.setattr(page,"info",lambda *a:None)
+    monkeypatch.setattr(page,"cached_lng",lambda *a:None)
+    measure=Measure(Decimal("500"),"GWh/d",DAY,"ENTSOG","ENTSOG",retrieved_at=AT,
+                    status="historical",freshness="fresh",coverage=Coverage(1,1))
+    status=SimpleNamespace(gas_day=DAY,components=(BalanceComponent("power","Power","outflow",measure),))
+    result=LNG(({"date":"2026-11-30","eu":Decimal("81")},),AT,"fixture","download ufficiale")
+    state={SNAPSHOT:power([row()]),"acer_lng_result_v1":result}
+    page.panel(status,state,None,NOW,current=True,terna_allowed=True)
+    assert [r[0] for r in cards]==["Gas per termoelettrico","Produzione termoelettrica","Prezzo GNL UE"]
+    assert [r[2] for r in cards]==["GWh gas/d","GWh elettrici","€/MWh"]
+    cards.clear();tables.clear()
+    page.panel(status,state,None,NOW,current=True,terna_allowed=False)
+    assert [r[0] for r in cards]==["Gas per termoelettrico","Prezzo GNL UE"]
+    assert not any("Produzione termoelettrica" in r["Indicatore"] for table in tables for r in table)
