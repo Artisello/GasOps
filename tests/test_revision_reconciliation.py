@@ -187,3 +187,69 @@ def test_zero_base_revision_has_no_percent_or_materiality(network):
     row=evaluate(network,b,[obs(b,0)],[obs(b,10,edition=2)])
     assert row["absolute_gwh_d"]=="10" and row["absolute_pct"] is None
     assert row["materiality"]=="not_assessed"
+
+
+def partial_copy(b,rows,edition=1,*,bulk=False,**kw):
+    d=dict(partial=True,partial_reasons=("pagination_unverified",),
+           acquisition_mode="fresh_sequence")
+    if bulk:
+        d.update(partial_reasons=("bulk_flow_only","pagination_unverified"),
+                 acquisition_mode="bulk_flow_documentary")
+    d.update(kw)
+    return copy(b,rows,edition,**d)
+
+
+def test_documentary_positive_revision_does_not_promote_strict_result(network):
+    b=binding(network)
+    copies=[partial_copy(b,[obs(b,100)]),partial_copy(b,[obs(b,110,edition=2,status="Confirmed")],2)]
+    report=reconcile(network,copies,DAY,NOW)
+    row=select(report,b)
+    assert row["state"]=="unknown" and row["delta_gwh_d"] is None
+    d=row["documentary"]
+    assert d["available"] and d["state"]=="value_changed" and D(d["delta_gwh_d"])==10
+    assert d["before"]["status"]=="provisional" and d["after"]["status"]=="confirmed"
+    assert not d["revision_scope_verified"]
+    assert report["documentary_summary"]["changes"]==1 and report["compared"]==0
+
+
+def test_documentary_flow_only_copy_does_not_erase_programme_editions(network):
+    b=binding(network)
+    old=obs(b,100,indicator="Nomination")
+    new=obs(b,110,edition=2,indicator="Nomination")
+    copies=[partial_copy(b,[old]),partial_copy(b,[new],2),
+            partial_copy(b,[obs(b,120,edition=3)],3,bulk=True)]
+    row=select(reconcile(network,copies,DAY,NOW),b,"Nomination")
+    assert row["state"]=="unknown"
+    assert row["documentary"]["available"] and D(row["documentary"]["delta_gwh_d"])==10
+
+
+@pytest.mark.parametrize("defect",["missing","failed","local_conflict","unknown_reason","wrong_vintage","same_time_conflict","bad_manifest"])
+def test_documentary_does_not_bridge_invalid_relevant_editions(network,defect):
+    b=binding(network);a=obs(b,100);z=obs(b,110,edition=2)
+    old=partial_copy(b,[a]);new=partial_copy(b,[z],2)
+    if defect=="missing":new.records=()
+    elif defect=="failed":new.failed=True
+    elif defect=="local_conflict":new.records=(replace(z,quality_status="conflict",value=None),)
+    elif defect=="unknown_reason":new.partial_reasons=("partial_reason_unverified",)
+    elif defect=="wrong_vintage":new.records=(replace(z,retrieved_at=old.acquired),)
+    elif defect=="same_time_conflict":new.records=(z,replace(z,value=D(99)))
+    elif defect=="bad_manifest":new.page_manifest=({"offset":0,"acquired_at":new.acquired.isoformat(),"sha256":"bad"},)
+    row=select(reconcile(network,[old,new],DAY,NOW),b)
+    assert not row["documentary"]["available"]
+    assert row["documentary"]["delta_gwh_d"] is None
+
+
+def test_documentary_conflicting_same_publication_is_not_a_revision(network):
+    b=binding(network);a=obs(b,100)
+    z=replace(a,value=D(130),retrieved_at=STOP+timedelta(hours=3))
+    row=select(reconcile(network,[partial_copy(b,[a]),partial_copy(b,[z],2)],DAY,NOW),b)
+    assert row["documentary"]["available"] and row["documentary"]["state"]=="conflict"
+    assert row["documentary"]["delta_gwh_d"] is None
+
+
+def test_documentary_failed_latest_refresh_blocks_comparison(network):
+    b=binding(network)
+    copies=[partial_copy(b,[obs(b,100)]),partial_copy(b,[obs(b,120,edition=2)],2)]
+    row=select(reconcile(network,copies,DAY,NOW,failures={b.point_direction}),b)
+    assert not row["documentary"]["available"]
+    assert row["documentary"]["reason"]=="aggiornamento_fallito"
