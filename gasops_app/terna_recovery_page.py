@@ -23,6 +23,8 @@ def launch(*,force=False,current=True,now=None):
         st.session_state.pop(recovery.JOB,None)
         _gate("profile_not_authorized",now);return
     state=st.session_state
+    if not current and recovery.JOB not in state:
+        _gate("historical_selection",now);return
     try:client,secret=credentials(st.secrets)
     except (ValueError,KeyError,FileNotFoundError):client,secret=credentials()
     if not client or not secret:
