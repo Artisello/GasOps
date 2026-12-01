@@ -12,6 +12,8 @@ import math
 RESOLUTION=Decimal("0.01")
 TOLERANCE=3*RESOLUTION/2
 LEGACY_TOLERANCE=Decimal("0.03")
+MIXED_GROSS_STEP=Decimal("0.1")
+MIXED_BOUND=(2*MIXED_GROSS_STEP+RESOLUTION)/2
 FIELDS=("withdrawal_gwh_d","injection_gwh_d","net_withdrawal_gwh_d")
 
 
@@ -71,10 +73,20 @@ def audit(row):
         elif n is None:state="net_missing"
         elif abs(residual)<=TOLERANCE:state="consistent"
         else:state="discrepancy"
+        # This is a conditional explanation, never a qualification rule.
+        mixed="not_assessed"
+        if original and not invalid and residual is not None:
+            if w%MIXED_GROSS_STEP or n%MIXED_GROSS_STEP or i%RESOLUTION:
+                mixed="off_hypothesized_grid"
+            else:
+                mixed="compatible" if abs(residual)<=MIXED_BOUND else "outside_bound"
         return {"withdrawal_gwh_d":_json_number(w),"injection_gwh_d":_json_number(i),
                 "net_withdrawal_gwh_d":_json_number(n),
                 "calculated_net_gwh_d":_json_number(computed),
                 "residual_gwh_d":_json_number(residual),
+                "residual_decimal_gwh_d":str(residual) if residual is not None and not invalid else None,
+                "mixed_grid_assessment":mixed,
+                "mixed_grid_conditional_bound_gwh_d":float(MIXED_BOUND),
                 "absolute_residual_gwh_d":_json_number(abs(residual)) if residual is not None else None,
                 "tolerance_gwh_d":float(TOLERANCE),
                 "documented_resolution_gwh_d":float(RESOLUTION),
@@ -96,7 +108,7 @@ def precision_profile(rows):
     """
     from collections import Counter
     profile={k:{"observed":0,"on_0_1_grid":0,"on_0_01_grid":0,"stored_decimal_places":Counter()} for k in FIELDS}
-    checked=compatible=outside=0
+    checked=compatible=outside=discrepant_compatible=discrepant_outside=0
     for row in rows:
         if row.get("precision_basis")!="source_decimal" or row.get("consistency") not in ("consistent","discrepancy"):
             continue
@@ -111,15 +123,21 @@ def precision_profile(rows):
                 p["on_0_01_grid"]+=int(v%RESOLUTION==0)
                 p["stored_decimal_places"][str(max(0,-v.as_tuple().exponent))]+=1
             w,i,n=values
-            if w%Decimal(".1")==0 and n%Decimal(".1")==0 and i%RESOLUTION==0:
+            if w%MIXED_GROSS_STEP==0 and n%MIXED_GROSS_STEP==0 and i%RESOLUTION==0:
                 checked+=1
                 residual=abs(w-i-n)
-                if residual<=Decimal(".105"):compatible+=1
-                else:outside+=1
+                discrepant=row["consistency"]=="discrepancy"
+                if residual<=MIXED_BOUND:
+                    compatible+=1
+                    discrepant_compatible+=int(discrepant)
+                else:
+                    outside+=1
+                    discrepant_outside+=int(discrepant)
     return {"fields":{k:{**p,"stored_decimal_places":dict(p["stored_decimal_places"])} for k,p in profile.items()},
             "mixed_grid_hypothesis":{"withdrawal_step_gwh_d":.1,"injection_step_gwh_d":.01,
-                "net_withdrawal_step_gwh_d":.1,"conditional_bound_gwh_d":.105,
-                "checked":checked,"compatible":compatible,"outside":outside},
+                "net_withdrawal_step_gwh_d":.1,"conditional_bound_gwh_d":float(MIXED_BOUND),
+                "checked":checked,"compatible":compatible,"outside":outside,
+                "discrepancies_compatible":discrepant_compatible,"discrepancies_outside":discrepant_outside},
             "provider_rounding_verified":False,"qualification_changed":False,
             "limitation":"Observed grid and stored decimal scale are not proof of actual source accuracy or aggregation. GIE v007 specifies two-digit accuracy for all three fields. Mixed-grid bound is illustrative only."}
 
