@@ -589,7 +589,7 @@ def overview_panel():
         from .weather_source import enabled as weather_enabled
         job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,
                                    event_day=status.gas_day,include_current_iip=True,monthly=True,
-                                   secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,**requested)
+                                   secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,forecast_history=True,**requested)
     watch(store,job,connections)
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
