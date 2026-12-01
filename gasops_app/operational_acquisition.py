@@ -253,7 +253,7 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None, bulk_day=None):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None, bulk_day=None, quantity_day=None):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
     from .event_recovery import execute,provider_paused,throttle
@@ -278,6 +278,17 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             if throttle(store,saved,"entsog",clock(),acquisition_diagnostic_fields(error)):
                 throttled.add("entsog")
             catalog=None
+    # Secondary documentary request never precedes the fast physical-flow bootstrap.
+    if quantity_day is not None and "entsog" not in throttled:
+        from .piombino_quantities import recover
+        try:
+            if recover(store,network,quantity_day,clock(),clock=clock):
+                throttled.add("entsog")
+            attempt=journal(store).get("piombino_quantity_attempts",{}).get(str(quantity_day),{})
+            if attempt.get("at") and attempt["at"]>=now.isoformat():
+                checkpoint(store,clock().isoformat(),tally=("entsog",attempt.get("outcome")=="failed"))
+        except FAILURES:
+            pass
     latest=work[0][4] if work else None
     priority_cutoff=closed_gas_day(now)-timedelta(days=NETWORK_PRIORITY_DAYS-1)
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
@@ -561,14 +572,19 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
                     history[key][str(d)][1:]!=[True,True])
                 for d in _days(a,b))
             for source,key,_,a,b,_ in work) else None
+        from .piombino_quantities import due as quantity_due
+        quantity_day=next((d for d in (event_day or min(last or closed,closed),closed)
+                           if quantity_due(saved,d,now)),None) if events and maintain_current and network is not None else None
         lanes={}
         for name in ("entsog","gie"):
             requests=tuple(task for task in work if (task[0] in ("srg","network"))==(name=="entsog"))
             notices=tuple(task for task in event_tasks if (task[1] is not None)==(name=="entsog"))
-            if requests or notices or (detail and name=="gie" and api_key):
-                lanes[name]=(len(requests)+len(notices),partial(synchronize,store,network,requests,now,
+            quantitative=quantity_day if name=="entsog" else None
+            if requests or notices or quantitative is not None or (detail and name=="gie" and api_key):
+                lanes[name]=(len(requests)+len(notices)+int(quantitative is not None),partial(synchronize,store,network,requests,now,
                     api_key=api_key,detail=detail,event_tasks=notices,family_name=name,
-                    **({"bulk_day":bulk_day} if name=="entsog" and bulk_day is not None else {})))
+                    **({"bulk_day":bulk_day} if name=="entsog" and bulk_day is not None else {}),
+                    **({"quantity_day":quantitative} if quantitative is not None else {})))
         if monthly:
             from . import monthly_recovery
             if tasks:=monthly_recovery.plan(store,now,force=force):
