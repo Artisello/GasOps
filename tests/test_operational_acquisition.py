@@ -623,3 +623,61 @@ def test_event_recovery_does_not_interrupt_visible_flow_backfill(provider,monkey
     ops.synchronize(store,network,work,NOW,clock=lambda:NOW,pause=0,
                     event_tasks=(("interruptions:"+b.point_direction,b,DAY),))
     assert [c[0] for c in calls]==["flow","flow","events","flow"]
+
+
+def test_bulk_documentary_bootstrap_projects_224_cells_in_two_calls(provider):
+    from gasops_app import entsog_bulk
+    from gasops_app.italian_network_sources import load_catalog
+    from gasops_app.gas_data import cached_sources,entsog_cache_audit
+    network,store,run=provider
+    catalog=load_catalog(store)
+    assert not entsog_bulk.recover(store,network,catalog,DAY,NOW,clock=lambda:NOW,pause=lambda _:None)
+    requests=[params for url,params in run["requests"] if "operationaldatas" in url]
+    assert len(requests)==2 and all(len(p["pointDirection"].split(","))==8 for p in requests)
+    assert all(p["indicator"]=="Physical Flow" and p["from"]==str(DAY-timedelta(days=13)) for p in requests)
+    audit={}
+    snapshots,_,_,_=cached_sources(Store(store.path),network,NOW,DAY-timedelta(days=13),DAY,network_audit=audit)
+    assert len(snapshots)==16 and sum(len(s.records) for s in snapshots)==224
+    assert all(s.partial and s.cached and s.acquisition_mode=="bulk_flow_documentary" for s in snapshots)
+    assert all(len(audit[b.point_direction]["bulk_flow_days"])==14 for b in verified_bindings(network))
+    report=entsog_cache_audit({"first":DAY-timedelta(days=13),"last":DAY,"snapshots":snapshots,
+        "entsog_cache_audit":audit},network,ops.journal(store),DAY,NOW)
+    assert report["projected"]==224 and not ops.journal(store).get("attempts")
+    status=observed(network,store,NOW,DAY)
+    assert status.entry_flow_observed.value==6 and status.entry_flow_observed.coverage.valid==6
+    assert not status.indicator_qualifications.get("entry",{}).get("qualified",False)
+    before=len(run["requests"])
+    entsog_bulk.recover(store,network,catalog,DAY,NOW,clock=lambda:NOW,pause=lambda _:None)
+    assert len(run["requests"])==before
+
+
+def test_bulk_incomplete_response_does_not_replace_or_invent_observations(provider):
+    from gasops_app import entsog_bulk
+    from gasops_app.italian_network_sources import load_catalog
+    network,store,run=provider
+    catalog=load_catalog(store)
+    run["fail_day"]=DAY
+    assert not entsog_bulk.recover(store,network,catalog,DAY,NOW,clock=lambda:NOW,pause=lambda _:None)
+    assert not entsog_bulk.cached_snapshots(store,network,DAY-timedelta(days=13),DAY,NOW)
+    saved=ops.journal(store)
+    assert len(saved["bulk_flow_attempts"])==2 and all(r["outcome"]=="failed" for r in saved["bulk_flow_attempts"].values())
+    assert not saved.get("attempts")
+    # Traditional requests still recover the individually available days.
+    run["fail_day"]=None
+    acquire(network,store,run,first=DAY,last=DAY,sources=("network",))
+    assert observed(network,store,NOW,DAY).entry_flow_observed.coverage.valid==6
+
+
+def test_bulk_provider_quota_pauses_sequential_fallback(provider,monkeypatch):
+    from gasops_app import entsog_bulk
+    from gasops_app.italian_network_sources import load_catalog
+    from gasops_app.public_data import SourceUnavailable
+    network,store,run=provider
+    catalog=load_catalog(store)
+    def limited(*args,**kwargs):
+        raise SourceUnavailable("quota",code="rate_limit",http_status=429,retry_after_seconds=7200)
+    monkeypatch.setattr(entsog_bulk,"load_group",limited)
+    assert entsog_bulk.recover(store,network,catalog,DAY,NOW,clock=lambda:NOW,pause=lambda _:None)
+    saved=ops.journal(store)
+    assert len(saved["bulk_flow_attempts"])==1
+    assert saved["provider_retry_at"]["entsog"]==(NOW+timedelta(hours=2)).isoformat()
