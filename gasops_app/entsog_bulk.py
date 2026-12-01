@@ -6,6 +6,7 @@ remain authoritative for other indicators and qualification.
 from datetime import date, timedelta
 from hashlib import sha256
 import json
+from time import monotonic
 
 from .entsog import URL, READ_TIMEOUT
 from .italian_network import verified_bindings
@@ -91,7 +92,7 @@ def cached_snapshots(store,network,first,last,now):
     return output
 
 
-def recover(store,network,catalog,day,now,*,clock,pause):
+def recover(store,network,catalog,day,now,*,clock,pause,elapsed=monotonic):
     """Two scoped requests at most for the current 16 directions; no normal journal promotion."""
     from .operational_acquisition import journal,checkpoint,_verified
     from .event_recovery import provider_paused,retry_delay,throttle
@@ -106,9 +107,14 @@ def recover(store,network,catalog,day,now,*,clock,pause):
         at=timestamp(previous.get("at"))
         if at is not None and at<=clock() and clock()-at<retry_delay(previous):continue
         fields={"reason_code":None,"http_status":None}
+        started=elapsed()
+        numeric=0; reused=None; acquired=None
         try:
             result=load_group(store,group,first,day,now)
             failed=result["failed"]
+            reused=bool(result["cached"])
+            acquired=result["acquired"].isoformat()
+            numeric=sum(len(s.records) for s in result["snapshots"])
             if failed:fields=refresh_diagnostic_fields(result)
         except (SourceUnavailable,ValueError,OSError) as exc:
             fields=acquisition_diagnostic_fields(exc)
@@ -117,7 +123,9 @@ def recover(store,network,catalog,day,now,*,clock,pause):
         count=previous.get("failure_streak",0)
         streak=min(8,count+1) if previous.get("reason_code")==fields["reason_code"] else 1
         item={"at":at.isoformat(),"first":str(first),"last":str(day),"outcome":"failed" if failed else "complete",
-              "failure_streak":streak if failed else 0,**fields}
+              "failure_streak":streak if failed else 0,"duration_seconds":round(max(0,elapsed()-started),3),
+              "expected_cells":len(group)*14,"numeric_cells":numeric,"cache_reused":reused,
+              "acquired_at":acquired,**fields}
         attempts={**saved.get("bulk_flow_attempts",{}),key:item}
         attempts=dict(sorted(attempts.items(),key=lambda entry:entry[1]["at"])[-60:])
         saved["bulk_flow_attempts"]=attempts
@@ -126,3 +134,21 @@ def recover(store,network,catalog,day,now,*,clock,pause):
         if fields["http_status"] in (401,403,503):return True
         pause(0.5)
     return False
+
+
+def diagnostics(network,saved,day,now):
+    """Report scoped attempts without treating journal success as cache coverage."""
+    attempts=saved.get("bulk_flow_attempts",{})
+    rows=[]
+    for group in groups(network):
+        item=attempts.get(prefix(group)+str(day))
+        at=timestamp(item.get("at")) if item else None
+        row={"directions":[b.point_direction for b in group],"expected_cells":len(group)*14,
+             "outcome":"not_recorded"}
+        if at is not None and at<=now and item.get("first")==str(day-timedelta(days=13)) and item.get("last")==str(day):
+            row.update({k:item[k] for k in ("at","outcome","duration_seconds","numeric_cells","cache_reused",
+                        "acquired_at","reason_code","http_status") if k in item})
+        rows.append(row)
+    return {"first":str(day-timedelta(days=13)),"last":str(day),"groups":rows,
+            "qualification_changed":False,
+            "limitation":"Latest scoped attempts; timings include loader/cache work, not UI rendering or provider-only latency."}
