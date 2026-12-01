@@ -1,0 +1,75 @@
+from datetime import date,datetime,timedelta,timezone
+import json
+import pytest
+from gasops_app import entsog,srg_history as h,operational_acquisition as ops
+from gasops_app import operational_demand_forecast as f
+from gasops_app.data import ROME
+from gasops_app.store import Store
+
+NOW=datetime(2026,12,1,18,tzinfo=timezone.utc)
+
+def seed_month(store,first,last):
+    rows=[]
+    for i in range((last-first).days+1):
+        day=first+timedelta(days=i)
+        for point in entsog.POINTS:
+            rows.append({"operatorKey":point[:11],"pointKey":point[11:-4],"directionKey":"exit",
+                "indicator":"Physical Flow","periodType":"day","unit":"kWh/d",
+                "periodFrom":datetime.combine(day,datetime.min.time().replace(hour=6),ROME).isoformat(),
+                "periodTo":datetime.combine(day+timedelta(days=1),datetime.min.time().replace(hour=6),ROME).isoformat(),
+                "flowStatus":"Provisional","value":100_000_000})
+    store.cache(entsog.monthly_key(first),NOW.isoformat(),json.dumps({"operationalData":rows,
+        "meta":{"count":len(rows),"total":len(rows),"offset":0,"limit":500}}))
+
+
+def test_history_plan_bounded_and_skips_complete_month(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    seed_month(store,date(2026,10,1),date(2026,10,31))
+    work=h.plan(store,{},NOW)
+    assert len(work)==3
+    assert work[0]==(date(2026,9,1),date(2026,9,30))
+    assert all(first<date(2026,11,1) for first,_ in work)
+    assert not h.plan(store,{"srg_history_last_batch":NOW.isoformat()},NOW)
+    assert not h.plan(store,{"provider_throttle":{"entsog":NOW.isoformat()}},NOW)
+    assert len(list(entsog.month_windows(date(2026,11,30),entsog.FORECAST_MONTHS)))==37
+
+
+def test_forecast_reads_old_months_without_network_or_demo(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    seed_month(store,date(2024,1,1),date(2024,1,31))
+    seed_month(store,date(2026,11,1),date(2026,11,30))
+    monkeypatch.setattr(entsog,"retrieve",lambda *a,**kw:pytest.fail("Unexpected network request"))
+    b=f.cached_bundle(store,NOW)
+    s,_=f.history(b,NOW)
+    assert s.notna().sum()==61
+    assert s.loc["2024-01-01"]==300
+    assert s.loc["2026-11-30"]==300
+    assert s.loc["2025-01-01"]!=s.loc["2025-01-01"]
+
+
+def test_backfill_stops_after_failure_and_preserves_journal(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[]
+    def fetch(store,first,end,**kw):
+        calls.append((first,end))
+        raise entsog.SourceUnavailable("Fixture transport failure")
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    assert calls==list(work[:1])
+    saved=ops.journal(store)
+    assert saved["srg_history_last_batch"]==NOW.isoformat()
+    assert saved["srg_history_attempts"][str(work[0][0])]["outcome"]=="failed"
+    assert not h.plan(store,saved,NOW)
+
+
+def test_backfill_reuses_existing_month_cache_key_and_single_request(monkeypatch):
+    calls=[]
+    def retrieve(store,**kwargs):
+        calls.append(kwargs)
+        return "fixture"
+    monkeypatch.setattr(entsog,"retrieve",retrieve)
+    assert entsog.load_history_month(None,date(2024,1,1),date(2024,1,31),now=NOW)=="fixture"
+    assert calls[0]["key"]=="entsog-srg-three-v4-2024-01"
+    assert calls[0]["attempts"]==1 and calls[0]["timeout"]==(5,65)
+    assert calls[0]["params"]["from"]=="2024-01-01" and calls[0]["params"]["to"]=="2024-01-31"
