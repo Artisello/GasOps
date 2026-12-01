@@ -119,7 +119,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Bounded public provider diagnostic
-        run: python -m scripts.entsog_contract_probe --day 2026-11-28
+        run: python -m scripts.entsog_contract_probe --day 2026-11-28 --timeout 65 --case tarvisio_cet --case srg_cet
       - uses: actions/upload-artifact@v7
         if: always()
         with:
