@@ -127,3 +127,30 @@ def test_agsi_health_distinguishes_stock_and_gross_flow_publications():
     row=next(r for r in h.session_health(state,NOW) if r["source"]=="GIE · AGSI+")
     assert row["metric_coverage"]["withdrawal"]["available"]==1
     assert row["metric_coverage"]["withdrawal"]["confirmed"]==0
+
+
+def test_terna_source_health_rejects_duplicate_and_invalid_slot_days():
+    from gasops_app.terna_power import latest_day,GENERATION_BASIS_V1
+    from gasops_app.terna_acceptance import SNAPSHOT
+    day=latest_day(NOW)
+    def row(d,slots=96):
+        return {"gas_day":str(d),"metric":"Thermal","gwh":300,
+                "expected_slots":slots,"valid_slots":slots,"quantity_basis":GENERATION_BASIS_V1}
+    good=row(day)
+    duplicate=row(day-timedelta(days=1))
+    invalid=row(day-timedelta(days=2),95)
+    state={SNAPSHOT:{"acquired":NOW.isoformat(),"rows":[good,duplicate,dict(duplicate),invalid]}}
+    result=h._terna(state,NOW,"Thermal")
+    assert result["valid"]==1 and result["latest"]==str(day)
+    assert "0,25" in result["note"] and result["status"]=="Da verificare"
+
+
+def test_eurostat_health_matches_eight_hour_loader_ttl():
+    from gasops_app.live_sources import BUNDLES
+    index=pd.date_range("2026-05-01",periods=6,freq="MS")
+    f=pd.DataFrame({"period":index.strftime("%Y-%m-%d"),"timestamp_utc":[x.isoformat() for x in utc_starts(index,"monthly")],
+                    "energy_unit":"GWh","price_unit":"","source_flag":"","demand_gwh":[100.]*6})
+    b=frame_bundle(f,Origin(name="Eurostat · Italia",kind=Kind.HISTORICAL,fields=("demand_gwh",),
+                           grain="monthly",description="fixture",retrieved_at=NOW-timedelta(hours=9)))
+    result=h._bundle({BUNDLES:{"monthly":b}},"monthly",NOW,"demand_gwh","Eurostat · consumo","Italia")
+    assert result["valid"]==6 and result["stale"]
