@@ -43,6 +43,15 @@ def cases(day):
     ]
 
 
+def programme_cases(day):
+    """Explicit opt-in controls; the normal nine-case probe stays unchanged."""
+    points={"tarvisio":TARVISIO,"mazara":"IT-TSO-0001ITP-00093entry"}
+    return [(f"{label}_{indicator.lower()}_cet","operationaldatas",
+             {"pointDirection":point,"from":str(day),"to":str(day),"indicator":indicator,
+              "periodType":"day","timeZone":"CET","limit":20,"offset":0})
+            for label,point in points.items() for indicator in ("Nomination","Renomination")]
+
+
 def summarize(body, endpoint):
     result = {"sha256": sha256(body).hexdigest(), "bytes": len(body)}
     try:
@@ -122,6 +131,7 @@ def main():
         parser.error("Choose a gas day at least one day before the last closed day.")
     selected=cases(day)
     if args.case:
+        selected+=programme_cases(day)
         names=set(args.case)
         if names-{label for label,_,_ in selected}:parser.error("Unknown case name.")
         selected=[case for case in selected if case[0] in names]

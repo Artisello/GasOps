@@ -6,8 +6,8 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 
-from .entsog import URL, SOURCE, gas_timestamp, _start, _last_completed
-from .public_data import retrieve, SourceSchemaError, SourceUnavailable
+from .entsog import URL, SOURCE, gas_timestamp, _start, _last_completed, READ_TIMEOUT
+from .public_data import retrieve, SourceSchemaError, SourceUnavailable, acquisition_diagnostic_fields
 from .models import utc_now
 
 MANUAL = "https://transparency.entsog.eu/api/archiveDirectories/8/api-manual/ENTSOG_TP_API_UserManual_v3.0.pdf"
@@ -172,13 +172,14 @@ def load_network(store,point,first,last,*,now=None):
         return retrieve(store,key=f"entsog-network-v1:{point}:{first}:{last}{suffix}",name="ENTSOG Network",
                         url=URL,parse=parser,ttl=timedelta(hours=12),
                         params={**params,"indicator":",".join(indicators)},
-                        attempts=1,timeout=(5,20),diagnostics=True,max_bytes=2_000_000)
+                        attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,max_bytes=2_000_000)
     try:
         return get(INDICATORS)
     except SourceUnavailable as primary:
         # A failed multi-indicator query must not prevent retrieving published
         # flows. At most two narrower retries; do not retry provider throttling.
-        if any(code in str(primary) for code in ("HTTP 429","HTTP 401","HTTP 403")):
+        fields=acquisition_diagnostic_fields(primary)
+        if fields["http_status"] in (401,403,429) or fields["reason_code"] in ("access_denied","rate_limit") or "retry_after_seconds" in fields:
             raise
         valid=[]
         diagnostics=["Richiesta complessiva: "+str(primary)]
@@ -188,7 +189,8 @@ def load_network(store,point,first,last,*,now=None):
                 valid.append((indicators,get(indicators,suffix)))
             except SourceUnavailable as error:
                 diagnostics.append(label+": "+str(error))
-                if any(code in str(error) for code in ("HTTP 429","HTTP 401","HTTP 403")):
+                fields=acquisition_diagnostic_fields(error)
+                if fields["http_status"] in (401,403,429) or fields["reason_code"] in ("access_denied","rate_limit") or "retry_after_seconds" in fields:
                     break
         if not valid:
             raise SourceUnavailable(" · ".join(diagnostics)) from None
@@ -297,7 +299,7 @@ def load_programmes(store,point,first,last,*,now=None,refresh=False):
         return parse_network(payload,point,first,last,when,**kwargs)
     return retrieve(store,key=f"entsog-programmes-v1:{point}:{first}:{last}",name="ENTSOG programmes",
                     url=URL,parse=parser,ttl=timedelta(hours=2),refresh=refresh,params=params,
-                    attempts=1,timeout=(5,30),diagnostics=True,max_bytes=2_000_000)
+                    attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,max_bytes=2_000_000)
 
 
 def production_catalog_match(catalog):
@@ -330,7 +332,7 @@ def load_production_candidate(store,catalog,first,last,*,now=None):
         return result
     page=retrieve(store,key=f"entsog-production-candidate-v1:{first}:{last}",name="ENTSOG produzione SRG",
                   url=URL,parse=parser,params=params,ttl=timedelta(hours=12),attempts=1,
-                  timeout=(5,20),diagnostics=True,max_bytes=2_000_000)
+                  timeout=(5,READ_TIMEOUT),diagnostics=True,max_bytes=2_000_000)
     at=page["acquired"]
     if at.utcoffset() is None or at>now:
         # now is the request start in the app; the real response can have a

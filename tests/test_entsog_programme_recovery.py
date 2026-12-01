@@ -93,3 +93,62 @@ def test_wrong_indicator_rejected_and_cached_timestamp_retained(monkeypatch):
     ren=report["services"]["Renomination"]
     assert ren["cached"] and ren["http_status"] is None
     assert ren["acquired_at"]==NOW.isoformat()
+
+
+def test_nomination_failure_cooldown_is_scoped_and_persists(tmp_path,monkeypatch):
+    from datetime import timedelta
+    from gasops_app.store import Store
+    store=Store(tmp_path/"state.sqlite3")
+    calls=[]
+    def get(store,**kw):
+        calls.append(kw)
+        if kw["params"]["indicator"]=="Nomination":
+            raise SourceUnavailable("HTTP 404",code="http_error",http_status=404)
+        return parsed(kw,value=0)
+    monkeypatch.setattr(p,"retrieve",get)
+    report=p.recover(store,BINDING,DAY,now=NOW,clock=lambda:NOW)
+    assert report["services"]["Nomination"]["next_retry_at"]==(NOW+timedelta(hours=6)).isoformat()
+    assert all(c["timeout"]==(5,65) for c in calls)
+    calls.clear()
+    later=NOW+timedelta(hours=1)
+    report=p.recover(Store(store.path),BINDING,DAY,now=later,refresh=True,clock=lambda:later)
+    assert [c["params"]["indicator"] for c in calls]==["Renomination"]
+    nom=report["services"]["Nomination"]
+    assert nom["outcome"]=="deferred" and nom["last_http_status"]==404 and nom["value_gwh_d"] is None
+    calls.clear()
+    later=NOW+timedelta(hours=6)
+    p.recover(Store(store.path),BINDING,DAY,now=later,clock=lambda:later)
+    assert len(calls)==2
+
+
+def test_programme_rate_limit_pauses_other_sessions_and_background(tmp_path,monkeypatch):
+    from datetime import timedelta
+    from gasops_app.store import Store
+    from gasops_app.operational_acquisition import journal
+    from gasops_app.event_recovery import provider_paused
+    store=Store(tmp_path/"state.sqlite3")
+    calls=[]
+    def get(store,**kw):
+        calls.append(kw)
+        raise SourceUnavailable("HTTP 429",code="rate_limit",http_status=429,retry_after_seconds=7200)
+    monkeypatch.setattr(p,"retrieve",get)
+    p.recover(store,BINDING,DAY,now=NOW,clock=lambda:NOW)
+    later=NOW+timedelta(hours=1)
+    reopened=Store(store.path)
+    assert provider_paused(journal(reopened),"entsog",later)
+    report=p.recover(reopened,BINDING,DAY,now=later,clock=lambda:later)
+    assert len(calls)==1
+    assert all(r["outcome"]=="deferred" for r in report["services"].values())
+    assert all(r["next_retry_at"]==(NOW+timedelta(hours=2)).isoformat() for r in report["services"].values())
+
+
+def test_no_result_message_is_not_a_valid_empty_publication(monkeypatch):
+    def get(store,**kw):
+        with pytest.raises(ValueError) as error:
+            kw["parse"]('{"message":"No result found"}',NOW)
+        assert error.value.diagnostic_code=="provider_error"
+        raise SourceUnavailable("Provider response",code="provider_error")
+    monkeypatch.setattr(p,"retrieve",get)
+    report=p.recover(None,BINDING,DAY,now=NOW)
+    assert all(r["outcome"]=="failed" and r["value_gwh_d"] is None for r in report["services"].values())
+    assert not report["qualified_comparison"]

@@ -43,8 +43,9 @@ def programme_recovery_panel(binding,day):
             labels={"available":"Disponibile","partial":"Parziale","failed":"Errore",
                     "no_observation":"Nessuna osservazione","deferred":"Rinviato","refresh_failed":"Cache precedente"}
             st.dataframe([{"Indicatore":NAMES[indicator],"Esito":labels.get(row["outcome"],"Da verificare"),
-                           "GWh/d":row["value_gwh_d"],"HTTP":row["http_status"],
-                           "Motivo":row["reason_code"],"Acquisito":row["acquired_at"]}
+                           "GWh/d":row["value_gwh_d"],"HTTP":row["http_status"] or row.get("last_http_status"),
+                           "Motivo":row.get("previous_reason_code") or row["reason_code"],"Acquisito":row["acquired_at"],
+                           "Prossimo tentativo":row.get("next_retry_at")}
                           for indicator,row in report["services"].items()],hide_index=True,width="stretch")
             st.download_button("Scarica verifica programmi",json.dumps(report,ensure_ascii=False,indent=2),
                                "igor-entsog-programmes-recovery.json","application/json",key="entsog_programme_recovery_export",on_click="ignore")

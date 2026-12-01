@@ -127,3 +127,24 @@ jobs:
           path: igor-entsog-contract-probe.json
           retention-days: 7
           if-no-files-found: warn
+  entsog-programme-probe:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/p0-25-entsog-programmes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Bounded live programme availability
+        run: python -m scripts.entsog_contract_probe --day 2026-11-28 --timeout 65 --case tarvisio_nomination_cet --case tarvisio_renomination_cet --case mazara_nomination_cet --case mazara_renomination_cet --output igor-entsog-programme-probe.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: igor-entsog-programme-probe
+          path: igor-entsog-programme-probe.json
+          retention-days: 7
+          if-no-files-found: warn
