@@ -192,3 +192,24 @@ jobs:
           path: igor-entsog-live-acceptance.json
           retention-days: 14
           if-no-files-found: warn
+  entsog-bulk-flow-probe:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/p0-29-entsog-fast-coverage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Test two multi-point fourteen-day physical-flow queries
+        run: python -m scripts.entsog_contract_probe --day 2026-11-29 --timeout 65 --case bulk_flow_1 --case bulk_flow_2 --output igor-entsog-bulk-flow-probe.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: igor-entsog-bulk-flow-probe
+          path: igor-entsog-bulk-flow-probe.json
+          retention-days: 7
+          if-no-files-found: warn
