@@ -6,6 +6,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
+from .forecast_calendar import holidays, exposure, seasonal_reference
 
 BAYESIAN = "Bayesian seasonal"
 AUTOMATIC = "Automatic"
@@ -105,28 +106,21 @@ def _features(dates: pd.DatetimeIndex, daily: bool) -> np.ndarray:
     columns = [days / 365.2425, *seasonal]
     if daily:
         columns.extend((dates.dayofweek == day).astype(float) for day in range(6))
+        columns.append(holidays(dates).astype(float))
     return np.column_stack(columns)
 
 
 def _baseline(train: pd.Series, future: pd.DatetimeIndex, daily: bool, model: ModelName) -> np.ndarray:
     if model == "Seasonal naive":
-        season = 7 if daily else 12
-        values = train.to_numpy()
-        if len(train) < season:
+        if len(train) < (7 if daily else 12):
             return np.full(len(future), np.nan)
-        guesses = []
-        for horizon in range(len(future)):
-            idx = len(train) - season + horizon % season
-            comparable = values[idx::-season]
-            observed = comparable[np.isfinite(comparable)]
-            guesses.append(observed[0] if observed.size else np.nan)
-        return np.asarray(guesses)
+        return seasonal_reference(train,future,daily)
     usable = train.dropna()
     if len(usable) < (120 if daily else 24):
         return np.full(len(future), np.nan)
     from sklearn.linear_model import Ridge
-    fitted = Ridge(alpha=2.0).fit(_features(usable.index, daily), usable.to_numpy())
-    return fitted.predict(_features(future, daily)).clip(min=0)
+    fitted = Ridge(alpha=2.0).fit(_features(usable.index, daily), usable.to_numpy()/exposure(usable.index,daily))
+    return fitted.predict(_features(future, daily)).clip(min=0)*exposure(future,daily)
 
 
 def _predict(
