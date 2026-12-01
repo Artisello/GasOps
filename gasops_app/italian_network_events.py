@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
-from .entsog import SOURCE, _start
+from .entsog import SOURCE, _start, READ_TIMEOUT
 from .entsog_network import _amount, query_params
 from .iip_view import project_messages, _timestamp
 from .italian_network_sources import integer, timestamp
@@ -81,7 +81,7 @@ def load_interruptions(store, binding, first, last, *, refresh=False, recovery=F
         params={"operatorKey":binding.operator_id, "pointKey":binding.external_id,
                 "directionKey":binding.direction, "from":first.isoformat(),
                 "to":(last+timedelta(days=1)).isoformat(), "limit":200, "timeZone":"CET"},
-        parse=parse, ttl=timedelta(hours=12), attempts=1, timeout=(5,35 if recovery else 20),
+        parse=parse, ttl=timedelta(hours=12), attempts=1, timeout=(5,READ_TIMEOUT),
         refresh=refresh, diagnostics=True, max_bytes=2_000_000)
 
 

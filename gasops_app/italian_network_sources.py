@@ -6,7 +6,7 @@ import json
 import re
 from hashlib import sha256
 
-from .entsog import URL, SOURCE, _start, _last_completed, gas_timestamp
+from .entsog import URL, SOURCE, _start, _last_completed, gas_timestamp, READ_TIMEOUT
 from .entsog_network import INDICATORS, _amount, query_params
 from .italian_network import Observation
 from .entsog_publication import combine_status
@@ -65,7 +65,7 @@ def parse_catalog(text, acquired, *, cached=False, failed=False):
 def load_catalog(store, *, refresh=False):
     return retrieve(store, key="italian-map-opd-v1", name="Catalogo punti ENTSOG Italia", url=CATALOG_URL,
         params={"operatorKey": "IT-TSO-0001", "limit": 500}, parse=parse_catalog,
-        ttl=timedelta(days=7), attempts=1, timeout=(5, 20), refresh=refresh, diagnostics=True, max_bytes=2_000_000)
+        ttl=timedelta(days=7), attempts=1, timeout=(5, READ_TIMEOUT), refresh=refresh, diagnostics=True, max_bytes=2_000_000)
 
 
 @dataclass(frozen=True)
@@ -278,7 +278,7 @@ def load_point(store, binding, first, last, *, refresh=False, now=None):
             result = retrieve(store, key=prefix+str(offset),
                 name="ENTSOG · infrastruttura selezionata", url=URL, parse=parse,
                 params={**params, "offset": offset, "limit": 200}, ttl=timedelta(hours=12),
-                attempts=1, timeout=(5, 20), refresh=refresh, diagnostics=True, max_bytes=2_000_000,
+                attempts=1, timeout=(5, READ_TIMEOUT), refresh=refresh, diagnostics=True, max_bytes=2_000_000,
                 cache_result=lambda key,at,payload:staged.update({key:(at,payload)}))
         except SourceUnavailable as error:
             if not records:
