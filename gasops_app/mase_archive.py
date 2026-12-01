@@ -108,6 +108,33 @@ def observations():
     return result
 
 
+# Verified publication dates for archived monthly transcriptions. The mutable
+# upstream URL is not proof that a later edition was available historically.
+MONTHLY_PUBLICATION_DATES = {
+    "mase_unmig_report_2025": date(2026, 4, 27),
+    "mase_unmig_report_2026_feb": date(2026, 5, 22),
+    "mase_unmig_report_2026_mar": date(2026, 7, 13),
+}
+
+
+def monthly_reference_rows(day, as_of):
+    """Select the latest complete civil month and latest available vintage."""
+    candidates = []
+    for source, published in MONTHLY_PUBLICATION_DATES.items():
+        if published > as_of:
+            continue
+        report = REPORT_VINTAGES[source]
+        for period, geo, metric, unit, grain, value, flag in report_rows(source, read_report(source)):
+            if grain == "month" and period < day.strftime("%Y-%m") and geo in NATIONAL:
+                candidates.append(dict(period=period, geography=geo, unit=unit,
+                    value=value, source_id=source, source_url=report.url,
+                    edition=report.label, published_date=published.isoformat()))
+    if not candidates:
+        return []
+    rank=max((r["period"],r["published_date"]) for r in candidates)
+    return [r for r in candidates if (r["period"],r["published_date"])==rank]
+
+
 def as_bcm(value, unit):
     amount = Decimal(value)
     if unit == "bcm":
