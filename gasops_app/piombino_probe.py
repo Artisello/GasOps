@@ -3,11 +3,11 @@ from datetime import timedelta
 import json
 from time import sleep
 
-from .entsog import URL,_last_completed
+from .entsog import URL,_last_completed,READ_TIMEOUT
 from .entsog_network import query_params
-from .event_recovery import PIOMBINO,provider_paused,throttle
+from .event_recovery import PIOMBINO,provider_paused,provider_retry_at,throttle
 from .italian_network import verified_bindings
-from .italian_network_events import INTERRUPTIONS_URL,parse_interruptions
+from .italian_network_events import INTERRUPTIONS_URL,parse_interruptions,interruption_record_issue
 from .italian_network_sources import load_catalog,parse_point_page,complete_point_pages
 from .models import utc_now
 from .public_data import (retrieve,SourceUnavailable,SourceSchemaError,
@@ -43,6 +43,11 @@ def probe(store,network,day,*,now=None,pause=sleep,clock=utc_now):
         nonlocal blocked
         row={"outcome":"deferred","http_status":None,"reason_code":"deferred"}
         report["services"][name]=row
+        current=journal(store)
+        if provider_paused(current,"entsog",max(now,clock())):
+            blocked=True
+            until=provider_retry_at(current,"entsog")
+            row["next_retry_at"]=until.isoformat() if until else None
         if blocked:return None
         if len(report["services"])>1:pause(0.5)
         try:
@@ -77,7 +82,7 @@ def probe(store,network,day,*,now=None,pause=sleep,clock=utc_now):
             return parse_point_page(raw,binding,day,day,at,**kwargs)
         return retrieve(store,key=PREFIX+f"{day}:flow",name="ENTSOG Piombino Physical Flow",
             url=URL,params={**query_params(PIOMBINO,day,day),"indicator":"Physical Flow","limit":200,"offset":0},
-            parse=parse,ttl=timedelta(hours=12),refresh=True,attempts=1,timeout=(5,20),
+            parse=parse,ttl=timedelta(hours=12),refresh=True,attempts=1,timeout=(5,READ_TIMEOUT),
             diagnostics=True,max_bytes=2_000_000)
     flow=call("Piombino · flusso fisico",physical)
     if flow is not None:
@@ -91,14 +96,17 @@ def probe(store,network,day,*,now=None,pause=sleep,clock=utc_now):
             params={"operatorKey":b.operator_id,"pointKey":b.external_id,"directionKey":b.direction,
                     "from":str(day),"to":str(day+timedelta(days=1)),"limit":200,"timeZone":"CET"},
             parse=lambda raw,at,**kw:parse_interruptions(raw,at,b,day,day,**kw),
-            ttl=timedelta(hours=12),refresh=True,attempts=1,timeout=(5,20),
+            ttl=timedelta(hours=12),refresh=True,attempts=1,timeout=(5,READ_TIMEOUT),
             diagnostics=True,max_bytes=2_000_000)
     for name,point in (("Piombino · interruzioni",PIOMBINO),("Ravenna · interruzioni",CONTROL)):
         if not report["identity"][point]:continue
         item=call(name,lambda:events(bindings[point]))
         if item is not None:
+            issues=[interruption_record_issue(r,bindings[point],item["acquired"],max(now,clock())) for r in item["records"]]
             report["services"][name].update(received_records=item["received_records"],
                 reported_total=item["reported_total"],pagination_verified=item["partial"] is False,
+                record_issues=sorted({issue for issue in issues if issue}),
+                verified_records=sum(issue is None for issue in issues),
                 positive_records=sum(r["value"] is not None and r["value"]>0 for r in item["records"]))
     rows=report["services"]
     target=rows.get("Piombino · interruzioni",{})
