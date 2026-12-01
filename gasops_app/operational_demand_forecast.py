@@ -1,0 +1,160 @@
+"""Bounded retrospective SRG daily forecast and path-bootstrap demand risk.
+
+No network, no national balance or price/settlement implication.
+"""
+from datetime import timedelta
+from hashlib import sha256
+import json
+import numpy as np
+import pandas as pd
+
+from .data import ROME
+from .gas_calendar import closed_gas_day
+from .models import Kind
+from .quality import inspect
+from .risk import tail_metrics
+
+WINDOW=90
+HORIZON=7
+MIN_TRAIN=14
+MIN_SELECTION=14
+MIN_PATHS=20
+SEED=42
+SIMULATIONS=10000
+BASELINE="weekly_naive"
+CHALLENGER="weekday_median"
+
+
+def history(bundle,now):
+    if (bundle is None or bundle.origin.name!="ENTSOG · aggregati di prelievo SRG"
+        or bundle.origin.archive or bundle.origin.kind not in (Kind.LIVE,Kind.HISTORICAL)
+        or bundle.origin.grain!="daily" or bundle.origin.retrieved_at>now):
+        return None
+    end=pd.Timestamp(closed_gas_day(now))
+    calendar=pd.date_range(end-timedelta(days=WINDOW-1),end)
+    values=inspect(bundle,now).usable.reindex(calendar)
+    sectors=["distribution_gwh","industry_gwh","power_gwh"]
+    complete=values[sectors].notna().all(axis=1)
+    total=values[sectors].sum(axis=1,min_count=3)
+    valid=complete & np.isclose(total,values.demand_gwh,rtol=0,atol=1e-6)
+    series=values.demand_gwh.where(valid)
+    raw=bundle.rows
+    flags={}
+    for d,group in raw.groupby("period"):
+        if len(group)!=1:continue
+        flag=str(group.iloc[0]["source_flag"]).split()
+        if "versioni_in_conflitto" in flag or "aggregati_incompleti" in flag:
+            if pd.Timestamp(d) in series.index:series.loc[pd.Timestamp(d)]=np.nan
+        flags[d]=flag
+    return series,flags
+
+
+def _predict(train,dates,model):
+    values=[]
+    for d in dates:
+        same=train.loc[(train.index.dayofweek==d.dayofweek)].tail(4)
+        if model==BASELINE:
+            v=train.get(d-timedelta(days=7),np.nan)
+            # For forecast horizons <=7 this is an exact historical lag.
+        else:
+            observed=same.dropna()
+            v=float(observed.median()) if len(observed)>=2 else np.nan
+        values.append(v)
+    return np.asarray(values,dtype=float)
+
+
+def _paths(series):
+    """Same calendar, all seven outcomes present; no compressed-time lag."""
+    result=[]
+    for i in range(MIN_TRAIN,len(series)-HORIZON+1):
+        train=series.iloc[:i]
+        actual=series.iloc[i:i+HORIZON]
+        if train.notna().sum()<MIN_TRAIN or not actual.notna().all():continue
+        predictions={m:_predict(train,actual.index,m) for m in (BASELINE,CHALLENGER)}
+        if not all(np.isfinite(p).all() for p in predictions.values()):continue
+        result.append((actual.index[0],actual.to_numpy(),predictions))
+    return result
+
+
+def _score(rows,model):
+    if not rows:return None
+    # Compare one-step errors at identical dates; every origin also has
+    # a fully observed seven-day target path.
+    actual=np.array([r[1][0] for r in rows])
+    pred=np.array([r[2][model][0] for r in rows])
+    error=pred-actual
+    return {"n":len(rows),"mae":float(np.abs(error).mean()),"rmse":float(np.sqrt(np.mean(error**2))),
+            "bias":float(error.mean()),"wape":float(100*np.abs(error).sum()/actual.sum()) if actual.sum()>0 else None}
+
+
+def build(bundle,now):
+    data=history(bundle,now)
+    if data is None:return {"available":False,"reason":"Fonte SRG giornaliera non disponibile."}
+    series,flags=data
+    last=series.last_valid_index()
+    observed=series.dropna()
+    report={"available":False,"expected_days":WINDOW,"observed_days":len(observed),
+            "source":"ENTSOG · prelievi SRG","source_fingerprint":bundle.fingerprint,
+            "source_acquired":bundle.origin.retrieved_at.isoformat(),
+            "refresh_failed":bundle.origin.refresh_failed,"historical_vintages_verified":False}
+    if last is None or len(observed)<MIN_TRAIN:
+        return {**report,"reason":"Servono almeno 14 giornate complete con tutti e tre i settori SRG."}
+    if (pd.Timestamp(closed_gas_day(now))-last).days>2:
+        return {**report,"reason":"Ultima osservazione SRG troppo distante dal giorno gas chiuso."}
+    series=series.loc[:last]
+    dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
+    candidates={m:_predict(series,dates,m) for m in (BASELINE,CHALLENGER)}
+    if not np.isfinite(candidates[BASELINE]).all():
+        return {**report,"reason":"Settimana di riferimento incompleta; nessuna imputazione."}
+    # Reserve latest 28 target-calendar days for calibration; eliminate
+    # selection paths overlapping calibration outcomes.
+    split=last-timedelta(days=27)
+    paths=_paths(series)
+    selection=[r for r in paths if r[0]+timedelta(days=HORIZON-1)<split]
+    calibration=[r for r in paths if r[0]>=split]
+    scores={m:_score(selection,m) for m in candidates}
+    selected=BASELINE
+    if len(selection)>=MIN_SELECTION and scores[BASELINE]["mae"]>0 and (
+        scores[CHALLENGER]["mae"]<=.95*scores[BASELINE]["mae"] and
+        scores[CHALLENGER]["rmse"]<=scores[BASELINE]["rmse"] and np.isfinite(candidates[CHALLENGER]).all()):
+        selected=CHALLENGER
+    estimates=candidates[selected]
+    errors=np.asarray([a-p[selected] for _,a,p in calibration],dtype=float)
+    points=[{"day":d.date().isoformat(),"estimate":float(v),"lower_80":None,"upper_80":None,
+             "period_state":"closed_unobserved" if d.date()<=closed_gas_day(now) else "forecast"}
+            for d,v in zip(dates,estimates,strict=True)]
+    risk={"available":False,"calibration_paths":len(calibration),"reason":"Campione insufficiente per simulare percorsi.",
+          "loss_definition":"max(sum(SRG simulated)-sum(SRG point forecast),0) GWh over 7 gas days"}
+    if len(calibration)>=MIN_PATHS:
+        # Draw complete error vectors, retaining cross-horizon dependence.
+        # Overlapping historical paths are not independent tail observations.
+        rng=np.random.default_rng(SEED)
+        sample=np.maximum(0,estimates+errors[rng.integers(len(errors),size=SIMULATIONS)])
+        low,high=np.quantile(sample,[.1,.9],axis=0)
+        for i,p in enumerate(points):
+            p.update(lower_80=float(low[i]),upper_80=float(high[i]))
+        losses=np.maximum(0,sample.sum(axis=1)-estimates.sum())
+        empirical=np.maximum(0,np.maximum(0,estimates+errors).sum(axis=1)-estimates.sum())
+        # Discrete empirical support, not number of Monte Carlo draws.
+        tails={}
+        for level in (90,95,99):
+            mass=len(calibration)*(100-level)/100
+            # At least 5 historical path equivalents in the requested tail;
+            # still exploratory because paths overlap and vintages are revised.
+            tails[str(level)]={"historical_tail_mass":mass,
+                "available":mass>=5,
+                **(tail_metrics(empirical,level/100) if mass>=5 else {"var":None,"cvar":None})}
+        risk={"available":True,"calibration_paths":len(calibration),"simulations":SIMULATIONS,"seed":SEED,
+              "loss_definition":risk["loss_definition"],"tails":tails,
+              "p80_total_gwh":[float(x) for x in np.quantile(sample.sum(axis=1),[.1,.9])],
+              "probability_above_point":float(np.mean(losses>0)),
+              "overlapping_paths":True,"calibrated_probability":False,
+              "limitation":"Retrospective empirical scenario frequencies; revised labels, overlapping paths; not market shortfall or monetary VaR."}
+    history_rows=[{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
+                   "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
+                  for d,v in series.tail(28).items()]
+    return {**report,"available":True,"model":selected,"last_observed":last.date().isoformat(),
+            "selection_scores":scores,"selection_n":len(selection),"calibration_start":split.date().isoformat(),
+            "calibration_paths":len(calibration),"points":points,"history":history_rows,"risk":risk,
+            "provisional_inputs":sum("publication_confirmed" not in flags.get(d.date().isoformat(),[]) for d in observed.index),
+            "limitation":"Retrospective latest observed SRG series, not verified historical vintages or national demand."}
