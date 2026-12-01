@@ -529,3 +529,56 @@ def test_successful_srg_recovery_clears_only_its_daily_failure(provider,monkeypa
     acquire(network,store,run,first=older,last=older,sources=("srg",))
     failures=ops.journal(store)["daily_request_failures"]["srg"]
     assert str(older) not in failures and str(DAY) in failures
+
+
+@pytest.mark.parametrize("source",["srg","network"])
+@pytest.mark.parametrize("previous_size,expected_size",[(28,7),(7,1),(1,1)])
+def test_entsog_transport_recovery_narrows_only_failed_windows(source,previous_size,expected_size):
+    network=load_network_assets()
+    key="srg" if source=="srg" else verified_bindings(network)[0].point_direction
+    at=(NOW-timedelta(hours=3)).isoformat()
+    first=DAY-timedelta(days=27)
+    targets=["srg"] if source=="srg" else [b.point_direction for b in verified_bindings(network)]
+    saved={"attempts":{k:{str(d):[at,True,True] for d in ops._days(first,DAY)} for k in targets}}
+    failed=list(ops._days(DAY-timedelta(days=previous_size-1),DAY))
+    saved["daily_request_failures"]={key:{str(d):{"at":at,"outcome":"failed","reason_code":"timeout",
+                     "window_days":previous_size,"failure_streak":1} for d in failed}}
+    for d in failed:saved["attempts"][key][str(d)]=[at,False,False]
+    work=ops.plan(network,saved,NOW,first=first,last=DAY,sources=(source,))
+    assert len(work)==min(2,(previous_size+expected_size-1)//expected_size)
+    assert all(k==key and (b-a).days+1<=expected_size and a in failed and b in failed
+               for _,k,_,a,b,_ in work)
+    assert work[0][4]==DAY
+    assert not ops.plan(network,saved,NOW-timedelta(hours=3)+timedelta(minutes=14),
+                        first=first,last=DAY,sources=(source,))
+
+
+def test_entsog_timeout_window_size_persists_after_reopen(provider):
+    network,store,run=provider
+    run["error"]=True
+    first=DAY-timedelta(days=27)
+    acquire(network,store,run,first=first,last=DAY,sources=("srg",))
+    saved=ops.journal(Store(store.path))
+    assert saved["daily_request_failures"]["srg"][str(DAY)]["window_days"]==28
+    work=ops.plan(network,saved,NOW+timedelta(minutes=16),first=first,last=DAY,sources=("srg",))
+    assert len(work)==2 and all((b-a).days==6 for _,_,_,a,b,_ in work)
+
+
+@pytest.mark.parametrize("publication,total,expected_confirmed,expected_scope",[
+    ("Provisional",2,0,0),("Confirmed",2,1,0),("Provisional",1,0,1),("Confirmed",1,1,1)
+])
+def test_entsog_diagnostic_dimensions_are_independent(provider,monkeypatch,publication,total,expected_confirmed,expected_scope):
+    from gasops_app.italian_network_sources import load_point
+    network,store,run=provider
+    binding=verified_bindings(network)[0]
+    record=flow(binding.point_direction,DAY,0,NOW-timedelta(minutes=1))
+    record["flowStatus"]=publication
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Response(
+        {"operationalData":[record],"meta":{"count":1,"offset":0,"total":total}}))
+    load_point(store,binding,DAY,DAY,now=NOW)
+    status=observed(network,store,NOW,DAY)
+    row=next(r for r in status.source_health if r["series_id"]==f"ENTSOG:{binding.point_direction}:Physical Flow")
+    assert row["validated"]==1
+    assert row["confirmed_publication_days"]==expected_confirmed
+    assert row["revision_scope_complete_days"]==expected_scope
+    assert row["qualified"]==int(expected_confirmed and expected_scope)

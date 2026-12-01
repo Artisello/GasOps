@@ -127,6 +127,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
             source_recovery=_inventory_recovery(saved,source)
             recovering=source_recovery.get("active") is True
             needed = []
+            recovery_days={}
             for day in _days(first,last):
                 if (key,day) in excluded:continue
                 status = history.get(day.isoformat())
@@ -156,6 +157,12 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     delay=max(delay,retry_delay(request,force=force))
                 if now-at>=delay or (source in ("srg","network") and day==closed and key in confirmation_keys):
                     needed.append(day)
+                    if source in ("srg","network") and not ok and request.get("at")==status[0] and request.get("reason_code") in ("timeout","connection"):
+                        previous_size=request.get("window_days")
+                        if type(previous_size) is not int:
+                            try:previous_size=(date.fromisoformat(request["last"])-date.fromisoformat(request["first"])).days+1
+                            except (KeyError,ValueError,TypeError):previous_size=28
+                        recovery_days[day]=7 if previous_size>7 else 1
             if source=="agsi" and not recovering:
                 for day in agsi_days:
                     if day not in needed and (key,day) not in excluded:work.append((source,key,binding,day,day,True))
@@ -179,7 +186,14 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                 # and defer the entire recovery lane on a transport failure.
                 windows=sorted(_windows(gaps or needed,size),key=lambda w:w[1],reverse=True)[:AGSI_RECOVERY_REQUESTS]
             else:
-                windows=[(a,b) for group in groups for a,b in _windows(group,size)]
+                # A timed-out wide query is not retried at the same width.
+                # Partition only due failed days, leaving ordinary windows and
+                # other points unchanged; cap recovery windows per key/cycle.
+                windows=[(a,b) for group in groups for a,b in _windows([d for d in group if d not in recovery_days],size)]
+                if recovery_days:
+                    recovery_windows=[(a,b) for width in (1,7)
+                        for a,b in _windows([d for d in needed if recovery_days.get(d)==width],width)]
+                    windows.extend(sorted(recovery_windows,key=lambda w:w[1],reverse=True)[:2])
             for a,b in windows:
                 work.append((source,key,binding,a,b,force or any(d.isoformat() in history for d in _days(a,b))))
     return tuple(sorted(work,key=lambda item:(-item[4].toordinal(),list(TTL).index(item[0]),item[3])))
@@ -352,7 +366,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                     continue
                 old=daily_failures.get(day_key,{})
                 same=(old.get("reason_code")==reason_code and old.get("http_status")==fields["http_status"])
-                daily_failures[day_key]={"at":at,"outcome":"failed",**fields,
+                daily_failures[day_key]={"at":at,"outcome":"failed","window_days":(last-first).days+1,**fields,
                     "failure_streak":min(8,old.get("failure_streak",0)+1) if same else 1}
             if len(daily_failures)>180:
                 daily_failures=dict(sorted(daily_failures.items(),key=lambda item:(item[1]["at"],item[0]))[-180:])

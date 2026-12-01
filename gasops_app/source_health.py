@@ -259,6 +259,7 @@ def network_health(network,frame,snapshots,state,first,last,now,event_points=())
             eligible={}
             capacity_values=set()
             received,published,qualified,comparable=set(),set(),set(),set()
+            publication_confirmed,revision_complete=set(),set()
             reasons=set()
             for obs in groups[point,indicator]:
                 if daily:
@@ -286,16 +287,21 @@ def network_health(network,frame,snapshots,state,first,last,now,event_points=())
                 if capacity:capacity_values.add(obs.value)
                 if day not in eligible or at>eligible[day][0]:
                     eligible[day]=(at,release if dated else None,bool(obs.cached))
+                scope_issues=scope_blockers(edition[day],day,(indicator,)) if daily else None
                 fresh=now-at<=timedelta(hours=12)
                 if obs.failed or obs.partial or not fresh:
                     reasons.add("copy_stale_or_partial")
                 elif dated and confirmed in ("confirmed","not_applicable") and (
                         indicator not in APPLICABLE or day in published) and not events:
-                    blockers=scope_blockers(edition[day],day,(indicator,))
+                    blockers=scope_issues if daily else scope_blockers(edition[day],day,(indicator,))
                     if blockers:reasons.update(blockers)
                     else:qualified.add(day)
                 else:
                     reasons.add("publication_chronology_unverified")
+                if daily and indicator in APPLICABLE and confirmed=="confirmed" and dated and day in published:
+                    publication_confirmed.add(day)
+                if daily and not scope_issues:
+                    revision_complete.add(day)
                 if daily and obs.delta_d1 is not None:
                     a,z=bounds[day-timedelta(days=1)]
                     if z-a==end-begin:comparable.add(day)
@@ -339,6 +345,8 @@ def network_health(network,frame,snapshots,state,first,last,now,event_points=())
                          "requested":len(tried),"received":len(received),"validated":count,
                          "published":len(published) if not events else None,"qualified":len(qualified),
                          "comparable":len(comparable) if daily else None,
+                         "confirmed_publication_days":len(publication_confirmed.intersection(eligible)) if daily and indicator in APPLICABLE else None,
+                         "revision_scope_complete_days":len(revision_complete.intersection(eligible)) if daily else None,
                          "not_applicable":["flowStatus"] if indicator not in APPLICABLE else [],
                          "exclusion_reasons":sorted(reasons)})
     return rows
