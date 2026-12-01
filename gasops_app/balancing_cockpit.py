@@ -185,6 +185,7 @@ def jarvis_audit(state,day,now):
 def inventory_state(context,state,day,*,history=False):
     """Project the newest national inventory and bounded SRG cache into P0 state."""
     combined=dict(state)
+    combined.pop("srg_documentary_daily",None)
     item=context.get("iip")
     previous=state.get("gie_iip",{})
     result=previous.get("result")
@@ -236,7 +237,14 @@ def inventory_state(context,state,day,*,history=False):
         try:
             bundle = combine([r[2] for r in selected],first,last)
         except SourceUnavailable:
-            pass
+            # Preserve accepted sector observations in a separate documentary
+            # projection. Never feed an incomplete total into the models.
+            if day is not None:
+                try:
+                    combined["srg_documentary_daily"]=combine(
+                        [r[2] for r in selected],first,last,documentary_only=True)
+                except SourceUnavailable:
+                    pass
         else:
             prior=state.get(BUNDLES,{}).get("daily")
             if prior is None or prior.origin.retrieved_at<=bundle.origin.retrieved_at:

@@ -215,7 +215,7 @@ def month_windows(last: date, months: int=MAX_MONTHS):
         start=(start-timedelta(days=1)).replace(day=1)
 
 
-def combine(months: list[Month], first: date, last: date) -> Bundle:
+def combine(months: list[Month], first: date, last: date, *, documentary_only=False) -> Bundle:
     if not months:
         raise SourceUnavailable("ENTSOG non disponibile; scegli Eurostat o l’archivio locale.")
     data,notes,revisions,publications,acquisitions={},{},{},{},{}
@@ -264,12 +264,12 @@ def combine(months: list[Month], first: date, last: date) -> Bundle:
         rows.append({**row,"demand_gwh":sum(row.values()) if complete else None,
                      "period":day.isoformat(),"timestamp_utc":utc.isoformat(),
                      "energy_unit":"GWh","source_flag":" ".join(sorted(flags))})
-    if latest is None:
+    if latest is None and (not documentary_only or not any(row[field] is not None for row in rows for field in FIELDS)):
         raise SourceUnavailable("ENTSOG: nessun giorno completo.")
     return frame_bundle(pd.DataFrame(rows),Origin(
         name="ENTSOG · aggregati di prelievo SRG",kind=Kind.HISTORICAL,grain="daily",
         fields=("demand_gwh",*FIELDS),url=SOURCE,retrieved_at=max(m.retrieved_at for m in months),
-        latest_period=latest.isoformat(),cached=all(m.cached for m in months),
+        latest_period=latest.isoformat() if latest is not None else None,cached=all(m.cached for m in months),
         refresh_failed=any(m.failed for m in months),
         description="Somma dei tre aggregati di uscita Snam Rete Gas (distribuzione, termoelettrico, industria) "
                     "pubblicati come Physical Flow su ENTSOG. Valori giornalieri kWh/d divisi per 1.000.000 "
