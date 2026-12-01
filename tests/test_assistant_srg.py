@@ -80,3 +80,15 @@ def test_command_expansion_preserves_explicit_arguments():
     assert assistant_sources.expand_command("/previsioni")== (s.QUESTION,None)
     question,_=assistant_sources.expand_command("/previsioni 2026-12-05")
     assert not s.intent(question)
+
+
+def test_assistant_discloses_insufficient_disjoint_and_replay_support():
+    data=fixture()
+    data["risk"]["tails"]["90"]={"available":True,"var":123,"cvar":150,
+        "required_nonoverlapping_paths":50,"additional_nonoverlapping_paths":43}
+    data["risk"]["backtest"]["tails"]={"99":{"windows":0,"required_evaluation_windows":500,
+        "additional_evaluation_windows":500}}
+    summary="\n".join(s.lines(data))
+    assert "Supporto 90%: 7/50 settimane non sovrapposte" in summary
+    assert "43 settimane aggiuntive minime; supporto insufficiente" in summary
+    assert "Replay VaR/CVaR 99%: 0/500 settimane valutabili" in summary
