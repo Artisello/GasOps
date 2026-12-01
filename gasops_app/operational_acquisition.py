@@ -94,9 +94,9 @@ def _inventory_recovery(saved,source):
     if source not in ("agsi","alsi"):return {}
     recovery=saved.get(source+"_recovery")
     if recovery is not None:return recovery
-    # Honor an ALSI timeout already recorded before this release.
-    old=saved.get("connections",{}).get("alsi",{})
-    if source=="alsi" and old.get("failed") and old.get("reason_code") in AGSI_TRANSIENT:
+    # Honor a legacy timeout for either national inventory source.
+    old=saved.get("connections",{}).get(source,{})
+    if old.get("failed") and old.get("reason_code") in AGSI_TRANSIENT:
         return {"active":True,"window_days":AGSI_RECOVERY_DAYS}
     return {}
 
@@ -168,9 +168,18 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
             size = HISTORY_DAYS if source in ("agsi","alsi") else 28
             if recovering:
                 size=1 if source_recovery.get("window_days")==1 else AGSI_RECOVERY_DAYS
-            windows=[(a,b) for group in groups for a,b in _windows(group,size)]
             if recovering:
-                windows=sorted(windows,key=lambda w:w[1],reverse=True)[:AGSI_RECOVERY_REQUESTS]
+                # A due revision is not a missing observation. Reserve the
+                # bounded recovery budget for gaps before revisiting valid days.
+                def gap(day):
+                    previous=history.get(str(day))
+                    return not previous or not previous[1] or (len(previous)>=3 and not previous[2])
+                gaps=[d for d in needed if gap(d)]
+                revisions=[d for d in needed if not gap(d)]
+                windows=[*(_windows(gaps,size)),*(_windows(revisions,size))]
+                windows=windows[:AGSI_RECOVERY_REQUESTS]
+            else:
+                windows=[(a,b) for group in groups for a,b in _windows(group,size)]
             for a,b in windows:
                 work.append((source,key,binding,a,b,force or any(d.isoformat() in history for d in _days(a,b))))
     return tuple(sorted(work,key=lambda item:(-item[4].toordinal(),list(TTL).index(item[0]),item[3])))
