@@ -216,8 +216,8 @@ def execute(store,tasks,saved,*,api_key=None,clock=utc_now,verify=None,pause=.4)
                     relevant=[r for r in records if r.get("period_from") is None or r.get("period_to") is None
                               or r["period_from"]<stop and r["period_to"]>start]
                     complete=complete and all(r.get("value") is not None for r in relevant)
-                    if covering:
-                        complete=complete and all(not interruption_record_issue(r,binding,result["acquired"],clock()) for r in relevant)
+                    # Exact and covering windows require the same record-level evidence.
+                    complete=complete and all(not interruption_record_issue(r,binding,result["acquired"],clock()) for r in relevant)
                 outcome=("cached_complete" if result.get("cached") else "complete") if complete else "partial"
         except FAILURES as error:
             fields=acquisition_diagnostic_fields(error)
