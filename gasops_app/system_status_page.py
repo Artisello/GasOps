@@ -75,26 +75,45 @@ def header(status, *, include_metrics=True, compact=False):
         metrics(status)
 
 
+def kpi_detail(m, selected_day, now, qualification, *, observed_coverage=None):
+    """Show acquisition vintage separately from publication/coverage quality."""
+    parts=[m.source, data_it(m.gas_day), f"{m.coverage.valid}/{m.coverage.expected}"]
+    if m.value is not None and m.gas_day != selected_day:
+        parts.append("Ultimo dato pubblicato")
+    if observed_coverage is not None:
+        parts.append(f"Osservati {observed_coverage.valid}/{observed_coverage.expected}")
+    if m.status=="estimated":
+        parts.append("Stimato")
+    if m.value is None and 0<m.coverage.valid<m.coverage.expected:
+        parts.append("Totale non disponibile")
+    at=timestamp(m.retrieved_at)
+    if at is not None and at<=now and (m.value is not None or m.coverage.valid):
+        parts.append("Acq. "+local_time(at))
+    if m.freshness=="stale":
+        parts.append("Copia da aggiornare")
+    elif qualification["state"]=="review":
+        if any("pubblicazione" in w.casefold() and ("non confermat" in w.casefold() or "provvisori" in w.casefold())
+               for w in m.warnings):
+            parts.append("Pubblicazione non confermata")
+        else:
+            parts.append("Da verificare")
+    return " · ".join(parts)
+
+
 def metrics(status, *, include_gme=True):
     demand = status.demand_forecast if status.demand_actual.value is None and status.demand_forecast.value is not None else status.demand_actual
     cards = []
-    from .measure_qualification import classify, LABELS
+    from .measure_qualification import classify
     from .unit_period import REPORT_UNITS
     now=status.captured_at or utc_now()
     for key, label, m in (("entry","Ingressi stimati dalla fonte" if status.entry_flow_observed.status == "estimated" else "Ingressi osservati", status.entry_flow_observed), ("lng","GNL immesso in rete", status.lng_sendout),
                      ("storage","Gas in stoccaggio", status.storage_level),
                      ("demand","Prelievi rete Snam" if demand is status.demand_actual else "Prelievi rete Snam · previsione", demand)):
-        detail = f"{m.source} · {data_it(m.gas_day)} · {m.coverage.valid}/{m.coverage.expected}"
-        if m.value is not None and m.gas_day != status.gas_day:
-            detail += " · Ultimo dato pubblicato"
-        if m.status == "estimated":
-            detail += " · Stimato"
-        if m.freshness == "stale":
-            detail += " · ultima copia valida"
         frozen=getattr(status,"indicator_qualifications",{})
         qualification=(frozen.get(key) if key!="demand" or demand is status.demand_actual else None)
         if qualification is None:qualification=classify(m,status.gas_day,now,REPORT_UNITS[key])
-        if qualification["state"]=="review":detail+=" · "+LABELS["review"]
+        detail=kpi_detail(m,status.gas_day,now,qualification,
+                          observed_coverage=status.demand_actual.coverage if key=="demand" and demand is not status.demand_actual else None)
         cards.append((label, m.value, m.unit, detail, 1, ""))
     with st.container(key="system_status_kpis"):
         kpi_grid(cards)
