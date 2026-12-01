@@ -21,9 +21,10 @@ def panel():
     ledger_panel()
     st.caption("Studio retrospettivo · giorno gas 06:00–06:00 · nessuna sostituzione del forecast principale")
     now=utc_now()
-    with st.expander("Previsione SRG e recupero storico"):
+    if st.checkbox("Mostra previsione SRG e recupero storico",key="predictive_srg_readout"):
         from .operational_demand_forecast_page import panel as demand_forecast_panel
-        demand_forecast_panel(database(),now)
+        with st.container(border=True):
+            demand_forecast_panel(database(),now)
     active=st.session_state.get("live_public_bundles_v1",{}).get("daily") or st.session_state.get("active_bundle")
     recent=bool(active and active.origin.kind in (Kind.HISTORICAL,Kind.LIVE) and active.origin.grain=="daily" and
                 not active.origin.archive and active.origin.name.startswith("ENTSOG"))
