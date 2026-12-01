@@ -270,7 +270,7 @@ def _risk_replay(calibration,model):
             "limitation":"Retrospective replay on revised labels. Disjoint targets are not necessarily independent. No formal coverage or ES acceptance test."}
 
 
-def build(bundle,now):
+def build(bundle,now,*,require_annual=False,history_in_progress=False):
     data=history(bundle,now)
     if data is None:return {"available":False,"reason":"Fonte SRG giornaliera non disponibile."}
     series,flags=data
@@ -285,6 +285,16 @@ def build(bundle,now):
             "source":"ENTSOG · prelievi SRG","source_fingerprint":bundle.fingerprint,
             "source_acquired":bundle.origin.retrieved_at.isoformat(),
             "refresh_failed":bundle.origin.refresh_failed,"historical_vintages_verified":False}
+    ready=_annual_ready(series.loc[series.first_valid_index():last]) if last is not None else False
+    report.update(annual_candidate_ready=ready,annual_candidate_min_observations=ANNUAL_MIN_OBS,
+        annual_candidate_min_calendar_days=ANNUAL_MIN_DAYS,
+        publication_policy="biennial_history_v1" if require_annual else "exploratory",
+        history_in_progress=history_in_progress)
+    if require_annual and (history_in_progress or not ready):
+        return {**report,"publication_state":"acquiring" if history_in_progress else "insufficient_history",
+                "reason":("Lotto storico SRG in corso: previsione e rischio sospesi fino alla fine del lotto."
+                    if history_in_progress else "Storico biennale insufficiente: previsione e rischio non ancora pubblicabili."),
+                "risk":{"available":False,"reason":"Pubblicazione sospesa; nessuna simulazione eseguita."}}
     if last is None or len(observed)<MIN_TRAIN:
         return {**report,"reason":"Servono almeno 14 giornate complete con tutti e tre i settori SRG."}
     if (pd.Timestamp(closed_gas_day(now))-last).days>2:
@@ -313,6 +323,8 @@ def build(bundle,now):
         np.isfinite(candidates[challenger]).all()):
         selected=challenger
     estimates=candidates[selected]
+    if require_annual and len(selection)<MIN_SELECTION:
+        return {**report,"publication_state":"insufficient_selection","reason":"Storico presente, ma confronto cronologico insufficiente: previsione e rischio sospesi.","risk":{"available":False,"reason":"Selezione insufficiente."}}
     train=series if selected==ANNUAL else series.iloc[-7 if selected==BASELINE else -28:]
     used=train.dropna()
     # Actual input span of the published point model, separate from the
@@ -360,7 +372,7 @@ def build(bundle,now):
     history_rows=[{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
                    "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
                   for d,v in series.tail(28).items()]
-    return {**report,"available":True,"model":selected,"last_observed":last.date().isoformat(),
+    return {**report,"available":True,"publication_state":"evaluated_reference" if selected==BASELINE else "evaluated_challenger","model":selected,"last_observed":last.date().isoformat(),
             "selection_scores":scores,"selection_n":len(selection),
             "calibration_scores":{m:_score(calibration,m) for m in models},
             "calibration_start":split.date().isoformat(),

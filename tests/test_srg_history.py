@@ -26,7 +26,7 @@ def test_history_plan_bounded_and_skips_complete_month(tmp_path):
     store=Store(tmp_path/"history.sqlite3")
     seed_month(store,date(2026,10,1),date(2026,10,31))
     work=h.plan(store,{},NOW)
-    assert len(work)==3
+    assert len(work)==h.BATCH==6
     assert work[0]==(date(2026,11,1),date(2026,11,30))
     assert work[1]==(date(2026,9,1),date(2026,9,30))
     assert all(first!=date(2026,10,1) for first,_ in work)
@@ -60,6 +60,9 @@ def test_backfill_stops_after_failure_and_preserves_journal(tmp_path,monkeypatch
     assert calls==list(work[:1])
     saved=ops.journal(store)
     assert saved["srg_history_last_batch"]==NOW.isoformat()
+    assert saved["srg_history_batch"]["state"]=="finished"
+    assert saved["srg_history_batch"]["attempted"]==1
+    assert saved["srg_history_batch"]["planned"]==h.BATCH
     assert saved["srg_history_attempts"][str(work[0][0])]["outcome"]=="failed"
     assert not h.plan(store,saved,NOW)
 
@@ -118,3 +121,20 @@ def test_stratified_forecast_cache_keeps_older_window_visible(tmp_path):
     assert len(windows)==25
     assert any(a==old_first and b==old_last for a,b,m in windows)
     assert len({(a,b) for a,b,m in windows})==len(windows)
+
+def test_history_batch_lifecycle_and_bound(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[]
+    def fetch(store,first,end,**kw):
+        batch=ops.journal(store)["srg_history_batch"]
+        assert batch["state"]=="running" and batch["attempted"]==len(calls)
+        calls.append(first)
+        return entsog.Month({}, {}, NOW,False,False,
+            valid_slots=((end-first).days+1)*len(entsog.FIELDS))
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    assert len(calls)==6
+    assert ops.journal(store)["srg_history_batch"]["state"]=="finished"
+    assert ops.journal(store)["srg_history_batch"]["attempted"]==6
+    assert not h.plan(store,ops.journal(store),NOW+timedelta(minutes=1))
