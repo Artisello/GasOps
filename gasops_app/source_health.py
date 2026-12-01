@@ -395,9 +395,13 @@ def _bundle(state,key,now,field,label,scope,inspections=None):
         from .temporal_provenance import srg_acquired
         selected=bundle.rows.loc[bundle.rows.period==latest.isoformat(),"source_flag"]
         if len(selected)==1:acquired=srg_acquired(selected.iloc[0],acquired,now)
+    from .publication_refresh import monthly_cache_ttl
+    ttl=timedelta(hours=12) if daily else monthly_cache_ttl(
+        "arera" if field=="price_eur_mwh" else "eurostat",now,
+        timedelta(hours=12 if field=="price_eur_mwh" else 8),latest.isoformat() if latest else None)
     return {**row(label,scope,"Osservato",values,expected,now,acquired=acquired,
                failed=provider.refresh_failed,review=review,cached=provider.cached,age_limit=timedelta(days=3 if daily else 93),
-               attempt=attempt,period_limit=limit,cache_ttl=timedelta(hours=12 if daily or field=="price_eur_mwh" else 8),note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata"),**publication_fields}
+               attempt=attempt,period_limit=limit,cache_ttl=ttl,note="Finestra 14 giorni gas; metadati base verificati" if daily else "Ultimi 6 mesi disponibili; freschezza separata"),**publication_fields}
 
 
 def _arera_health(state,now,inspections):
@@ -422,8 +426,10 @@ def _arera_health(state,now,inspections):
     at=prices.source.retrieved_at
     if original["latest"] and original["acquired"] and (latest.isoformat(),at)<(original["latest"],stamp(original["acquired"])):
         return original
+    from .publication_refresh import monthly_cache_ttl
     return {**row("ARERA · CMEM,m","Italia","Osservato",vals,months(latest),now,
                acquired=at,cached=prices.source.cached,failed=prices.source.refresh_failed,
+               cache_ttl=monthly_cache_ttl("arera",now,timedelta(hours=12),latest.isoformat()),
                attempt=state.get(STATUS,{}).get("sources",{}).get("arera"),
                age_limit=timedelta(days=93),period_limit=end,
                note="Serie ARERA indipendente dal bilancio Eurostat; ultimi 6 mesi disponibili"),
