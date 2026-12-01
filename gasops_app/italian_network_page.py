@@ -633,6 +633,11 @@ def overview_panel():
                 _empty_selection(reading)
     st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
               width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
+    if not archive:
+        from .gas_market_context_page import panel as gas_market_context
+        from .access import terna_session_allowed
+        gas_market_context(status,state,store,now,current=chosen is None,
+                           terna_allowed=terna_session_allowed())
     system.operational_priorities(status)
     if morning_projection is not None:
         from .morning_briefing_page import panel as morning_panel
