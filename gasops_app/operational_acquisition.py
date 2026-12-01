@@ -253,7 +253,7 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None, bulk_day=None):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
     from .event_recovery import execute,provider_paused,throttle
@@ -265,6 +265,19 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     next_request = 0.
     throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
     deferred_inventory=set()
+    if bulk_day is not None and "entsog" not in throttled:
+        from .entsog_bulk import recover
+        try:
+            catalog=load_catalog(store)
+            if catalog.get("failed"):
+                if throttle(store,saved,"entsog",clock(),refresh_diagnostic_fields(catalog)):
+                    throttled.add("entsog")
+            elif recover(store,network,catalog,bulk_day,now,clock=clock,pause=sleep):
+                throttled.add("entsog")
+        except FAILURES as error:
+            if throttle(store,saved,"entsog",clock(),acquisition_diagnostic_fields(error)):
+                throttled.add("entsog")
+            catalog=None
     latest=work[0][4] if work else None
     priority_cutoff=closed_gas_day(now)-timedelta(days=NETWORK_PRIORITY_DAYS-1)
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
@@ -535,13 +548,27 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
                 tasks=event_plan(network,saved,now,api_key=api_key,force=force and day==target,
                     day=day,copies=copies,include_current_iip=include_current_iip,max_points=None)
                 event_tasks.extend(task for task in tasks if task not in event_tasks)
+        # Fast documentary acquisition is separate from full-indicator work.
+        # Only bootstrap a recent window with due missing physical-flow days.
+        bulk_target=min(event_day or last or closed,closed)
+        if bulk_target<closed-timedelta(days=NETWORK_PRIORITY_DAYS-1):bulk_target=closed
+        bulk_first=bulk_target-timedelta(days=13)
+        history=saved.get("attempts",{})
+        bulk_day=bulk_target if maintain_current and any(
+            source=="network" and any(
+                bulk_first<=d<=bulk_target and (
+                    len(history.get(key,{}).get(str(d),()))<3 or
+                    history[key][str(d)][1:]!=[True,True])
+                for d in _days(a,b))
+            for source,key,_,a,b,_ in work) else None
         lanes={}
         for name in ("entsog","gie"):
             requests=tuple(task for task in work if (task[0] in ("srg","network"))==(name=="entsog"))
             notices=tuple(task for task in event_tasks if (task[1] is not None)==(name=="entsog"))
             if requests or notices or (detail and name=="gie" and api_key):
                 lanes[name]=(len(requests)+len(notices),partial(synchronize,store,network,requests,now,
-                    api_key=api_key,detail=detail,event_tasks=notices,family_name=name))
+                    api_key=api_key,detail=detail,event_tasks=notices,family_name=name,
+                    **({"bulk_day":bulk_day} if name=="entsog" and bulk_day is not None else {})))
         if monthly:
             from . import monthly_recovery
             if tasks:=monthly_recovery.plan(store,now,force=force):
