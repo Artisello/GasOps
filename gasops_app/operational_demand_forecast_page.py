@@ -16,11 +16,17 @@ def _computed(fingerprint,closed,acquired,failed,_bundle,_now):
 
 def current_report(store,now):
     """Same cache-only report and derived computation for overview and assistant."""
+    from .operational_acquisition import journal
     with read_view(store) as view:
         bundle=cached_bundle(view,now)
-    if bundle is None:
-        return {"available":False,"reason":"Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio."}
-    return _computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,bundle,now)
+        saved=journal(view)
+    report=({"available":False,"reason":"Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio."}
+            if bundle is None else _computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,bundle,now))
+    # Operational diagnostics are not cached with the numerical model.
+    return {**report,"history_recovery":{"last_batch":saved.get("srg_history_last_batch"),
+            "attempts":saved.get("srg_history_attempts",{}),
+            "lane":saved.get("cycle",{}).get("entsog",{}),
+            "provider_pause":saved.get("provider_throttle",{}).get("entsog")}}
 
 
 def panel(store,now):
@@ -28,7 +34,12 @@ def panel(store,now):
     report=current_report(store,now)
     if not report["available"]:
         st.caption(report["reason"]+" · "+str(report.get("observed_days",0))+" giorni completi nella finestra massima di 36 mesi.")
+        st.download_button("Scarica diagnostica SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
+            "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
         return
+    reference=report.get("reference_only",False)
+    if reference:
+        st.warning("Storico insufficiente per selezionare un modello: la linea tratteggiata ripete la settimana precedente. È solo un riferimento, non una previsione stagionale validata.")
     historical=report["history"];points=report["points"]
     fig=go.Figure()
     fig.add_trace(go.Scatter(x=[r["day"] for r in historical],y=[r["value"] for r in historical],
@@ -40,8 +51,9 @@ def panel(store,now):
         fig.add_trace(go.Scatter(x=x,y=[r["upper_80"] for r in points],mode="lines",line=dict(width=0),
             fill="tonexty",fillcolor="rgba(210,150,55,0.18)",name="Intervallo empirico 80%",hoverinfo="skip"))
     fig.add_trace(go.Scatter(x=x,y=[r["estimate"] for r in points],mode="lines+markers",
-        name="Previsione / stima",line=dict(color="#D29637",dash="dash"),customdata=[r["period_state"] for r in points],
-        hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>Previsione o stima</extra>"))
+        name="Riferimento settimanale" if reference else "Previsione / stima",
+        line=dict(color="#D29637",dash="dash"),customdata=[r["period_state"] for r in points],
+        hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>"+("Riferimento non validato" if reference else "Previsione o stima")+"</extra>"))
     fig.update_layout(height=310,yaxis_title="GWh/d",xaxis_title=None,
         margin=dict(l=12,r=18,t=42,b=58),legend=dict(orientation="h",x=0,y=1.03,yanchor="bottom",traceorder="normal"),
         xaxis=dict(type="date",tickformat="%d/%m",nticks=7,automargin=True))
@@ -62,7 +74,12 @@ def panel(store,now):
         st.caption("Confronto cronologico su date comuni; selezione e calibrazione separate. Etichette storiche revisionabili, non vintage originali. Se il candidato annuale non migliora i risultati, resta il riferimento settimanale.")
         if report["selection_n"]:
             st.dataframe([{"Modello":m,**v} for m,v in report["selection_scores"].items() if v],hide_index=True,width="stretch")
-        else:st.caption("Campione di selezione insufficiente: baseline non promossa.")
+        else:st.caption("Campione di selezione insufficiente: riferimento settimanale non validato.")
+        recovery=report["history_recovery"]
+        attempts=recovery["attempts"]
+        st.caption("Recupero mensile SRG · "+str(len(attempts))+" mesi tentati · ultimo lotto: "+
+                   str(recovery["last_batch"] or "non registrato")+".")
+        st.caption("Copertura mensile e ultimi tentativi dettagliati nell’export JSON.")
         conditioning=risk.get("conditioning",{})
         if conditioning:
             method=("Calendario stagionale ±45 giorni" if conditioning["method"]=="seasonal_calendar"

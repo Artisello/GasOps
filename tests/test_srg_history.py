@@ -27,8 +27,9 @@ def test_history_plan_bounded_and_skips_complete_month(tmp_path):
     seed_month(store,date(2026,10,1),date(2026,10,31))
     work=h.plan(store,{},NOW)
     assert len(work)==3
-    assert work[0]==(date(2026,9,1),date(2026,9,30))
-    assert all(first<date(2026,11,1) for first,_ in work)
+    assert work[0]==(date(2026,11,1),date(2026,11,30))
+    assert work[1]==(date(2026,9,1),date(2026,9,30))
+    assert all(first!=date(2026,10,1) for first,_ in work)
     assert not h.plan(store,{"srg_history_last_batch":NOW.isoformat()},NOW)
     assert not h.plan(store,{"provider_throttle":{"entsog":NOW.isoformat()}},NOW)
     assert len(list(entsog.month_windows(date(2026,11,30),entsog.FORECAST_MONTHS)))==37
@@ -91,3 +92,29 @@ def test_failed_cached_copy_records_provider_pause(tmp_path,monkeypatch):
     record=saved["srg_history_attempts"][str(work[0][0])]
     assert record["outcome"]=="failed" and record["http_status"]==429
     assert h.provider_paused(saved,"entsog",NOW+timedelta(minutes=30))
+
+
+def test_incomplete_latest_month_stays_out_of_monthly_backfill(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    now=NOW+timedelta(days=2)
+    assert h.plan(store,{},now)[0]==(date(2026,11,1),date(2026,11,30))
+
+
+def test_stratified_forecast_cache_keeps_older_window_visible(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    seed_month(store,date(2026,9,1),date(2026,9,30))
+    _,old=store.cached(entsog.monthly_key(date(2026,9,1)))
+    old_first=date(2026,9,3)
+    old_last=date(2026,9,30)
+    store.cache(f"{entsog.RANGE_CACHE}{old_first}:{old_last}",(NOW-timedelta(days=1)).isoformat(),old)
+    seed_month(store,date(2026,11,1),date(2026,11,30))
+    _,recent=store.cached(entsog.monthly_key(date(2026,11,1)))
+    for i in range(24):
+        first=date(2026,11,1)+timedelta(days=i)
+        store.cache(f"{entsog.RANGE_CACHE}{first}:2026-11-30",NOW.isoformat(),recent)
+    args=(store,date(2026,9,2),date(2026,11,30),NOW)
+    assert all(a!=old_first for a,b,m in entsog.cached_ranges(*args))
+    windows=entsog.cached_ranges(*args,stratified=True)
+    assert len(windows)==25
+    assert any(a==old_first and b==old_last for a,b,m in windows)
+    assert len({(a,b) for a,b,m in windows})==len(windows)

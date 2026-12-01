@@ -39,7 +39,7 @@ def cached_bundle(store,now):
     """
     last=closed_gas_day(now)
     first=last-timedelta(days=WINDOW-1)
-    months=[m for _,_,m in entsog.cached_ranges(store,last-timedelta(days=89),last,now)]
+    months=[m for _,_,m in entsog.cached_ranges(store,last-timedelta(days=89),last,now,stratified=True)]
     for left,right in entsog.month_windows(last,entsog.FORECAST_MONTHS):
         if right<first:break
         month=entsog.cached_month(store,left,right,now)
@@ -280,6 +280,8 @@ def build(bundle,now):
             "history_first":observed.index[0].date().isoformat() if len(observed) else None,
             "history_last":observed.index[-1].date().isoformat() if len(observed) else None,
             "observed_days_last_730":int(series.iloc[-730:].notna().sum()),
+            "history_months":[{"month":str(month),"valid_days":int(group.notna().sum()),"expected_days":len(group)}
+                for month,group in series.groupby(series.index.to_period("M"))],
             "source":"ENTSOG · prelievi SRG","source_fingerprint":bundle.fingerprint,
             "source_acquired":bundle.origin.retrieved_at.isoformat(),
             "refresh_failed":bundle.origin.refresh_failed,"historical_vintages_verified":False}
@@ -316,6 +318,7 @@ def build(bundle,now):
     # Actual input span of the published point model, separate from the
     # broader data available for retrospective comparison and risk.
     report.update(annual_candidate_ready=ANNUAL in models,
+        reference_only=selected==BASELINE and len(selection)<MIN_SELECTION,
         model_training_first=used.index[0].date().isoformat(),
         model_training_last=used.index[-1].date().isoformat(),
         model_training_days=len(used),

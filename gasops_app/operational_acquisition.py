@@ -325,7 +325,15 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             pass
     latest=work[0][4] if work else None
     priority_cutoff=closed_gas_day(now)-timedelta(days=NETWORK_PRIORITY_DAYS-1)
+    # After the visible-horizon work, give bounded SRG history recovery
+    # a turn before older point-by-point jobs and notices. No parallel
+    # provider traffic or extra batch beyond the existing plan.
     for (source,first,last), batch in groupby(work,lambda task:(task[0],task[3],task[4])):
+        if history_work and last<priority_cutoff and "entsog" not in throttled:
+            from .srg_history import recover as recover_history
+            recover_history(store,history_work,clock=clock)
+            history_work=()
+            if provider_paused(journal(store),"entsog",clock()):throttled.add("entsog")
         # Complete due dashboard-horizon flow work before event/history work.
         # For an explicitly older scope retain the existing newest-first order.
         if event_tasks and last!=latest and (latest<priority_cutoff or last<priority_cutoff):
@@ -496,12 +504,13 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                        daily_request_failures={key:daily_failures},
                        publication_attempts={key:publication_attempts[key]} if key in publication_attempts else {},
                        connections={source:health[source]},tally=(family,not ok))
-    if event_tasks:
-        throttled.update(execute(store,event_tasks,saved,api_key=api_key,clock=clock,
-                                 verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
     if history_work and "entsog" not in throttled:
         from .srg_history import recover as recover_history
         recover_history(store,history_work,clock=clock)
+        if provider_paused(journal(store),"entsog",clock()):throttled.add("entsog")
+    if event_tasks:
+        throttled.update(execute(store,event_tasks,journal(store),api_key=api_key,clock=clock,
+                                 verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
     if detail and family_name not in throttled:
         return _map_detail(store,network,detail,catalog or network.sources["opd"],api_key,now,family_name)
 

@@ -256,3 +256,13 @@ def test_tail_gate_uses_actual_support_not_simulation_count():
     t=f._tail_summary(np.arange(100,dtype=float),14)
     assert t["95"]["available"] and t["95"]["var"]==94 and t["95"]["cvar"]==97
     assert not t["99"]["available"]
+
+
+def test_short_weekly_reference_is_explicit_and_monthly_coverage_is_exact():
+    r=f.build(fixture(35),NOW)
+    assert r["reference_only"] and not r["annual_candidate_ready"]
+    assert r["model"]==f.BASELINE and r["selection_n"]==0
+    assert sum(x["valid_days"] for x in r["history_months"])==35
+    assert sum(x["expected_days"] for x in r["history_months"])==f.WINDOW
+    assert r["model_training_days"]==7
+    assert r["history_months"][-1]=={"month":"2026-11","valid_days":30,"expected_days":30}

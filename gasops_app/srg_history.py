@@ -1,5 +1,6 @@
 """Bounded recovery of older SRG monthly observations in the existing ENTSOG lane."""
 from datetime import timedelta
+from calendar import monthrange
 from time import sleep
 from . import entsog
 from .freshness import timestamp
@@ -22,7 +23,7 @@ def plan(store,saved,now):
     # Only closed civil months; current operational windows are maintained
     # by the normal scheduler. No new queries for other ENTSOG point types.
     for first,end in entsog.month_windows(last,entsog.FORECAST_MONTHS):
-        if first==last.replace(day=1):continue
+        if end.day!=monthrange(end.year,end.month)[1]:continue
         cached=entsog.cached_month(store,first,end,now)
         expected=(end-first).days*len(entsog.FIELDS)+len(entsog.FIELDS)
         if cached is not None and cached.valid_slots==expected:continue

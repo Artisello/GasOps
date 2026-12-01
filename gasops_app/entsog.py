@@ -331,10 +331,28 @@ def load_range(store, first, last, *, now=None, refresh=False):
         attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh)
 
 
-def cached_ranges(store, first, last, now):
-    """Read only validated SRG windows overlapping the requested interval."""
+def cached_ranges(store, first, last, now, *, stratified=False):
+    """Read validated SRG windows; optional coverage-oriented metadata budget.
+
+    A single newest-first limit can hide older days when revision traffic
+    generates many overlapping recent keys. Forecast reads reserve 24
+    candidates for each 30-day segment (at most three), deduplicated.
+    """
     results = []
-    for key,edition,size in store.cached_entries(RANGE_CACHE,window=(first,last),limit=24):
+    if stratified:
+        if not 0<=(last-first).days<90:
+            raise ValueError("Finestra SRG fuori limite")
+        entries={}
+        right=last
+        while right>=first:
+            left=max(first,right-timedelta(days=29))
+            for key,edition,size in store.cached_entries(RANGE_CACHE,window=(left,right),limit=24):
+                entries[(key,edition)]=size
+            right=left-timedelta(days=1)
+        candidates=[(key,edition,size) for (key,edition),size in entries.items()]
+    else:
+        candidates=store.cached_entries(RANGE_CACHE,window=(first,last),limit=24)
+    for key,edition,size in candidates:
         if size>1_000_000:
             continue
         try:
