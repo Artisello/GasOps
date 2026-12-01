@@ -6,6 +6,7 @@ from .operational_demand_forecast import build,cached_bundle
 from .visuals import chart_style,plot
 from .italiano import numero
 from .gas_calendar import closed_gas_day
+from .operational_snapshot import read_view
 
 @st.cache_data(show_spinner=False,max_entries=8)
 def _computed(fingerprint,closed,acquired,failed,_bundle,_now):
@@ -15,7 +16,8 @@ def _computed(fingerprint,closed,acquired,failed,_bundle,_now):
 
 def panel(store,now):
     st.subheader("Previsione fabbisogno gas · SRG")
-    bundle=cached_bundle(store,now)
+    with read_view(store) as view:
+        bundle=cached_bundle(view,now)
     if bundle is None:
         st.caption("Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio.")
         return
@@ -51,9 +53,9 @@ def panel(store,now):
             lo,hi=risk["p80_total_gwh"]
             st.caption("Monte Carlo · 10.000 percorsi · "+str(risk["calibration_paths"])+" percorsi storici sovrapposti. Totale 7 giorni, intervallo empirico 80%: "+numero(lo,0)+"–"+numero(hi,0)+" GWh.")
             st.dataframe([{"Livello":level+"%","VaR (GWh)":v["var"],"CVaR (GWh)":v["cvar"],
-                "Massa storica in coda":v["historical_tail_mass"],"Esito":"Esplorativo" if v["available"] else "Supporto insufficiente"}
+                "Massa storica in coda":v["historical_tail_mass"],"Massa non sovrapposta":v["nonoverlapping_tail_mass"],"Esito":"Esplorativo" if v["available"] else "Supporto insufficiente"}
                 for level,v in risk["tails"].items()],hide_index=True,width="stretch")
-            st.caption("Rischio di domanda: eccesso positivo rispetto al fabbisogno previsto, non deficit di mercato né costo monetario.")
+            st.caption("Rischio di domanda: eccesso positivo rispetto al fabbisogno previsto, non deficit di mercato né costo monetario. Percorsi sovrapposti; numero non sovrapposto: "+str(risk["nonoverlapping_paths"])+". Le code sono esplorative, non probabilità calibrate.")
         else:st.caption(risk["reason"])
         st.download_button("Scarica previsione e rischio SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
             "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
