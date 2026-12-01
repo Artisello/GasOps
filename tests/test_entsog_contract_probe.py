@@ -143,3 +143,26 @@ def test_programme_cases_are_explicit_and_bounded():
     assert len({params["pointDirection"] for _,_,params in cases})==2
     assert all(endpoint=="operationaldatas" and params["from"]==params["to"]==str(day)
                and params["offset"]==0 and params["limit"]==20 for _,endpoint,params in cases)
+
+
+def test_interruption_probe_keeps_event_and_indicator_queries_separate():
+    from scripts import entsog_contract_probe as p
+    from datetime import date,timedelta
+    day=date(2026,11,28)
+    cases=p.interruption_cases(day)
+    assert len(cases)==3 and len(p.cases(day))==9
+    assert [endpoint for _,endpoint,_ in cases]==["interruptions","interruptions","operationaldatas"]
+    assert cases[0][2]["from"]==str(day-timedelta(days=1))
+    assert cases[1][2]["pointKey"]=="LNG-00082"
+    assert cases[2][2]["pointDirection"]=="IT-TSO-0001LNG-00069entry"
+    assert cases[2][2]["from"]==cases[2][2]["to"]==str(day)
+    assert cases[2][2]["indicator"].split(",")==["Firm Interruption Planned - Interrupted","Firm Interruption Unplanned - Interrupted"]
+
+
+def test_interruption_probe_keeps_event_identity_and_quantity():
+    from scripts import entsog_contract_probe as p
+    import json
+    sample={"meta":{"count":1,"total":1},"interruptions":[{"id":"fixture","pointKey":"LNG-00069","unit":"kWh/d","value":0,"interruptionType":"Planned"}]}
+    evidence=p.summarize(json.dumps(sample).encode(),"interruptions")
+    assert evidence["received"]==1 and evidence["records"][0]["id"]=="fixture"
+    assert evidence["records"][0]["value"]==0 and evidence["records"][0]["interruptionType"]=="Planned"
