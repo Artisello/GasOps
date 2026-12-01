@@ -16,6 +16,9 @@ def series(grain):
 @pytest.mark.parametrize("grain",["daily","monthly"])
 def test_baseline_fixed_calendar_and_no_extra_runtime_trace(grain):
     s=series(grain)
+    # A perfect seasonal reference has a constant daily rate, not a
+    # constant monthly volume irrespective of the number of days.
+    if grain=="monthly":s=s*s.index.days_in_month
     ordinary=forecast(s,grain,"Seasonal naive")
     fit=forecast(s,grain,"Seasonal naive",include_horizons=True)
     assert not ordinary.horizon_backtest
