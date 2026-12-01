@@ -100,9 +100,11 @@ def panel():
             cov=[available[k] for k in selected]
             with st.spinner("Validazione temporale e confronto dei modelli…"):
                 weather_note=None
+                hdd_index=None
                 if weather:
                     try:
                         cov.append(historical_weather(database(),frame,now,snapshot=weather_archive(st.session_state,now) if use_recent else None))
+                        hdd_index=len(cov)-1
                     except (ValueError,SourceUnavailable):
                         weather_note="HDD non disponibile: confronto esplicitamente senza meteo."
                 last=frame["demand_gwh"].last_valid_index()
@@ -113,7 +115,7 @@ def panel():
                     local=now.astimezone(ROME)
                     active_day=local.date() if local.hour>=6 else local.date()-timedelta(days=1)
                     reference=min(reference,pd.Timestamp(active_day))
-                result=evaluate(frame,cov,horizon,reference)
+                result=evaluate(frame,cov,horizon,reference,hdd_index=hdd_index)
             st.session_state[STATE]={"result":result,"fingerprint":bundle.fingerprint,"source":source,
                 "selected":snapshots,"weather":weather,"horizon":horizon,"cov":[describe(c)|{"Provenienza":c.provenance} for c in cov],
                 "acquired":now.isoformat(),"weather_note":weather_note}
@@ -147,6 +149,20 @@ def panel():
         change=(r["scores"]["multivariate"]["mae"]/base-1)*100
         st.caption(f"Variazione MAE multivariato rispetto al Ridge autoregressivo: {change:+.1f}%. Campione comune; nessuna garanzia futura.")
     st.caption(f"Copertura osservata Bayes multivariato (80% nominale): {r['scores']['bayesian_multi']['coverage_80']:.1f}% su {r['test_n']} origini.")
+    hdd=r.get("hdd_comparison")
+    if hdd:
+        st.markdown("**Contributo incrementale HDD**")
+        st.caption(f"{hdd['n']} date comuni · stessi regressori non meteorologici, stessi campioni di training e test. HDD realizzati con ritardo di 7 giorni; confronto retrospettivo, non validazione operativa.")
+        rows=[]
+        for model,scores in hdd["models"].items():
+            for metric in ("mae","rmse","wape"):
+                rows.append({"Modello":model.title(),"Metrica":metric.upper(),
+                    "Senza HDD":scores["without_hdd"][metric],"Con HDD":scores["with_hdd"][metric],
+                    "Variazione %":scores["relative_change_pct"][metric]})
+        st.dataframe(pd.DataFrame(rows),hide_index=True,width="stretch")
+        st.caption("MAE e RMSE in GWh; WAPE in %. Variazione negativa = errore minore. Nessuna promozione automatica.")
+    elif weather and not saved.get("weather_note"):
+        st.caption("Confronto incrementale HDD non disponibile per questa esecuzione; ripeti il confronto.")
     backtest=pd.DataFrame(r["records"])
     st.line_chart(backtest.rename(columns=LABELS|{"actual":"Osservato"}),x="target",y=["Osservato",*LABELS.values()],y_label="GWh/giorno gas")
     forecast=r["forecast"]
