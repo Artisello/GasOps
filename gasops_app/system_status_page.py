@@ -27,7 +27,7 @@ def policy():
         baseline_min_days=st.session_state.get("system_baseline_min_days", 14))
 
 
-def header(status, *, include_metrics=True):
+def header(status, *, include_metrics=True, compact=False):
     st.session_state[SELECTED_DAY] = status.gas_day
     with st.container(key="system_status_header"):
         label, date_col, settings = st.columns([3, 1.2, .6], vertical_alignment="bottom")
@@ -38,7 +38,7 @@ def header(status, *, include_metrics=True):
                     +chip(data_status, "review" if status.source_status != "observed" else "ok")+'</div>')
             st.caption(f"{status.source_coverage.valid}/{status.source_coverage.expected} componenti · "
                        f"06:00–06:00 (ora italiana) · {status.hours} ore")
-            if status.snapshot_id:
+            if status.snapshot_id and not compact:
                 st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
             if status.acquisition_progress.get("in_progress"):
                 st.caption("Fotografia acquisita durante l’aggiornamento delle fonti.")
@@ -49,6 +49,8 @@ def header(status, *, include_metrics=True):
                 max_value=status.active_gas_day, min_value=status.active_gas_day.replace(year=2000, month=1, day=1),
                 key=DAY_KEY, format="DD/MM/YYYY", on_change=_remember_day)
         with settings, st.popover("Soglie", icon=":material/tune:", width="stretch"):
+            if compact and status.snapshot_id:
+                st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
             st.caption("Soglie per gli indicatori, non limiti ufficiali.")
             st.number_input("Utilizzo capacità · %", min_value=1, max_value=200, value=90, key="system_capacity_pct")
             st.number_input("Scarto mediana / soglia alta D−1 · %", min_value=1, max_value=1000, value=30, key="system_deviation_pct",
