@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -52,8 +52,12 @@ def summarize(body, endpoint):
     if not isinstance(payload, dict):
         return {**result, "schema": "unexpected"}
     meta = payload.get("meta")
+    if payload == {"message": "No result found"}:
+        return {**result, "schema": "provider_no_result"}
     result["meta"] = {k: meta[k] for k in ("count", "total", "offset", "limit")
                       if isinstance(meta, dict) and type(meta.get(k)) is int}
+    if isinstance(meta,dict) and meta.get("timezone") in ("CET","CEST","WET","WEST","UTC"):
+        result["response_timezone"] = meta["timezone"]
     keys = ("operationalData", "operationaldatas", "operationaldata") if endpoint == "operationaldatas" else ("interruptions", "interruption")
     rows = next((payload[k] for k in keys if isinstance(payload.get(k), list)), None)
     if rows is None or any(not isinstance(r, dict) for r in rows):
@@ -71,7 +75,7 @@ def summarize(body, endpoint):
 
 
 def probe(label, endpoint, params):
-    url = BASE+endpoint+"?"+urlencode(params)
+    url = BASE+endpoint+"?"+urlencode(params,quote_via=quote)
     result = {"case": label, "url": url, "started_at": datetime.now(timezone.utc).isoformat()}
     try:
         with urlopen(Request(url, headers={"Accept": "application/json",
@@ -114,15 +118,23 @@ def main():
     if day>closed-timedelta(days=1):
         parser.error("Choose a gas day at least one day before the last closed day.")
     results={}
+    transport_streak=0
+    stopped=None
     for label, endpoint, params in cases(day):
         item=probe(label,endpoint,params)
         results[label]=item
         print(label, item.get("http_status"),item.get("received"),item.get("meta"),flush=True)
+        transport_streak=transport_streak+1 if item.get("transport_error") else 0
         if item.get("http_status") in STOP_HTTP or item.get("retry_after_present"):
+            stopped="provider_pause"
+            break
+        if transport_streak>=2:
+            stopped="consecutive_transport_failures"
             break
         time.sleep(2)
-    report={"version":1,"gas_day":str(day),"completed_at":datetime.now(timezone.utc).isoformat(),
+    report={"version":2,"stopped_reason":stopped,"gas_day":str(day),"completed_at":datetime.now(timezone.utc).isoformat(),
             "requests":list(results.values()),"planned":len(cases(day)),
+            "attempted":len(results),"http_responses":sum("http_status" in r for r in results.values()),
             "comparisons":[compare(results,"tarvisio_cet","tarvisio_wet"),
                            compare(results,"srg_cet","srg_wet")],
             "qualification_changed":False,"limitation":"Diagnostic only; no interpretation of meta.total or HTTP 404 as no data."}
