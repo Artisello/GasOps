@@ -69,7 +69,7 @@ def recover(store,binding,day,*,now=None,refresh=False,clock=utc_now):
         report["services"][indicator]=row
         if store is not None:
             saved=journal(store)
-            if provider_paused(saved,"entsog",now):
+            if provider_paused(saved,"entsog",max(now,clock())):
                 blocked=True
                 until=provider_retry_at(saved,"entsog")
                 row["next_retry_at"]=until.isoformat() if until else None
@@ -81,6 +81,8 @@ def recover(store,binding,day,*,now=None,refresh=False,clock=utc_now):
             row.update(previous_outcome=previous.get("outcome"),
                        previous_reason_code=previous.get("reason_code"),
                        last_http_status=previous.get("http_status"),
+                       previous_value_gwh_d=previous.get("value_gwh_d"),
+                       previous_acquired_at=previous.get("acquired_at"),
                        next_retry_at=until.isoformat())
             continue
         def parser(raw,at,**kwargs):
@@ -108,7 +110,7 @@ def recover(store,binding,day,*,now=None,refresh=False,clock=utc_now):
                 _record(store,attempt_key,row,previous,at)
                 embargo=throttle(store,saved,"entsog",at,fields)
             else:embargo=False
-            blocked=embargo or status in (401,403,429) or "retry_after_seconds" in fields
+            blocked=embargo or status in (401,403,429) or code in ("rate_limit","access_denied") or "retry_after_seconds" in fields
             continue
         evidence=pagination_evidence({0:page})
         row.update(acquired_at=page["acquired"].isoformat(),cached=bool(page["cached"]),
@@ -118,7 +120,7 @@ def recover(store,binding,day,*,now=None,refresh=False,clock=utc_now):
             fields=refresh_diagnostic_fields(page)
             row.update(fields,outcome="refresh_failed")
             embargo=throttle(store,saved,"entsog",clock(),fields) if store is not None else False
-            blocked=embargo or fields["http_status"] in (401,403,429) or "retry_after_seconds" in fields
+            blocked=embargo or fields["http_status"] in (401,403,429) or fields["reason_code"] in ("rate_limit","access_denied") or "retry_after_seconds" in fields
         elif page.get("no_observation"):
             row.update(outcome="no_observation",reason_code="no_observation")
         else:
