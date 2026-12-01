@@ -266,6 +266,9 @@ def _inventory(state, platform, column, day, now, policy, *, unit="GWh/d", previ
 def _demand(state, day, now, inspections, policy):
     from .live_sources import BUNDLES, validated_inspection
     bundle = state.get(BUNDLES, {}).get("daily")
+    documentary=state.get("srg_documentary_daily")
+    use_documentary=bool(documentary is not None and documentary.rows.period.eq(day.isoformat()).any())
+    if use_documentary:bundle=documentary
     source_id, label = "ENTSOG:SRG:sectors", "ENTSOG · prelievi SRG"
     missing = lambda expected: _missing(day, source_id, label, "Prelievi settoriali SRG non disponibili",
                                         expected=expected,scope="SRG · tre aggregati")
@@ -273,7 +276,11 @@ def _demand(state, day, now, inspections, policy):
             or bundle.origin.kind not in (Kind.LIVE, Kind.HISTORICAL) or bundle.origin.retrieved_at > now):
         return tuple(missing(expected) for expected in (3,2,1)), None
     try:
-        checked = validated_inspection(bundle, now, "daily", inspections=inspections)
+        if use_documentary:
+            from .quality import inspect
+            checked=inspect(bundle,now)
+        else:
+            checked = validated_inspection(bundle, now, "daily", inspections=inspections)
     except (ValueError, TypeError, KeyError):
         return tuple(missing(expected) for expected in (3,2,1)), None
     frame, source = checked.usable, bundle.origin
