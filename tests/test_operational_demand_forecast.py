@@ -36,10 +36,17 @@ def test_bounded_forecast_reproducible_and_real_calendar():
     assert report["provisional_inputs"]==365 and not report["historical_vintages_verified"]
     assert report==f.build(bundle,NOW)
     assert report["risk"]["simulations"]==10000
-    assert report["risk"]["calibration_paths"]>=100
-    assert report["risk"]["tails"]["95"]["available"]
-    assert report["risk"]["tails"]["95"]["cvar"]>=report["risk"]["tails"]["95"]["var"]>=0
-    assert not report["risk"]["tails"]["99"]["available"]
+    assert report["calibration_paths"]>=100
+    risk=report["risk"]
+    assert risk["conditioning"]["method"]=="seasonal_calendar"
+    assert 20<=risk["calibration_paths"]<report["calibration_paths"]
+    for level in (90,95,99):
+        tail=risk["tails"][str(level)]
+        assert tail["historical_tail_mass"]==pytest.approx(risk["calibration_paths"]*(100-level)/100)
+        assert tail["available"]==(tail["historical_tail_mass"]>=5)
+        if tail["available"]:assert tail["cvar"]>=tail["var"]>=0
+        else:assert tail["var"] is None and tail["cvar"] is None
+    assert not risk["tails"]["99"]["available"]
     assert report["risk"]["nonoverlapping_paths"]<report["risk"]["calibration_paths"]
     assert not report["risk"]["calibrated_probability"]
     json.dumps(report,allow_nan=False)
@@ -143,3 +150,48 @@ def test_annual_replay_uses_only_training_prefix(monkeypatch):
     paths=f._paths(s)
     assert paths and len(paths)<=f.ANNUAL_BACKTEST_DAYS
     assert ends and all(n>=365 and model==f.ANNUAL for n,model in ends)
+
+
+def test_calendar_distance_wrap_and_leap_day():
+    assert f._season_distance(date(2024,12,31),date(2025,1,1))==1
+    assert f._season_distance(date(2024,2,29),date(2025,3,1))==1
+    assert f._season_distance(date(2026,1,1),date(2025,7,1))>f.SEASON_RADIUS_DAYS
+
+
+def test_seasonal_pool_excludes_summer_and_preserves_whole_paths():
+    dates=pd.date_range("2026-12-01",periods=7)
+    def rows(start,n):
+        return [(pd.Timestamp(start)+timedelta(days=i),np.full(7,100.),
+                 {f.BASELINE:np.arange(7,dtype=float)+90}) for i in range(n)]
+    winter=rows("2025-11-15",35)
+    summer=rows("2026-07-01",35)
+    pool,info=f._calibration_pool(winter+summer,dates)
+    assert len(pool)==35 and all(a is b for a,b in zip(pool,winter,strict=True))
+    assert info["method"]=="seasonal_calendar" and info["used_nonoverlapping_paths"]==5
+    assert info["available_paths"]==70 and not info["seasonal_skill_verified"]
+
+
+def test_too_few_disjoint_seasonal_paths_keep_explicit_pooled_fallback():
+    dates=pd.date_range("2026-12-01",periods=7)
+    # 20 consecutive starts give only three disjoint seven-day windows.
+    starts=list(pd.date_range("2025-11-15",periods=20))+list(pd.date_range("2026-07-01",periods=25))
+    rows=[(d,np.ones(7),{f.BASELINE:np.ones(7)}) for d in starts]
+    pool,info=f._calibration_pool(rows,dates)
+    assert pool is rows and info["method"]=="pooled_fallback"
+    assert info["seasonal_paths"]==20 and info["seasonal_nonoverlapping_paths"]==3
+    assert info["used_paths"]==45
+
+
+def test_exact_empirical_bands_and_tails_do_not_depend_on_seed(monkeypatch):
+    bundle=fixture(90)
+    first=f.build(bundle,NOW)
+    monkeypatch.setattr(f,"SEED",1234)
+    monkeypatch.setattr(f,"SIMULATIONS",1000)
+    second=f.build(bundle,NOW)
+    assert first["risk"]["available"] and second["risk"]["available"]
+    assert first["points"]==second["points"]
+    assert first["risk"]["p80_total_gwh"]==second["risk"]["p80_total_gwh"]
+    assert first["risk"]["tails"]==second["risk"]["tails"]
+    assert first["risk"]["empirical_frequency_above_point"]==second["risk"]["empirical_frequency_above_point"]
+    assert first["risk"]["interval_method"]=="exact_empirical_support"
+    assert first["risk"]["conditioning"]["used_paths"]<=first["calibration_paths"]

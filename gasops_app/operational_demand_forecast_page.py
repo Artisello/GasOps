@@ -59,9 +59,16 @@ def panel(store,now):
         if report["selection_n"]:
             st.dataframe([{"Modello":m,**v} for m,v in report["selection_scores"].items() if v],hide_index=True,width="stretch")
         else:st.caption("Campione di selezione insufficiente: baseline non promossa.")
+        conditioning=risk.get("conditioning",{})
+        if conditioning:
+            method=("Calendario stagionale ±45 giorni" if conditioning["method"]=="seasonal_calendar"
+                    else "Campione complessivo · supporto stagionale insufficiente")
+            st.caption(method+" · "+str(conditioning["seasonal_paths"])+" percorsi stagionalmente vicini su "+
+                str(conditioning["available_paths"])+" disponibili; "+str(conditioning["used_paths"])+
+                " utilizzati. Non è una calibrazione meteorologica.")
         if risk["available"]:
             lo,hi=risk["p80_total_gwh"]
-            st.caption("Monte Carlo · 10.000 percorsi · "+str(risk["calibration_paths"])+" percorsi storici sovrapposti. Totale 7 giorni, intervallo empirico 80%: "+numero(lo,0)+"–"+numero(hi,0)+" GWh.")
+            st.caption("Monte Carlo · 10.000 estrazioni da "+str(risk["calibration_paths"])+" percorsi storici. Totale 7 giorni, intervallo empirico 80% (supporto esatto): "+numero(lo,0)+"–"+numero(hi,0)+" GWh.")
             st.dataframe([{"Livello":level+"%","VaR (GWh)":v["var"],"CVaR (GWh)":v["cvar"],
                 "Massa storica in coda":v["historical_tail_mass"],"Massa non sovrapposta":v["nonoverlapping_tail_mass"],"Esito":"Esplorativo" if v["available"] else "Supporto insufficiente"}
                 for level,v in risk["tails"].items()],hide_index=True,width="stretch")
