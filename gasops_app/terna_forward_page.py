@@ -10,6 +10,7 @@ from .models import utc_now
 from .terna_power import session_credentials as credentials,CATALOG
 from .terna_forward import STATE,ATTEMPT,MAX_BYTES,DOCS,SESSION,acquire,merge,outlook,probe_next_civil
 from .public_data import SourceUnavailable, SourceSchemaError
+from . import terna_civil_availability as civil
 
 
 REPORT="terna_forward_manual_report_v1"
@@ -71,6 +72,7 @@ def panel():
                 st.session_state[REPORT]=manual_report(first,last,now,records)
                 if preview.get("rows"):st.session_state[CIVIL_PREVIEW]=preview
                 if wind_preview.get("rows"):st.session_state[WIND_PREVIEW]=wind_preview
+                civil.remember(st.session_state,first,last,now,records,{"load":preview,"wind":wind_preview},now=utc_now())
     if client and secret and (report:=st.session_state.get(REPORT)):
         with st.expander("Ultimo tentativo · diagnostica MSD1"):
             st.caption("Giorni gas "+report["first_gas_day"]+" → "+report["last_gas_day"]+
@@ -112,25 +114,12 @@ def panel():
                     elif retry.get("reason")=="missing_tail_pattern_not_established":st.caption("La copertura non corrisponde al solo caso della coda 00–06 mancante.")
             st.download_button("Scarica diagnostica MSD1",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
                 "igor-terna-msd1-diagnostics.json","application/json",key="terna_forward_diagnostic_export",on_click="ignore")
-    if client and secret and (preview:=st.session_state.get(CIVIL_PREVIEW)):
-        st.markdown("**Carico previsto · giorno civile (00–24)**")
-        st.caption("MSD1 · sette zone complete · "+acquisition_label(preview["acquired"])+
-                   " · consultazione locale separata, non utilizzata nel modello giorno gas.")
-        st.dataframe([{"Giorno civile":r["civil_day"],"Carico previsto (GWh)":round(r["load_gwh"],3),
-                       "Intervalli per zona":r["slots_per_zone"],"Zone":r["zones"]}
-                       for r in preview["rows"]],hide_index=True,width="stretch")
-    if client and secret and (wind_preview:=st.session_state.get(WIND_PREVIEW)):
-        st.markdown("**Eolico previsto · giorno civile (00–24)**")
-        st.caption("MSD1 · "+acquisition_label(wind_preview["acquired"])+
-                   " · metodo MW empirico v1, non certificato da Terna. Emissione non verificata; escluso dai modelli giorno gas.")
-        st.dataframe([{"Giorno civile":r["civil_day"],"Eolico previsto (GWh)":round(r["wind_gwh"],3),
-                       "Intervalli per zona":r["slots_per_zone"],
-                       "Verifica MW":"Confronto esatto corrente" if r["reference_exact_match"] else "Metodo empirico"}
-                       for r in wind_preview["rows"]],hide_index=True,width="stretch")
     if client and secret:
         with st.expander("Verifica giorno civile successivo"):
             target=last+timedelta(days=1)
             st.caption("Richiesta separata MSD1 per "+str(target)+" · data iniziale e finale uguali. Non modifica l’archivio giorno gas.")
+            selection=st.radio("Servizio da verificare",("Entrambi","Solo fabbisogno","Solo eolico"),horizontal=True,key="terna_next_civil_service")
+            selected={"Entrambi":("load","wind"),"Solo fabbisogno":("load",),"Solo eolico":("wind",)}[selection]
             if st.button("Verifica disponibilità del giorno successivo",key="terna_next_civil",
                          disabled=not today<=target<=today+timedelta(days=2)):
                 previous=st.session_state.get(ATTEMPT)
@@ -141,7 +130,8 @@ def panel():
                     st.session_state.pop(NEXT_CIVIL,None)
                     try:
                         with st.spinner("Terna · verifica giorno civile…"):
-                            diagnostic,previews=probe_next_civil(client,secret,last,now)
+                            diagnostic,previews=probe_next_civil(client,secret,last,now,selected=selected)
+                        civil.remember(st.session_state,target,target,now,diagnostic["services"],previews,now=utc_now(),selected=selected)
                         st.session_state[NEXT_CIVIL]={"diagnostic":diagnostic,"previews":previews}
                     except (ValueError,TypeError,KeyError,SourceUnavailable,SourceSchemaError):
                         st.warning("Verifica non completata; archivio invariato.")
@@ -152,13 +142,28 @@ def panel():
                 for service,record in diagnostic["services"].items():
                     st.caption(service+" · HTTP "+str(record.get("http_status") or "N/D")+
                                " · "+("giorno civile consultabile" if record.get("civil_preview_available") else "anteprima non disponibile"))
-                for kind,preview in saved["previews"].items():
-                    for row in preview["rows"]:
-                        st.write(("Carico" if kind=="load" else "Eolico")+" · "+row["civil_day"]+
-                                 " · "+str(round(row[kind+"_gwh"],3))+" GWh")
-                    st.caption("Acquisizione "+acquisition_label(preview["acquired"])+" · consultazione locale, non unita al giorno gas.")
                 st.download_button("Scarica verifica giorno successivo",json.dumps(diagnostic,ensure_ascii=False,indent=2,allow_nan=False),
                     "igor-terna-next-civil.json","application/json",key="terna_next_civil_export",on_click="ignore")
+    if client and secret and (civil_rows:=civil.rows(st.session_state,utc_now())):
+        st.markdown("**Disponibilità previsioni · giorno civile (00–24)**")
+        st.caption("MSD1 · ogni riga conserva la propria data e acquisizione. Copie locali fino a 24 ore; nessuna combinazione, previsione giorno gas o uso nei modelli. Eolico: metodo MW empirico, emissione non verificata.")
+        labels={"available":"Disponibile","previous_copy":"Copia precedente · ultimo tentativo senza dato valido",
+                "unavailable":"Non disponibile nella risposta"}
+        st.dataframe([{"Giorno civile":r["civil_day"],"Servizio":"Fabbisogno" if r["kind"]=="load" else "Eolico",
+            "Previsione (GWh)":round(r["value_gwh"],3) if "value_gwh" in r else None,
+            "Intervalli per zona":r.get("slots_per_zone"),
+            "Esito":labels[r["display_state"]],
+            "Acquisizione":acquisition_label(r["acquired"]) if r.get("acquired") else "N/D",
+            "Ultimo tentativo":acquisition_label(r["checked_at"]),
+            "HTTP":r.get("http_status"),"Motivo":r.get("reason_code"),
+            "Base MW":("Riferimento esatto" if r.get("reference_exact_match") else "Empirica") if r["kind"]=="wind" and "value_gwh" in r else "—"}
+            for r in civil_rows],hide_index=True,width="stretch")
+        # Export metadata only, never the numerical private previews.
+        report={"version":1,"checked_at":utc_now().isoformat(),"session":SESSION,
+                "civil_days":[{k:v for k,v in r.items() if k!="value_gwh"} for r in civil_rows],
+                "operational_certification":False,"archive_modified":False}
+        st.download_button("Scarica disponibilità MSD1",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
+            "igor-terna-civil-availability.json","application/json",key="terna_civil_availability_export",on_click="ignore")
     with st.expander("Archivio versionato"):
         f=st.file_uploader("Ripristina JSON dello storico previsionale",type=["json"],key="terna_forward_file")
         st.caption("Archivio locale autorizzato · timestamp dichiarati, non autenticati. Non redistribuire senza verificare i termini della fonte.")
