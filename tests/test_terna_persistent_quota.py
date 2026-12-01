@@ -96,7 +96,8 @@ def observation(first,last,now):
         for metric in (*power.SOURCES,"load"):
             slots=power.expected_slot_counts(day,metric)[-1]
             rows.append({"gas_day":str(day),"metric":metric,"gwh":10.0,
-                         "valid_slots":slots,"expected_slots":slots})
+                         "valid_slots":slots,"expected_slots":slots,
+                         **({"quantity_basis":power.GENERATION_BASIS_V1} if metric in power.SOURCES and slots>25 else {})})
     return {"first":first,"last":last,"acquired":now.isoformat(),"rows":rows,
             "warning":None,"service_diagnostics":{
                 s:{"outcome":"acquired","http_status":200}
@@ -226,3 +227,32 @@ def test_restore_shared_observations_before_busy_worker_and_keep_later_failure(m
     rows=[r for r in session_health(state,at) if r["source"].startswith("Terna ·")]
     assert len(rows)==2 and all(r["valid"]==14 and r["restored_from_cache"] for r in rows)
     assert all(r["attempt_outcome"]=="failed" for r in rows)
+
+
+def test_assistant_and_overview_reuse_current_window_across_sessions(monkeypatch):
+    from gasops_app import briefing_market_sources as market,terna_recovery as recovery
+    from gasops_app.source_health import session_health
+    monkeypatch.setattr(cache,"enabled",lambda:True)
+    clock=Clock()
+    instance=cache.ObservedCache(clock)
+    monkeypatch.setattr(cache,"OBSERVED",instance)
+    monkeypatch.setattr(recovery,"OBSERVED",instance)
+    calls=[]
+    def load(client,secret,first,last,*,now):
+        calls.append((first,last))
+        return observation(first,last,now)
+    monkeypatch.setattr(market,"load_power",load)
+    assistant={}
+    opts={"terna":("id","secret"),"only":{"Terna · elettricità"}}
+    market.collect_market_sources(None,None,NOW,assistant,clock=lambda:NOW,**opts)
+    assert len(calls)==1
+    clock.now+=1800
+    at=NOW+timedelta(minutes=30)
+    overview={}
+    assert recovery.restore_current(overview,"id","secret",at)
+    rows=[r for r in session_health(overview,at) if r["source"].startswith("Terna ·")]
+    assert len(rows)==2 and all(r["valid"]==14 and r["restored_from_cache"] for r in rows)
+    other={}
+    market.collect_market_sources(None,None,at,other,clock=lambda:at,**opts)
+    assert len(calls)==1
+    assert other[market.CACHE]["power"]["acquired"]==NOW.isoformat()
