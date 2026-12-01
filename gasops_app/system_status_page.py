@@ -177,8 +177,23 @@ def balance(status, *, compact=False):
                 st.download_button("Scarica verifica fonti (stato + priorità)",source_acceptance_bundle(status),
                     "igor-source-acceptance.json","application/json",key="source_acceptance_bundle_export",on_click="ignore")
             st.caption("Verifiche delle fonti")
-            st.dataframe([{"Fonte":r["source"], "Stato":r["status"], "Ultimo periodo":r["latest"],
-                "Copertura":f"{r['valid']}/{r['expected']}"} for r in status.source_health], hide_index=True, width="stretch")
+            attempt_labels={"acquired":"Acquisito","cached":"Cache riutilizzata","failed":"Fallito",
+                "partial":"Parziale","review":"Da verificare","no_observation":"Nessun dato",
+                "deferred":"Rinviato","completed_unverified":"Non verificato","not_recorded":"Non registrato"}
+            def source_row(r):
+                outcome=attempt_labels.get(r.get("attempt_outcome"),"Non registrato")
+                if r.get("attempt_http_status") is not None:
+                    outcome+=" · HTTP "+str(r["attempt_http_status"])
+                return {"Fonte":r["source"],"Stato":r["status"],"Ultimo periodo":r["latest"],
+                        "Copertura":f"{r['valid']}/{r['expected']}",
+                        "Freschezza":freshness_label(r),"Ultimo tentativo":outcome}
+            from .source_health import CORE_SOURCES
+            core=[source_row(r) for r in status.source_health if r["source"] in CORE_SOURCES]
+            extra=[source_row(r) for r in status.source_health if r["source"] not in CORE_SOURCES]
+            if core:st.dataframe(core,hide_index=True,width="stretch")
+            if extra:
+                with st.expander("Dettaglio punti e indicatori di rete"):
+                    st.dataframe(extra,hide_index=True,width="stretch")
             acer=next((r for r in status.source_health if r["source"]=="ACER · LNG"),{})
             if acer.get("metric_coverage"):
                 labels={"eu":"Prezzo UE","nwe":"Nord-Ovest","south":"Sud Europa","benchmark":"Differenziale GNL–TTF"}
