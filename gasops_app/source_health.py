@@ -588,10 +588,15 @@ def _terna(state,now,metric):
                 item,vals,rank=candidate,values,score
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
             continue
-    return row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
+    restored=bool(item and state.get("terna_restored_observed_v1",{}).get("acquired")==item["acquired"])
+    result=row("Terna · "+("generazione termica" if metric=="Thermal" else "fabbisogno"),"Italia · elettricità","Osservato",
                vals,expected,now,acquired=item["acquired"] if item else None,
                review=bool(not scoped and item and item.get("warning") and metric=="load"),age_limit=timedelta(days=3),
                attempt=attempt,period_limit=end,note="Giorni completi; D−2; aggregazione sul giorno gas sperimentale. "+("Generazione quartoraria × 0,25 (metodo empirico v1); esclusi aggregati senza metodologia verificabile." if metric=="Thermal" else "Fabbisogno: potenza integrata sugli intervalli."))
+    if restored and vals:
+        result["restored_from_cache"]=True
+        result["retention_scope"]="private_ram_current_window"
+    return result
 
 
 def _acer(state,now):
@@ -715,7 +720,7 @@ def session_health(state,now,*,inspections=None,network=None,snapshots=(),gas_ro
         if rows[-1].get("restored_from_cache"):
             rows[-1]["note"]+=" · Recupero locale, non nuova acquisizione."
         if key=="terna" and not rows[-1]["valid"]:
-            rows[-1]["note"]+=" · Nessun giorno valido nella finestra attesa; consuntivi non persistiti."
+            rows[-1]["note"]+=" · Nessun giorno valido nella finestra attesa; nessuna copia autorizzata disponibile in sessione o RAM."
     if network is not None or gas_rows is not None:
         from .gas_data import collect
         last=gas_day or closed_gas_day(now)
