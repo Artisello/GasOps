@@ -3,13 +3,12 @@
 No network, no national balance or price/settlement implication.
 """
 from datetime import timedelta
-from hashlib import sha256
 import json
 import numpy as np
 import pandas as pd
 
-from .data import ROME
 from .gas_calendar import closed_gas_day
+from .temporal_provenance import srg_acquired
 from .models import Kind
 from .quality import inspect
 from .public_data import SourceUnavailable
@@ -69,9 +68,11 @@ def history(bundle,now):
     for d,group in raw.groupby("period"):
         if len(group)!=1:continue
         flag=str(group.iloc[0]["source_flag"]).split()
-        if "versioni_in_conflitto" in flag or "aggregati_incompleti" in flag:
-            try:day=pd.Timestamp(d)
-            except (ValueError,TypeError):continue
+        try:day=pd.Timestamp(d)
+        except (ValueError,TypeError):continue
+        acquired=srg_acquired(" ".join(flag),None,now)
+        if ("versioni_in_conflitto" in flag or "aggregati_incompleti" in flag
+            or acquired is None or day.date()>closed_gas_day(acquired)):
             if day in series.index:series.loc[day]=np.nan
         flags[d]=flag
     return series,flags
@@ -111,8 +112,12 @@ def _score(rows,model):
     actual=np.array([r[1][0] for r in rows])
     pred=np.array([r[2][model][0] for r in rows])
     error=pred-actual
+    path_errors=np.array([r[2][model]-r[1] for r in rows])
     return {"n":len(rows),"mae":float(np.abs(error).mean()),"rmse":float(np.sqrt(np.mean(error**2))),
-            "bias":float(error.mean()),"wape":float(100*np.abs(error).sum()/actual.sum()) if actual.sum()>0 else None}
+            "bias":float(error.mean()),"wape":float(100*np.abs(error).sum()/actual.sum()) if actual.sum()>0 else None,
+            "mae_h7":float(np.abs(path_errors[:,-1]).mean()),
+            "mae_path":float(np.abs(path_errors).mean()),
+            "rmse_path":float(np.sqrt(np.mean(path_errors**2)))}
 
 
 def build(bundle,now):
@@ -145,7 +150,10 @@ def build(bundle,now):
     selected=BASELINE
     if len(selection)>=MIN_SELECTION and scores[BASELINE]["mae"]>0 and (
         scores[CHALLENGER]["mae"]<=.95*scores[BASELINE]["mae"] and
-        scores[CHALLENGER]["rmse"]<=scores[BASELINE]["rmse"] and np.isfinite(candidates[CHALLENGER]).all()):
+        scores[CHALLENGER]["rmse"]<=scores[BASELINE]["rmse"] and
+        scores[CHALLENGER]["mae_path"]<=scores[BASELINE]["mae_path"] and
+        scores[CHALLENGER]["rmse_path"]<=scores[BASELINE]["rmse_path"] and
+        np.isfinite(candidates[CHALLENGER]).all()):
         selected=CHALLENGER
     estimates=candidates[selected]
     errors=np.asarray([a-p[selected] for _,a,p in calibration],dtype=float)
@@ -165,19 +173,22 @@ def build(bundle,now):
         losses=np.maximum(0,sample.sum(axis=1)-estimates.sum())
         empirical=np.maximum(0,np.maximum(0,estimates+errors).sum(axis=1)-estimates.sum())
         # Discrete empirical support, not number of Monte Carlo draws.
+        nonoverlap=[]
+        for start,_,_ in calibration:
+            if not nonoverlap or start>=nonoverlap[-1]+timedelta(days=HORIZON):nonoverlap.append(start)
         tails={}
         for level in (90,95,99):
             mass=len(calibration)*(100-level)/100
             # At least 5 historical path equivalents in the requested tail;
             # still exploratory because paths overlap and vintages are revised.
             tails[str(level)]={"historical_tail_mass":mass,
-                "available":mass>=5,
+                "available":mass>=5,"nonoverlapping_tail_mass":len(nonoverlap)*(100-level)/100,
                 **(tail_metrics(empirical,level/100) if mass>=5 else {"var":None,"cvar":None})}
         risk={"available":True,"calibration_paths":len(calibration),"simulations":SIMULATIONS,"seed":SEED,
               "loss_definition":risk["loss_definition"],"tails":tails,
               "p80_total_gwh":[float(x) for x in np.quantile(sample.sum(axis=1),[.1,.9])],
               "probability_above_point":float(np.mean(losses>0)),
-              "overlapping_paths":True,"calibrated_probability":False,
+              "overlapping_paths":True,"nonoverlapping_paths":len(nonoverlap),"calibrated_probability":False,
               "limitation":"Retrospective empirical scenario frequencies; revised labels, overlapping paths; not market shortfall or monetary VaR."}
     history_rows=[{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
                    "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
