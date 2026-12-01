@@ -178,3 +178,56 @@ def test_rejection_trace_keeps_metadata_but_not_raw_response(monkeypatch):
     assert "PRIVATE_FIXTURE" not in str(attempts)
     assert "primary-key" not in str(attempts)
     assert report.assumptions[KEY]["accepted"] is None
+
+
+def observation_report():
+    report=run()
+    report.assumptions.update(full_briefing=True,essential_briefing=True,
+        public_operational_context={"ALSI":{"status":"available","kind":"estimated","grain":"giorno gas",
+          "gas_day":"2026-11-28","values":{"sendout_gwh_d":700}}})
+    return report
+
+
+OBS_BAD=json.dumps({"sections":[{"id":"summary","text":"Valore osservato: 700 GWh/d. PRIVATE_FIXTURE","references":["S1"]}]})
+OBS_GOOD=json.dumps({"sections":[{"id":"summary","text":"Stima: 700 GWh/d.","references":["S1"]}]})
+
+
+def test_essential_observation_rejection_repairs_once_with_scoped_references(monkeypatch):
+    calls=[]
+    def post(url,**kwargs):
+        calls.append(kwargs["json"])
+        return Response(OBS_BAD if len(calls)==1 else OBS_GOOD)
+    monkeypatch.setattr(llm.requests,"post",post)
+    report=observation_report()
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    report.interpretation,report.interpretation_sources=model.summarize(report)
+    report.mode="LLM-assisted"
+    record_run(report,model)
+    assert model.calls==2 and model.usage_summary()["validation_rejections"]==1
+    assert "Stima: 700 GWh/d." in report.interpretation
+    assert "S1=estimated" in calls[0]["messages"][-1]["content"]
+    assert llm.REPAIR_HINTS["observation"] in calls[1]["messages"][-1]["content"]
+    assert "Mantieni il formato sections" in calls[1]["messages"][-1]["content"]
+    assert "PRIVATE_FIXTURE" not in str(calls[1])
+    trace=report.assumptions[KEY]
+    assert trace["attempts"][0]["validation_detail"]["reason"]=="nonobserved_claim"
+    assert trace["attempts"][0]["validation_code"]=="observation"
+    assert trace["accepted"]["provider"]=="Groq"
+
+
+@pytest.mark.parametrize("second",[OBS_BAD,json.dumps({"interpretation":"Stima: 700 GWh/d.","references":["S1"]})])
+def test_observation_repair_cannot_repeat_or_flatten_invalid_briefing(monkeypatch,second):
+    calls=[]
+    monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:calls.append(1) or Response(OBS_BAD if len(calls)==1 else second))
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    with pytest.raises(InvalidSynthesis):model.summarize(observation_report())
+    assert len(calls)==2 and model.last_sections==[]
+
+
+def test_observation_repair_respects_internal_budget(monkeypatch):
+    calls=[]
+    budget=iter((True,False))
+    monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:calls.append(1) or Response(OBS_BAD))
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:next(budget))
+    with pytest.raises(ModelUnavailable,match="Quota interna"):model.summarize(observation_report())
+    assert len(calls)==1
