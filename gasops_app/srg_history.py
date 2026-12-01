@@ -55,7 +55,7 @@ def recover(store,work,*,clock=utc_now,pause=sleep):
             row.update(valid_cells=month.valid_slots,expected_cells=expected,
                        acquired=month.retrieved_at.isoformat(),
                        outcome="failed" if month.failed else "complete" if month.valid_slots==expected else "partial")
-            if month.failed:row.update(refresh_diagnostic_fields(month))
+            if month.failed:row.update(refresh_diagnostic_fields(vars(month)))
         except (SourceUnavailable,ValueError,OSError) as exc:
             row.update(acquisition_diagnostic_fields(exc))
         at=clock()
