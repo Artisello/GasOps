@@ -50,10 +50,12 @@ def lines(data,*,compact=False):
             "Fonte ENTSOG · acquisizione "+data["source_acquired"]+
             (" · aggiornamento fallito, copia conservata." if data["refresh_failed"] else "."),
             "Totale stimato dei sette giorni: "+fmt(fsum(p["estimate"] for p in pts))+" GWh."]
-    if data.get("reference_only"):
+    if data.get("publication_state")=="evaluated_reference":
+        output.append("Riferimento settimanale prevalente nel confronto cronologico: ripete la settimana precedente, non è una previsione stagionale.")
+    elif data.get("reference_only"):
         output.append("Solo riferimento settimanale non validato: ripete la settimana precedente. Storico insufficiente per selezionare un modello.")
     for p in (pts[:1] if compact else pts):
-        label="Stima giorno chiuso senza osservazione" if p["period_state"]=="closed_unobserved" else "Riferimento settimanale" if data.get("reference_only") else "Previsione"
+        label="Stima giorno chiuso senza osservazione" if p["period_state"]=="closed_unobserved" else "Riferimento settimanale" if data.get("reference_only") or data.get("publication_state")=="evaluated_reference" else "Previsione"
         output.append(label+" "+p["day"]+": "+fmt(p["estimate"])+" GWh/d.")
     if risk["available"]:
         lo,hi=risk["p80_total_gwh"]
