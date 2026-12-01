@@ -713,3 +713,43 @@ def test_older_inventory_gap_is_recovered_after_successful_partial_response(prov
     result=cached_national_inventory(store,"AGSI+" if source=="agsi" else "ALSI",at)
     assert gap in set(result["frame"].gas_day)
     assert result["acquired_by_day"][gap]==at
+
+
+def test_cold_bulk_benchmark_uses_production_bootstrap_and_reopened_cache(provider):
+    from scripts.entsog_bulk_benchmark import benchmark
+    network,store,run=provider
+    report=benchmark(store,network,DAY,sha="fixture",clock=lambda:NOW)
+    assert report["full_numeric_grid"] and report["projected_cells"]==224
+    assert report["bulk_projected_cells"]==224
+    assert report["group_fresh_successes"]==report["group_attempts_recorded"]==2
+    assert len(run["requests"])==3  # catalogue plus two bulk groups
+    assert report["total_seconds"]>=report["bootstrap_seconds"]
+    assert all(r["numeric_cells"]==112 and r["duration_seconds"]>=0 for r in report["groups"])
+    assert report["cache_audit"]["bulk_flow_attempts"]["groups"]==report["groups"]
+    assert not report["operational_certification"]
+    with pytest.raises(ValueError,match="cold cache"):
+        benchmark(store,network,DAY,sha="fixture",clock=lambda:NOW)
+
+
+def test_cold_bulk_benchmark_reports_partial_failure_without_sequential_requests(provider):
+    from scripts.entsog_bulk_benchmark import benchmark
+    network,store,run=provider
+    run["fail_day"]=DAY
+    report=benchmark(store,network,DAY,sha="fixture",clock=lambda:NOW)
+    assert not report["full_numeric_grid"] and report["projected_cells"]==0
+    assert report["group_fresh_successes"]==0 and report["group_attempts_recorded"]==2
+    assert len(run["requests"])==3
+    assert all(r["outcome"]=="failed" and r["numeric_cells"]==0 for r in report["groups"])
+
+
+def test_bulk_diagnostics_exclude_other_windows_and_future_attempts(provider):
+    from gasops_app.entsog_bulk import diagnostics,groups,prefix
+    network,_,_=provider
+    key=prefix(groups(network)[0])+str(DAY)
+    item={"at":(NOW+timedelta(seconds=1)).isoformat(),"first":str(DAY-timedelta(days=13)),
+          "last":str(DAY),"outcome":"complete","numeric_cells":112}
+    saved={"bulk_flow_attempts":{key:item}}
+    assert all(r["outcome"]=="not_recorded" for r in diagnostics(network,saved,DAY,NOW)["groups"])
+    item["at"]=NOW.isoformat()
+    assert diagnostics(network,saved,DAY,NOW)["groups"][0]["numeric_cells"]==112
+    assert all(r["outcome"]=="not_recorded" for r in diagnostics(network,saved,DAY-timedelta(days=1),NOW)["groups"])
