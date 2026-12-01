@@ -95,6 +95,7 @@ def test_failed_cached_copy_records_provider_pause(tmp_path,monkeypatch):
     record=saved["srg_history_attempts"][str(work[0][0])]
     assert record["outcome"]=="failed" and record["http_status"]==429
     assert h.provider_paused(saved,"entsog",NOW+timedelta(minutes=30))
+    assert saved["srg_history_batch"]["stop_reason"]=="provider_pause"
 
 
 def test_incomplete_latest_month_stays_out_of_monthly_backfill(tmp_path):
@@ -191,3 +192,55 @@ def test_monthly_parser_accepts_additional_coverage_without_redating_previous_co
     result=parser(full,at)
     assert result.valid_slots==93 and result.retrieved_at==at
     assert store.cached(key)[0]==NOW.isoformat()
+
+
+@pytest.mark.parametrize("reason",["pagination_incomplete","no_observation","conflicting_records"])
+def test_scoped_month_failure_does_not_block_other_months(tmp_path,monkeypatch,reason):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[]
+    def fetch(store,first,end,**kw):
+        calls.append(first)
+        if len(calls)==1:
+            raise entsog.SourceUnavailable("Fixture month-local failure",code=reason)
+        return entsog.Month({}, {}, NOW,False,False,
+            valid_slots=((end-first).days+1)*len(entsog.FIELDS))
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    saved=ops.journal(store)
+    assert calls==[first for first,_ in work]
+    batch=saved["srg_history_batch"]
+    assert batch["attempted"]==6 and batch["complete"]==5 and batch["failed"]==1
+    assert batch["partial"]==0 and batch["stop_reason"]=="planned_months_attempted"
+    assert saved["srg_history_attempts"][str(work[0][0])]["reason_code"]==reason
+
+@pytest.mark.parametrize("reason,status",[("timeout",None),("connection",None),("access_denied",403),("pagination_incomplete",503)])
+def test_global_or_ambiguous_failure_still_stops_batch(tmp_path,monkeypatch,reason,status):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[]
+    def fetch(store,first,end,**kw):
+        calls.append(first)
+        raise entsog.SourceUnavailable("Fixture provider failure",code=reason,http_status=status)
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    assert calls==[work[0][0]]
+    batch=ops.journal(store)["srg_history_batch"]
+    assert batch["attempted"]==1 and batch["failed"]==1
+    assert batch["stop_reason"]=="request_failure"
+
+
+def test_journal_success_without_cache_repaired_after_short_cooldown(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    first=date(2026,11,1)
+    saved={"srg_history_attempts":{str(first):{"at":NOW.isoformat(),"outcome":"complete"}}}
+    assert all(a!=first for a,_ in h.plan(store,saved,NOW+timedelta(minutes=14)))
+    assert h.plan(store,saved,NOW+timedelta(minutes=15))[0][0]==first
+    seed_month(store,first,date(2026,11,30))
+    assert all(a!=first for a,_ in h.plan(store,saved,NOW+timedelta(minutes=15)))
+
+
+def test_empty_array_has_scoped_diagnostic():
+    with pytest.raises(entsog.SourceSchemaError) as err:
+        entsog.parse_month({"operationaldatas":[]},date(2026,11,1),date(2026,11,30),NOW)
+    assert err.value.diagnostic_code=="no_observation"
