@@ -31,6 +31,10 @@ def markdown(run: Run, reviewed: dict[str, str]) -> str:
                       *[f"- {_plain(item)}" for item in priorities]])
     else:
         lines.append(_plain(run.summary))
+    from .assistant_srg import KEY as SRG_KEY, DIRECT as SRG_DIRECT, lines as srg_lines
+    if SRG_KEY in run.assumptions and not run.assumptions.get(SRG_DIRECT):
+        lines.extend(["","## Previsione giornaliera SRG e rischio domanda · calcolo locale","",
+                      *[_plain(line)+"  " for line in srg_lines(run.assumptions[SRG_KEY],compact=True)]])
     for feed in (source, *source.companions):
         if feed.url:
             lines.extend(["", f"[{_plain(feed.name)}]({feed.url})"])

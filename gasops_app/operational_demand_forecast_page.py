@@ -14,14 +14,18 @@ def _computed(fingerprint,closed,acquired,failed,_bundle,_now):
     # acquisition distinguish changed data and provenance.
     return build(_bundle,_now)
 
-def panel(store,now):
-    st.subheader("Previsione fabbisogno gas · SRG")
+def current_report(store,now):
+    """Same cache-only report and derived computation for overview and assistant."""
     with read_view(store) as view:
         bundle=cached_bundle(view,now)
     if bundle is None:
-        st.caption("Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio.")
-        return
-    report=_computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,bundle,now)
+        return {"available":False,"reason":"Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio."}
+    return _computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,bundle,now)
+
+
+def panel(store,now):
+    st.subheader("Previsione fabbisogno gas · SRG")
+    report=current_report(store,now)
     if not report["available"]:
         st.caption(report["reason"]+" · "+str(report.get("observed_days",0))+" giorni completi nella finestra massima di 36 mesi.")
         return

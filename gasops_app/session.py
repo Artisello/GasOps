@@ -664,6 +664,12 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
     from .gas_calendar import briefing_gas_day
     briefing_day=briefing_gas_day(utc_now()) if full else None
     if automatic and not full:
+        from .assistant_srg import intent as srg_intent, report as srg_report
+        if not country and srg_intent(question):
+            with st.spinner("Lettura della previsione SRG condivisa…"):
+                report=srg_report(question,database(),utc_now())
+            st.session_state["last_run"]=report
+            return report
         from .assistant_scenario import intent as scenario_intent, scenario_report
         if scenario_intent(question):
             with st.spinner("Simulazione sulle evidenze già acquisite…"):
@@ -785,6 +791,9 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
                 report=lookup_report(question,public,utc_now(),day=day,reasoner=None,
                     issue="Serie di base non disponibile: calcolo richiesto non eseguibile. Fonti disponibili nei dettagli.")
                 report.warnings.append("Calcolo richiesto non eseguito: manca la serie pubblica compatibile.")
+                if full:
+                    from .assistant_srg import KEY as SRG_KEY, capture as capture_srg
+                    report.assumptions[SRG_KEY]=capture_srg(database(),utc_now())
             st.session_state["last_run"]=report
             return report
         return None
@@ -815,6 +824,10 @@ def launch(selection: Selection | None, question: str = DAILY_BRIEFING, *, full:
         status.write(str(error))
         return None
     if full:
+        # Keep the independent daily forecast annex local, after synthesis.
+        # It is not the monthly Eurostat model or part of the LLM prompt.
+        from .assistant_srg import KEY as SRG_KEY, capture as capture_srg
+        report.assumptions[SRG_KEY]=capture_srg(database(),utc_now())
         from .operational_reporting import capture, KEY, VERSION
         captured_at=utc_now()
         try:
