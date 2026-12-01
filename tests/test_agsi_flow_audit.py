@@ -114,3 +114,48 @@ def test_inconsistent_original_decimal_does_not_pass():
 def test_legacy_normalized_precision_is_not_original_provenance():
     row=audit({"withdrawal_gwh_d":100,"injection_gwh_d":1,"net_withdrawal_gwh_d":99,"status":"C"})
     assert row["precision_basis"]=="normalized_decimal" and row["rounding_assessment"]=="exact"
+
+
+@pytest.mark.parametrize("w,i,n,assessment,state",[
+    ("688","103.76","584.3","compatible","discrepancy"),
+    ("100.0","0.10","100.0","compatible","discrepancy"),
+    ("100.0","0.11","100.0","outside_bound","discrepancy"),
+    ("100.02","0.01","100.00","off_hypothesized_grid","consistent"),
+    ("100.0","0.00","100.0","compatible","consistent"),
+])
+def test_conditional_mixed_grid_does_not_change_qualification(w,i,n,assessment,state):
+    fields=("withdrawal_gwh_d","injection_gwh_d","net_withdrawal_gwh_d")
+    row={"status":"C"}
+    for key,value in zip(fields,(w,i,n),strict=True):
+        row[key]=float(value)
+        row[key+"_published_decimal"]=value
+    result=audit(row)
+    assert result["mixed_grid_assessment"]==assessment
+    assert result["consistency"]==state
+    assert result["tolerance_gwh_d"]==0.015
+    assert result["mixed_grid_conditional_bound_gwh_d"]==0.105
+    json.dumps(result,allow_nan=False)
+
+
+def test_agsi_audit_exports_rounding_hypothesis_without_qualifying_discrepancy():
+    raw=json.dumps({"last_page":1,"data":[{"code":"IT","gasDayStart":str(DAY),"status":"C",
+        "withdrawal":"688","injection":"103.76","netWithdrawal":"584.3"}]})
+    parsed=parse_agsi(raw,NOW,scope="IT")
+    assert parsed["frame"].iloc[0]["flow_review"]
+    report=audit_window(parsed,[DAY],NOW)
+    row=report["rows"][0]
+    assert row["residual_decimal_gwh_d"]=="-0.06"
+    assert row["mixed_grid_assessment"]=="compatible"
+    assert report["counts"]=={"discrepancy":1}
+    profile=report["precision_profile"]
+    assert profile["mixed_grid_hypothesis"]["discrepancies_compatible"]==1
+    assert not profile["provider_rounding_verified"] and not profile["qualification_changed"]
+
+
+def test_legacy_or_conflicting_decimals_cannot_support_mixed_grid_hypothesis():
+    row={"withdrawal_gwh_d":688,"injection_gwh_d":103.76,"net_withdrawal_gwh_d":584.3,"status":"C"}
+    assert audit(row)["mixed_grid_assessment"]=="not_assessed"
+    row.update(withdrawal_gwh_d_published_decimal="689",injection_gwh_d_published_decimal="103.76",
+               net_withdrawal_gwh_d_published_decimal="584.3")
+    assert audit(row)["mixed_grid_assessment"]=="not_assessed"
+    assert audit(row)["consistency"]=="precision_conflict"
