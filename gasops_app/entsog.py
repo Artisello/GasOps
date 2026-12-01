@@ -235,11 +235,32 @@ def cached_month(store,first,last,now):
     except (ValueError,TypeError,KeyError,SourceUnavailable):return None
 
 
+def monthly_parser(store,first,last,now,*,allow_partial):
+    """Reject silent omissions of previously valid cells in a fresh response.
+
+    Explicit nulls and conflicting editions remain meaningful evidence and
+    are not filled from older data. The normal retrieval fallback retains
+    the original raw payload and acquisition timestamp after rejection.
+    """
+    prior=cached_month(store,first,last,now) if store is not None else None
+    protected={key for key,value in prior.values.items() if value is not None} if prior is not None else set()
+    def parse(text,at,**kwargs):
+        # A previously partial raw response remains usable on failed refresh,
+        # even if it is now an older completed month.
+        cached=kwargs.get("cached",False)
+        month=parse_month(json.loads(text),first,min(last,_last_completed(at)) if cached else last,at,
+                          allow_partial=allow_partial or cached,**kwargs)
+        if not cached and protected.difference(month.values):
+            raise SourceSchemaError("Risposta mensile SRG omette valori già acquisiti; copia precedente conservata.",
+                                    code="pagination_incomplete")
+        return month
+    return parse
+
+
 def load_history_month(store,first,last,*,now,refresh=False):
     if first.day!=1 or first.month!=last.month or first.year!=last.year or last>_last_completed(now):
         raise SourceSchemaError("Finestra mensile SRG non valida.")
-    def parse(text,at,**kwargs):
-        return parse_month(json.loads(text),first,last,at,allow_partial=True,**kwargs)
+    parse=monthly_parser(store,first,last,now,allow_partial=True)
     return retrieve(store,key=monthly_key(first),name="ENTSOG · storico SRG",
         url=URL,parse=parse,ttl=timedelta(days=30),attempts=1,
         timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh,
@@ -383,8 +404,7 @@ def load(store: Store, *, refresh=False, now: datetime|None=None, months=MAX_MON
     warnings=[]
     earliest=last.replace(day=1)
     for i,(first,end) in enumerate(month_windows(last,months)):
-        def parse(text,when,**kwargs):
-            return parse_month(json.loads(text),first,end,when,allow_partial=i==0,**kwargs)
+        parse=monthly_parser(store,first,end,now,allow_partial=i==0)
         try:
             month=retrieve(store,key=f"entsog-srg-three-v4-{first:%Y-%m}",name="ENTSOG",
                 url=URL,parse=parse,ttl=timedelta(hours=12 if i<2 else 24*30),

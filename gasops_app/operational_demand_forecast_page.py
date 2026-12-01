@@ -51,6 +51,17 @@ def panel(store,now):
         elif recovery.get("provider_pause"):
             st.caption("Pausa del provider registrata; verifica il dettaglio nell’export.")
         st.caption("Il recupero continua attraverso lo scheduler esistente; nessun forecast o rischio pubblicato su uno storico insufficiente.")
+        with st.expander("Copertura mensile SRG"):
+            attempts=recovery.get("attempts",{})
+            rows=[]
+            for month in reversed(report.get("history_months",[])):
+                attempt=attempts.get(month["month"]+"-01",{})
+                rows.append({"Mese":month["month"],"Giorni validi":month["valid_days"],
+                    "Giorni attesi":month["expected_days"],"Ultimo esito":attempt.get("outcome","non registrato"),
+                    "Motivo":attempt.get("reason_code"),"HTTP":attempt.get("http_status"),
+                    "Ultimo tentativo":attempt.get("at")})
+            if rows:st.dataframe(rows,hide_index=True,width="stretch")
+            else:st.caption("Copertura non disponibile; consulta il registro nell’export.")
         st.download_button("Scarica diagnostica SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
             "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
         return

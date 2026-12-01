@@ -138,3 +138,56 @@ def test_history_batch_lifecycle_and_bound(tmp_path,monkeypatch):
     assert ops.journal(store)["srg_history_batch"]["state"]=="finished"
     assert ops.journal(store)["srg_history_batch"]["attempted"]==6
     assert not h.plan(store,ops.journal(store),NOW+timedelta(minutes=1))
+
+
+def test_partial_refresh_cannot_erase_previously_observed_month_cells(tmp_path,monkeypatch):
+    from gasops_app import public_data
+    store=Store(tmp_path/"history.sqlite3")
+    first,last=date(2026,10,1),date(2026,10,31)
+    seed_month(store,first,last)
+    key=entsog.monthly_key(first)
+    before=store.cached(key)
+    payload=json.loads(before[1])
+    payload["operationalData"].pop()
+    payload["meta"].update(count=92,total=92)
+    class Response:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def raise_for_status(self):pass
+        def iter_content(self,**kwargs):yield json.dumps(payload).encode()
+    monkeypatch.setattr(public_data,"utc_now",lambda:NOW+timedelta(hours=1))
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Response())
+    result=entsog.load_history_month(store,first,last,now=NOW+timedelta(hours=1),refresh=True)
+    assert result.failed and result.cached and result.valid_slots==93
+    assert result.retrieved_at==NOW and result.refresh_reason_code=="pagination_incomplete"
+    assert store.cached(key)==before
+
+
+def test_explicit_missing_value_is_not_silently_replaced_from_prior_month(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    first,last=date(2026,10,1),date(2026,10,31)
+    seed_month(store,first,last)
+    _,raw=store.cached(entsog.monthly_key(first))
+    payload=json.loads(raw)
+    payload["operationalData"][-1]["value"]=None
+    parser=entsog.monthly_parser(store,first,last,NOW,allow_partial=True)
+    result=parser(json.dumps(payload),NOW+timedelta(hours=1))
+    assert result.valid_slots==92
+    assert sum(v is None for v in result.values.values())==1
+
+
+def test_monthly_parser_accepts_additional_coverage_without_redating_previous_copy(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    first,last=date(2026,10,1),date(2026,10,31)
+    seed_month(store,first,last)
+    key=entsog.monthly_key(first)
+    _,full=store.cached(key)
+    partial=json.loads(full)
+    partial["operationalData"].pop()
+    partial["meta"].update(count=92,total=92)
+    store.cache(key,NOW.isoformat(),json.dumps(partial))
+    parser=entsog.monthly_parser(store,first,last,NOW,allow_partial=True)
+    at=NOW+timedelta(hours=1)
+    result=parser(full,at)
+    assert result.valid_slots==93 and result.retrieved_at==at
+    assert store.cached(key)[0]==NOW.isoformat()
