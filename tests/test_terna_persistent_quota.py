@@ -156,3 +156,73 @@ def test_cache_concurrent_same_window_single_loader(monkeypatch):
         results=list(pool.map(lambda _:instance.acquire(load,"id","secret",DAY,DAY,now=NOW),range(4)))
     assert len(calls)==1
     assert sum(queried for _,queried in results)==1
+
+
+def test_current_display_survives_request_reuse_expiry_without_network(monkeypatch):
+    monkeypatch.setattr(cache,"enabled",lambda:True)
+    clock=Clock()
+    instance=cache.ObservedCache(clock)
+    end=power.latest_day(NOW);first=end-timedelta(days=13)
+    calls=[]
+    def load(client,secret,first,last,*,now):
+        calls.append(1)
+        return observation(first,last,now)
+    instance.acquire(load,"id","secret",first,end,now=NOW)
+    clock.now+=1800
+    at=NOW+timedelta(minutes=30)
+    restored=instance.current("id","secret",now=at)
+    assert restored["acquired"]==NOW.isoformat()
+    restored["rows"][0]["gwh"]=999
+    assert instance.current("id","secret",now=at)["rows"][0]["gwh"]==10
+    assert len(calls)==1
+    assert instance.current("id","different",now=at) is None
+    monkeypatch.setattr(cache,"enabled",lambda:False)
+    assert instance.current("id","secret",now=at) is None
+    monkeypatch.setattr(cache,"enabled",lambda:True)
+    clock.now+=12*3600
+    assert instance.current("id","secret",now=NOW+timedelta(hours=12,minutes=30)) is None
+
+
+def test_display_rejects_partial_future_historical_and_older_editions(monkeypatch):
+    monkeypatch.setattr(cache,"enabled",lambda:True)
+    instance=cache.ObservedCache()
+    end=power.latest_day(NOW);first=end-timedelta(days=13)
+    item=observation(first,end,NOW)
+    assert not instance.remember_current("id","secret",observation(end,end,NOW),end,end,now=NOW)
+    assert not instance.remember_current("id","secret",observation(first,end,NOW+timedelta(seconds=1)),first,end,now=NOW)
+    partial=observation(first,end,NOW)
+    partial["rows"][0]["valid_slots"]-=1
+    assert not instance.remember_current("id","secret",partial,first,end,now=NOW)
+    assert instance.remember_current("id","secret",item,first,end,now=NOW)
+    assert not instance.remember_current("id","secret",observation(first,end,NOW-timedelta(minutes=1)),first,end,now=NOW)
+    assert instance.current("id","secret",now=NOW)["acquired"]==NOW.isoformat()
+
+
+def test_restore_shared_observations_before_busy_worker_and_keep_later_failure(monkeypatch):
+    from types import SimpleNamespace
+    from gasops_app import terna_recovery as recovery,terna_recovery_page as page
+    from gasops_app.briefing_market_sources import CACHE
+    from gasops_app.source_health import session_health
+    from gasops_app import operational_acquisition as ops
+    monkeypatch.setattr(cache,"enabled",lambda:True)
+    instance=cache.ObservedCache()
+    monkeypatch.setattr(recovery,"OBSERVED",instance)
+    end=power.latest_day(NOW);first=end-timedelta(days=13)
+    item=observation(first,end,NOW)
+    assert instance.remember_current("id","secret",item,first,end,now=NOW)
+    at=NOW+timedelta(minutes=30)
+    later=NOW+timedelta(minutes=10)
+    failed={"at":later.isoformat(),"outcome":"failed","reason_code":"timeout","http_status":None}
+    state={recovery.ATTEMPTS:{"power":failed}}
+    monkeypatch.setattr(page,"st",SimpleNamespace(session_state=state,secrets={}))
+    monkeypatch.setattr(page,"permitted",lambda:True)
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    monkeypatch.setattr(page,"credentials",lambda *a:("id","secret"))
+    monkeypatch.setattr(recovery,"submit",lambda *a,**kw:None)
+    page.launch(now=at)
+    assert state[recovery.GATE]["state"]=="worker_busy"
+    assert state[CACHE]["power"]["acquired"]==NOW.isoformat()
+    assert state[recovery.ATTEMPTS]["power"]==failed
+    rows=[r for r in session_health(state,at) if r["source"].startswith("Terna ·")]
+    assert len(rows)==2 and all(r["valid"]==14 and r["restored_from_cache"] for r in rows)
+    assert all(r["attempt_outcome"]=="failed" for r in rows)
