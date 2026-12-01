@@ -553,6 +553,7 @@ def overview_panel():
     from .operational_reporting import project
     policy = system.policy()
     morning_projection = None
+    deployment_evidence = None
     # Read the journal, source payloads and health metadata in one bounded
     # SQLite revision. Release the read transaction before rendering widgets.
     with read_view(None if archive else store) as view:
@@ -569,6 +570,9 @@ def overview_panel():
             status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
                                   interruptions=context["interruptions"],policy=policy,health_store=view)
         status=freeze(status,now,"bundled_archive" if archive else "live_cache",policy)
+        if not archive and st.session_state.get("system_show_operational_details",False):
+            from .deployment_acceptance import capture
+            deployment_evidence=capture(status,context,network,data["operational_acquisition"],view,now)
         if not archive and status.gas_day in (completed,overview_default_day(now)):
             previous_day=status.gas_day-timedelta(days=1)
             previous=build_status(network,snapshots,_status_state(context,data,now,previous_day),now,
@@ -653,13 +657,17 @@ def overview_panel():
             from .piombino_quantities_page import panel as piombino_quantities_panel
             piombino_quantities_panel(store,network,day,now)
             from .gas_data import entsog_cache_audit
-            audit=entsog_cache_audit(context,network,data["operational_acquisition"],day,now)
+            audit=deployment_evidence["cache_audit"] if deployment_evidence is not None else entsog_cache_audit(context,network,data["operational_acquisition"],day,now)
             with st.expander("Audit cache ENTSOG"):
                 st.caption(f"Flussi numerici proiettati: {audit['projected']}/{audit['expected']} · "
                            f"Giorni registrati ma non proiettati: {audit['journal_observed_not_projected']}")
                 st.caption("Audit della cache letta entro i limiti applicativi, non certificazione della disponibilità del provider.")
                 st.download_button("Esporta audit cache ENTSOG",json.dumps(audit,ensure_ascii=False,indent=2),
                     "igor-entsog-cache-audit.json","application/json",key="entsog_cache_audit_export",on_click="ignore")
+                if deployment_evidence is not None:
+                    from .deployment_acceptance import export
+                    st.download_button("Esporta collaudo deployment",export(deployment_evidence),
+                        "igor-deployment-acceptance.json","application/json",key="deployment_acceptance_export",on_click="ignore")
     with st.expander("Segnalazioni operative · "+str(len(status.attention))):
         system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
