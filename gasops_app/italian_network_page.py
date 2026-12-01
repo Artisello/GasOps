@@ -649,6 +649,7 @@ def overview_panel():
         system.programmed_actual(status)
         system.revision_reconciliation(status)
         system.storage_intelligence(status)
+    with st.expander("Segnalazioni operative · "+str(len(status.attention))):
         system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
 
