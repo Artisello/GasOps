@@ -497,3 +497,35 @@ def test_network_batch_retains_404_after_successful_point(provider,monkeypatch):
     assert not summary["no_observation"]
     assert saved["request_attempts"][failing.point_direction]["http_status"]==404
     assert saved["request_attempts"][successful.point_direction]["http_status"] is None
+
+
+def test_older_srg_404_keeps_exact_day_cooldown(provider,monkeypatch):
+    network,store,run=provider
+    older=DAY-timedelta(days=10)
+    acquire(network,store,run,first=DAY,last=DAY,sources=("srg",))
+    def missing(*args,**kwargs):
+        raise ops.SourceUnavailable("ENTSOG: HTTP 404.",code="http_error",http_status=404)
+    monkeypatch.setattr(ops,"load_range",missing)
+    run["now"]=NOW+timedelta(minutes=2)
+    acquire(network,store,run,first=older,last=older,sources=("srg",))
+    saved=ops.journal(Store(store.path))
+    assert saved["request_attempts"]["srg"]["last"]==str(DAY)
+    assert saved["daily_request_failures"]["srg"][str(older)]["http_status"]==404
+    assert not ops.plan(network,saved,run["now"]+timedelta(minutes=16),first=older,last=older,sources=("srg",))
+    assert not ops.plan(network,saved,run["now"]+timedelta(hours=5),first=older,last=older,sources=("srg",),force=True)
+    assert ops.plan(network,saved,run["now"]+timedelta(hours=6),first=older,last=older,sources=("srg",))
+
+
+def test_successful_srg_recovery_clears_only_its_daily_failure(provider,monkeypatch):
+    network,store,run=provider
+    older=DAY-timedelta(days=2)
+    original=ops.load_range
+    def missing(*args,**kwargs):
+        raise ops.SourceUnavailable("ENTSOG: HTTP 404.",code="http_error",http_status=404)
+    monkeypatch.setattr(ops,"load_range",missing)
+    acquire(network,store,run,first=older,last=DAY,sources=("srg",))
+    monkeypatch.setattr(ops,"load_range",original)
+    run["now"]=NOW+timedelta(hours=6)
+    acquire(network,store,run,first=older,last=older,sources=("srg",))
+    failures=ops.journal(store)["daily_request_failures"]["srg"]
+    assert str(older) not in failures and str(DAY) in failures
