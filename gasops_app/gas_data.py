@@ -25,6 +25,9 @@ MAX_ROWS=10000
 MAX_EXPORT_ROWS=5000
 MAX_CACHE_BYTES=8_000_000
 MAX_CACHE_ENTRIES=96
+# A 14-day recovery may produce fourteen exact-day pages per point.
+# Retain the existing byte ceiling; the independent page cap bounds CPU/I/O.
+MAX_NETWORK_PAGES_PER_POINT=24
 LABELS={**NAMES,"Storage inventory":"Giacenza stoccaggi","LNG send-out":"Send-out GNL",
         "Interruptions":"Capacità interrotta pubblicata"}
 GIE_INDICATORS={
@@ -136,7 +139,7 @@ def _alsi_national_copies(store,now,first,last):
     return items
 
 
-def cached_sources(store,network,now,first,last,*,inventory_platform=None):
+def cached_sources(store,network,now,first,last,*,inventory_platform=None,network_audit=None):
     """Bounded known-key reads: 8 MB general and 2 MB national ALSI budget."""
     snapshots, inventories, interruptions, notices=[],[],[],[]
     if store is None:return snapshots,inventories,interruptions,notices
@@ -155,26 +158,39 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
         for series in ("agsi-public-range-v1","agsi-public-range-backup-v1"):
             groups.insert(0,list(_covering_entries(store,f"{series}:IT:",first,last)))
     points=[]
+    audit=network_audit if network_audit is not None else {}
     for point in bindings:
-        primary=list(_covering_entries(store,f"italian-map-ops-v1:{point}:",first,last))
-        review=list(_covering_entries(store,f"italian-map-ops-review-v1:{point}:",first,last,editions=1))
-        points.append([*primary,*review] if not primary else [primary[0],*review,*primary[1:]])
-    network_entries=3*MAX_CACHE_ENTRIES//4 if points else 0
+        # Requested bounds are not evidence of observed days. Do not mark
+        # days covered before parsing: newer partial windows can have holes.
+        primary=store.cached_entries(f"italian-map-ops-v1:{point}:",window=(first,last),limit=100)
+        review=store.cached_entries(f"italian-map-ops-review-v1:{point}:",window=(first,last),limit=100)
+        # Stable tie order: page zero before later offsets of the same window.
+        candidates=sorted(sorted((*primary,*review),key=lambda r:r[0]),key=lambda r:r[1],reverse=True)
+        audit[point]={"candidate_pages":len(candidates),"metadata_limit_reached":len(primary)==100 or len(review)==100,
+                      "selected_pages":min(len(candidates),MAX_NETWORK_PAGES_PER_POINT),
+                      "parsed_pages":0,"bytes_read":0,"byte_budget_skipped":0,
+                      "invalid_pages":0,"unavailable_pages":0}
+        points.append(candidates[:MAX_NETWORK_PAGES_PER_POINT])
+    network_entries=MAX_NETWORK_PAGES_PER_POINT*len(points)
     batches=(("network",list(_fair_entries(points)),network_entries,3*MAX_CACHE_BYTES//4),
-             ("other",list(_fair_entries(groups)),MAX_CACHE_ENTRIES-network_entries,
+             ("other",list(_fair_entries(groups)),MAX_CACHE_ENTRIES//4 if points else MAX_CACHE_ENTRIES,
               MAX_CACHE_BYTES//4 if points else MAX_CACHE_BYTES))
     remaining={family:budget for family,_,_,budget in batches}
     point_budget=remaining["network"]//max(1,len(points))
     per_point=dict.fromkeys(bindings,point_budget)
-    if any(len(entries)>limit for _,entries,limit,_ in batches):
+    if any(len(entries)>limit for _,entries,limit,_ in batches) or any(r["candidate_pages"]>r["selected_pages"] or r["metadata_limit_reached"] for r in audit.values()):
         notices.append("Lettura cache limitata per fonte e punto. Lo storico resta disponibile nelle viste della fonte.")
     ranged_ops=("italian-map-ops-v1","italian-map-ops-review-v1")
     for family,(key,at,size) in ((family,item) for family,entries,limit,_ in batches for item in entries[:limit]):
         acquired=_stamp(at)
-        if acquired is None or acquired>now:continue
         parts=key.split(":")
+        entry_audit=audit.get(parts[1]) if family=="network" else None
+        if acquired is None or acquired>now:
+            if entry_audit is not None:entry_audit["invalid_pages"]+=1
+            continue
         available=min(2_000_000,remaining[family],per_point.get(parts[1],2_000_000) if family=="network" else 2_000_000)
         if size>available:
+            if entry_audit is not None:entry_audit["byte_budget_skipped"]+=1
             notices.append("Cache oltre il limite di lettura: sono disponibili altre estrazioni nelle viste della fonte.")
             continue
         try:
@@ -185,17 +201,23 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
                 a,z=date.fromisoformat(parts[4]),date.fromisoformat(parts[5])
                 if z<first or a>last:continue
             cached=store.cached_bounded(key,max_bytes=available,fetched_at=at)
-            if cached is None:continue
+            if cached is None:
+                if entry_audit is not None:entry_audit["unavailable_pages"]+=1
+                continue
             text=cached[1]
             remaining[family]-=size
             if parts[0] in ranged_ops:
                 per_point[parts[1]]-=size
+                entry_audit["bytes_read"]+=size
                 b=bindings.get(parts[1])
                 if b is None:continue
                 offset=int(parts[4])
-                if offset not in (0,200,400):continue
+                if offset not in (0,200,400):
+                    entry_audit["invalid_pages"]+=1
+                    continue
                 page=parse_point_page(text,b,a,z,acquired,offset=offset,cached=True)
                 pages.setdefault((parts[0],b.point_direction,a,z),{})[offset]=page
+                entry_audit["parsed_pages"]+=1
             elif parts[0]=="entsog-network-v1":
                 names=INDICATORS[:4] if parts[4:]==["flows"] else INDICATORS[4:] if parts[4:]==["capacity"] else INDICATORS
                 result=parse_network(json.loads(text),parts[1],a,z,acquired,cached=True,requested=names)
@@ -223,6 +245,7 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None):
                 result=(parse_agsi if storage else parse_alsi)(text,acquired,scope=scope,cached=True)
                 inventories.append(("AGSI+" if storage else "ALSI",None,scope,result,False))
         except (ValueError,TypeError,KeyError,IndexError):
+            if entry_audit is not None:entry_audit["invalid_pages"]+=1
             notices.append("Un’estrazione in cache non ha superato la validazione ed è stata esclusa.")
     for (edition,point,a,z),group in pages.items():
         records=coalesce_records([r for p in group.values() for r in p["records"]])
@@ -308,7 +331,8 @@ def source_context(network,bundled,state,now,*,store=None,first=None,last=None,i
     """Load existing evidence once for readers sharing the same bounded window."""
     first,last=_window(first,last,now)
     saved=state.get(MAP_STATE,{})
-    cached,inventory,events,notices=cached_sources(store,network,now,first,last)
+    network_audit={}
+    cached,inventory,events,notices=cached_sources(store,network,now,first,last,network_audit=network_audit)
     snapshots=[*bundled,*cached,*saved.get("snapshots",{}).values()]
     desk=state.get(DESK_STATE)
     if desk is not None:
@@ -328,10 +352,45 @@ def source_context(network,bundled,state,now,*,store=None,first=None,last=None,i
     context={"iip":cached_iip(store,now),"snapshots":snapshots,"inventory":inventory,
              "interruptions":[*interruptions,*events,*saved.get("interruptions",{}).values()],
              "srg":cached_ranges(store,first,last,now) if store is not None else (),
-             "notices":notices,"first":first,"last":last}
+             "notices":notices,"first":first,"last":last,"entsog_cache_audit":network_audit}
     context["revision_store"]=store
     context["revision_network"]=network
     return event_context_for_day(context,store,network,min(last,closed_gas_day(now)),now)
+
+
+def entsog_cache_audit(context,network,journal,day,now,*,days=14):
+    """Distinguish journal success from currently projected observations.
+
+    The retained candidates are bounded, so an omitted day is not proof of
+    absent provider data or of absent cache payloads.
+    """
+    if not 1<=days<=92:raise ValueError("Invalid audit window")
+    first=max(context["first"],day-timedelta(days=days-1))
+    last=min(day,context["last"])
+    merged=merge_observations(context["snapshots"])
+    rows=[]
+    for b in sorted(verified_bindings(network),key=lambda b:b.point_direction):
+        key=b.point_direction
+        history=journal.get("attempts",{}).get(key,{})
+        records=[o for o in merged if o.point_direction==key and o.indicator=="Physical Flow"
+                 and o.quality_status=="valid" and o.value is not None and o.value>=0
+                 and o.gas_day is not None and first<=o.gas_day<=last and o.retrieved_at<=now]
+        numeric={str(o.gas_day) for o in records}
+        expected={str(first+timedelta(days=i)) for i in range((last-first).days+1)}
+        journal_observed={d for d in expected if len(history.get(d,()))>=3
+                          and history[d][1] is True and history[d][2] is True}
+        rows.append({"point_direction":key,"label":b.expected_label,
+                     **context.get("entsog_cache_audit",{}).get(key,{}),
+                     "expected_days":len(expected),"projected_days":sorted(numeric),
+                     "journal_observed_days":sorted(journal_observed),
+                     "journal_observed_not_projected":sorted(journal_observed-numeric),
+                     "missing_projected_days":sorted(expected-numeric)})
+    return {"version":1,"checked_at":now.isoformat(),"first":str(first),"last":str(last),
+            "scope":"Bounded cache projection, not provider or revision certification",
+            "points":rows,"expected":sum(r["expected_days"] for r in rows),
+            "projected":sum(len(r["projected_days"]) for r in rows),
+            "journal_observed_not_projected":sum(len(r["journal_observed_not_projected"]) for r in rows),
+            "notices":context.get("notices",[])}
 
 
 def event_context_for_day(context,store,network,day,now):
