@@ -14,6 +14,7 @@ from .quality import inspect
 from .public_data import SourceUnavailable
 from . import entsog
 from .risk import tail_metrics
+from .forecast_calendar import seasonal_reference
 
 WINDOW=365
 HORIZON=7
@@ -81,16 +82,13 @@ def history(bundle,now):
 
 
 def _predict(train,dates,model):
+    if model==BASELINE:
+        return seasonal_reference(train,dates,True,allow_older=False)
     values=[]
     for d in dates:
         same=train.loc[(train.index.dayofweek==d.dayofweek)].tail(4)
-        if model==BASELINE:
-            v=train.get(d-timedelta(days=7),np.nan)
-            # For forecast horizons <=7 this is an exact historical lag.
-        else:
-            observed=same.dropna()
-            v=float(observed.median()) if len(observed)>=2 else np.nan
-        values.append(v)
+        observed=same.dropna()
+        values.append(float(observed.median()) if len(observed)>=2 else np.nan)
     return np.asarray(values,dtype=float)
 
 
