@@ -87,7 +87,7 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
     if not isinstance(items,list):
         raise SourceSchemaError("Array operationalData assente")
     if not items:
-        raise SourceSchemaError("Nessun record restituito")
+        raise SourceSchemaError("Nessun record restituito",code="no_observation")
     if len(items)>=500:
         raise SourceSchemaError("Limite risposta raggiunto (500 record)")
     meta=payload.get("meta") or {}
