@@ -148,3 +148,24 @@ jobs:
           path: igor-entsog-programme-probe.json
           retention-days: 7
           if-no-files-found: warn
+  entsog-interruption-probe:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/p0-26-piombino-evidence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Compare event and operational interruption responses
+        run: python -m scripts.entsog_contract_probe --day 2026-11-28 --timeout 65 --case piombino_interruptions --case piombino_covering_interruptions --case ravenna_interruptions --case piombino_firm_interruption_indicators --output igor-entsog-interruption-probe.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: igor-entsog-interruption-probe
+          path: igor-entsog-interruption-probe.json
+          retention-days: 7
+          if-no-files-found: warn

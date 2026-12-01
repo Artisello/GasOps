@@ -52,6 +52,20 @@ def programme_cases(day):
             for label,point in points.items() for indicator in ("Nomination","Renomination")]
 
 
+def interruption_cases(day):
+    def events(point,first):
+        return {"operatorKey":"IT-TSO-0001","pointKey":point,"directionKey":"entry",
+                "from":str(first),"to":str(day+timedelta(days=1)),"timeZone":"CET","limit":200}
+    return [
+        ("piombino_covering_interruptions","interruptions",events("LNG-00069",day-timedelta(days=1))),
+        ("ravenna_interruptions","interruptions",events("LNG-00082",day)),
+        ("piombino_firm_interruption_indicators","operationaldatas",
+         {"pointDirection":"IT-TSO-0001LNG-00069entry","from":str(day),"to":str(day),
+          "indicator":"Firm Interruption Planned - Interrupted,Firm Interruption Unplanned - Interrupted",
+          "periodType":"day","timeZone":"CET","limit":20,"offset":0}),
+    ]
+
+
 def summarize(body, endpoint):
     result = {"sha256": sha256(body).hexdigest(), "bytes": len(body)}
     try:
@@ -74,8 +88,9 @@ def summarize(body, endpoint):
     result["schema"] = "records"
     result["received"] = len(rows)
     # A bounded projection of public operational fields, not arbitrary provider text.
-    if endpoint == "operationaldatas":
-        selected = [{k: r.get(k) for k in FIELDS} for r in rows]
+    if endpoint in ("operationaldatas","interruptions"):
+        fields=FIELDS+("id","interruptionType","capacityType","restorationInformation") if endpoint=="interruptions" else FIELDS
+        selected = [{k: r.get(k) for k in fields} for r in rows]
         result["records"] = selected[:40]
         result["record_projection_truncated"] = len(selected)>40
         result["projection_sha256"] = sha256(json.dumps(
@@ -131,7 +146,7 @@ def main():
         parser.error("Choose a gas day at least one day before the last closed day.")
     selected=cases(day)
     if args.case:
-        selected+=programme_cases(day)
+        selected+=programme_cases(day)+interruption_cases(day)
         names=set(args.case)
         if names-{label for label,_,_ in selected}:parser.error("Unknown case name.")
         selected=[case for case in selected if case[0] in names]

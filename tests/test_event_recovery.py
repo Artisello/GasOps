@@ -223,3 +223,26 @@ def test_retarget_does_not_hide_tied_conflict(tmp_path):
     assert len(selected["interruptions"])==2
     status=build_status(network,(),{},NOW,gas_day=historical,interruptions=selected["interruptions"])
     assert status.event_coverage.valid==0
+
+
+@pytest.mark.parametrize("covering",[False,True])
+def test_event_recovery_rejects_future_publication_in_both_window_modes(tmp_path,monkeypatch,covering):
+    network=load_network_assets()
+    b=next(b for b in verified_bindings(network) if b.point_direction==r.PIOMBINO)
+    key="interruptions:"+b.point_direction
+    store=Store(tmp_path/"events.sqlite3")
+    event={"operatorKey":b.operator_id,"pointKey":b.external_id,"directionKey":b.direction,
+           "unit":"kWh/d","value":1000,"id":"fixture",
+           "periodFrom":str(DAY)+"T06:00:00+01:00","periodTo":str(DAY+timedelta(days=1))+"T06:00:00+01:00",
+           "lastUpdateDateTime":(NOW+timedelta(minutes=1)).isoformat()}
+    raw=json.dumps({"interruptions":[event],"meta":{"count":1,"total":1}})
+    def load(store,binding,first,last,**kw):
+        assert first==DAY-timedelta(days=int(covering))
+        return parse_interruptions(raw,NOW,binding,first,last)
+    monkeypatch.setattr(r,"load_interruptions",load)
+    saved={"event_attempts":{key:{"period":str(DAY),"at":(NOW-timedelta(hours=6)).isoformat(),
+                                   "outcome":"failed","http_status":404,"request_mode":"exact"}}} if covering else {}
+    r.execute(store,((key,b,DAY),),saved,clock=lambda:NOW,pause=0)
+    item=r.scoped_attempt(saved,key,DAY,NOW)
+    assert item["outcome"]=="partial"
+    assert saved["event_attempts"][key]["request_mode"]==("covering" if covering else "exact")
