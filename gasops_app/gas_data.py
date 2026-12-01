@@ -164,7 +164,8 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None,networ
         # days covered before parsing: newer partial windows can have holes.
         primary=store.cached_entries(f"italian-map-ops-v1:{point}:",window=(first,last),limit=100)
         review=store.cached_entries(f"italian-map-ops-review-v1:{point}:",window=(first,last),limit=100)
-        candidates=sorted((*primary,*review),key=lambda r:(r[1],r[0]),reverse=True)
+        # Stable tie order: page zero before later offsets of the same window.
+        candidates=sorted(sorted((*primary,*review),key=lambda r:r[0]),key=lambda r:r[1],reverse=True)
         audit[point]={"candidate_pages":len(candidates),"metadata_limit_reached":len(primary)==100 or len(review)==100,
                       "selected_pages":min(len(candidates),MAX_NETWORK_PAGES_PER_POINT),
                       "parsed_pages":0,"bytes_read":0,"byte_budget_skipped":0,
