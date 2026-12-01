@@ -285,8 +285,8 @@ def _demand(state, day, now, inspections, policy):
         if pd.Timestamp(day) not in frame.index or not set(fields) <= set(source.fields):
             return missing(len(fields))
         values = [_number(frame.loc[pd.Timestamp(day), f]) for f in fields]
-        if any(v is None for v in values):
-            return missing(len(fields))
+        available=sum(v is not None for v in values)
+        if not available:return missing(len(fields))
         from .temporal_provenance import srg_acquired
         retrieved=srg_acquired(flags.iloc[0] if len(flags)==1 else "",
                                state.get("srg_window_acquisitions",{}).get(day,source.retrieved_at),now)
@@ -300,10 +300,14 @@ def _demand(state, day, now, inspections, policy):
             notes+=(CONSTITUENT_CHRONOLOGY_WARNING,)
         if stale:notes+=("Ultima copia valida · da aggiornare",)
         if failed or source.refresh_failed:notes+=("Aggiornamento non riuscito",)
-        return Measure(sum(values), "GWh/d", day, source_id, label, source.published_at, retrieved,
-            "historical" if day < closed_gas_day(now) else "observed",
-            "stale" if stale else "fresh" if published and chronology else "partial",
-            Coverage(len(fields), len(fields)), "SRG · aggregati settoriali",
+        # Keep the actual sector coverage even when the aggregate is withheld.
+        # A sum of only the available sectors is not total SRG withdrawals.
+        complete=available==len(fields)
+        if not complete:notes+=("Copertura settoriale incompleta · totale non calcolato",)
+        return Measure(sum(values) if complete else None, "GWh/d", day, source_id, label, source.published_at, retrieved,
+            ("historical" if day < closed_gas_day(now) else "observed") if complete else "unavailable",
+            "stale" if stale else "fresh" if complete and published and chronology else "partial",
+            Coverage(available, len(fields)), "SRG · aggregati settoriali",
             notes, (bundle.fingerprint,))
     conventional = measure(("distribution_gwh", "industry_gwh"))
     power = measure(("power_gwh",))
