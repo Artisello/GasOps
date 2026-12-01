@@ -562,3 +562,23 @@ def test_entsog_timeout_window_size_persists_after_reopen(provider):
     assert saved["daily_request_failures"]["srg"][str(DAY)]["window_days"]==28
     work=ops.plan(network,saved,NOW+timedelta(minutes=16),first=first,last=DAY,sources=("srg",))
     assert len(work)==2 and all((b-a).days==6 for _,_,_,a,b,_ in work)
+
+
+@pytest.mark.parametrize("publication,total,expected_confirmed,expected_scope",[
+    ("Provisional",2,0,0),("Confirmed",2,1,0),("Provisional",1,0,1),("Confirmed",1,1,1)
+])
+def test_entsog_diagnostic_dimensions_are_independent(provider,monkeypatch,publication,total,expected_confirmed,expected_scope):
+    from gasops_app.italian_network_sources import load_point
+    network,store,run=provider
+    binding=verified_bindings(network)[0]
+    record=flow(binding.point_direction,DAY,0,NOW-timedelta(minutes=1))
+    record["flowStatus"]=publication
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Response(
+        {"operationalData":[record],"meta":{"count":1,"offset":0,"total":total}}))
+    load_point(store,binding,DAY,DAY,now=NOW)
+    status=observed(network,store,NOW,DAY)
+    row=next(r for r in status.source_health if r["series_id"]==f"ENTSOG:{binding.point_direction}:Physical Flow")
+    assert row["validated"]==1
+    assert row["confirmed_publication_days"]==expected_confirmed
+    assert row["revision_scope_complete_days"]==expected_scope
+    assert row["qualified"]==int(expected_confirmed and expected_scope)
