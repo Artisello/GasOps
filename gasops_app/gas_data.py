@@ -407,8 +407,10 @@ def entsog_cache_audit(context,network,journal,day,now,*,days=14):
                      "journal_observed_days":sorted(journal_observed),
                      "journal_observed_not_projected":sorted(journal_observed-numeric),
                      "missing_projected_days":sorted(expected-numeric)})
+    from .entsog_bulk import diagnostics as bulk_diagnostics
     return {"version":1,"checked_at":now.isoformat(),"first":str(first),"last":str(last),
             "scope":"Bounded cache projection, not provider or revision certification",
+            "bulk_flow_attempts":bulk_diagnostics(network,journal,day,now),
             "limits":{"network_bytes":MAX_NETWORK_CACHE_BYTES,"point_bytes":MAX_NETWORK_POINT_BYTES,
                       "pages_per_point":MAX_NETWORK_PAGES_PER_POINT,"page_bytes":2_000_000},
             "points":rows,"expected":sum(r["expected_days"] for r in rows),
