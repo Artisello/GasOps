@@ -84,11 +84,14 @@ def probe(label, endpoint, params):
             return {**result, **summarize(body, endpoint)}
     except HTTPError as exc:
         # Keep status and a digest/shape of public error bodies, not arbitrary messages.
-        with exc:
-            body=exc.read(MAX_BYTES+1)
-        return {**result, "http_status": exc.code,
-                "retry_after_present": bool(exc.headers.get("Retry-After")),
-                **(summarize(body, endpoint) if len(body)<=MAX_BYTES else {"schema":"response_too_large"})}
+        info={**result, "http_status": exc.code,
+              "retry_after_present": bool(exc.headers.get("Retry-After"))}
+        try:
+            with exc:
+                body=exc.read(MAX_BYTES+1)
+        except (OSError, TimeoutError):
+            return {**info, "schema":"error_body_unavailable"}
+        return {**info, **(summarize(body, endpoint) if len(body)<=MAX_BYTES else {"schema":"response_too_large"})}
     except (URLError, OSError, TimeoutError) as exc:
         return {**result, "transport_error": type(exc).__name__}
 
