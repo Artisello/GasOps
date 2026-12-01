@@ -131,3 +131,15 @@ def test_point_and_interruption_read_timeouts(monkeypatch):
     with pytest.raises(SourceUnavailable):
         events.load_interruptions(None,binding,day,day)
     assert calls==[(5,65),(5,65)]
+
+
+def test_programme_cases_are_explicit_and_bounded():
+    from scripts import entsog_contract_probe as p
+    from datetime import date
+    day=date(2026,11,28)
+    cases=p.programme_cases(day)
+    assert len(cases)==4 and len(p.cases(day))==9
+    assert {params["indicator"] for _,_,params in cases}=={"Nomination","Renomination"}
+    assert len({params["pointDirection"] for _,_,params in cases})==2
+    assert all(endpoint=="operationaldatas" and params["from"]==params["to"]==str(day)
+               and params["offset"]==0 and params["limit"]==20 for _,endpoint,params in cases)
