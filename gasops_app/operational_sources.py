@@ -134,7 +134,7 @@ def _inventory_rows(text, platform):
 
 
 def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None, last=None):
-    from .agsi_flow_audit import audit,source_decimal
+    from .agsi_flow_audit import audit,source_decimal,aggregation_evidence
     data=_inventory_rows(text,"AGSI")
     today=acquired.astimezone(ROME).date()
     rows={}
@@ -161,6 +161,10 @@ def parse_agsi(text, acquired, *, scope, cached=False, failed=False, first=None,
         for source,target in (("withdrawal","withdrawal_gwh_d"),("injection","injection_gwh_d"),
                               ("netWithdrawal","net_withdrawal_gwh_d")):
             row[target+"_published_decimal"]=source_decimal(item.get(source)) if row[target] is not None else None
+        if scope=="IT":
+            # Hashable string preserves dataframe merge semantics; no raw child
+            # tree or private identifiers in the operational projection.
+            row["aggregation_evidence_json"]=json.dumps(aggregation_evidence(item),sort_keys=True,allow_nan=False)
         if day in rows and rows[day]!=row:
             raise SourceSchemaError("Pubblicazioni AGSI in conflitto.",code="conflicting_records")
         rows[day]=row
