@@ -256,3 +256,24 @@ def test_pun_request_uses_electricity_segment_and_hourly_grain():
         "platform":"PublicMarketResults","segment":"MGP","dataName":"ME_ZonalPrices",
         "intervalStart":"20261117","intervalEnd":"20261117","attributes":{"GranularityType":"PT60"}}
     assert item["origin"] == "api" and g.pun_mean(item,DAY,DAY) == 42
+
+
+def test_compact_overview_keeps_srg_extremes_in_details(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    groups=[];scope=[]
+    @contextmanager
+    def expander(label):
+        scope.append(label)
+        try:yield
+        finally:scope.pop()
+    monkeypatch.setattr(g,"api_configured",lambda:True)
+    monkeypatch.setattr(page,"_automatic_sources",lambda *a:None)
+    monkeypatch.setattr(page,"_prices",lambda *a,**k:[
+        ("IGI · GME",80),("Prezzo medio di remunerazione · GME",81),
+        ("Acquisto SRG",82),("Vendita SRG",79)])
+    monkeypatch.setattr(page,"st",SimpleNamespace(markdown=lambda *a:None,caption=lambda *a:None,expander=expander))
+    monkeypatch.setattr(page,"kpi_grid",lambda rows:groups.append((tuple(scope),[r[0] for r in rows])))
+    page.overview_kpis(DAY,compact=True)
+    assert groups==[((),["IGI · GME","Prezzo medio di remunerazione · GME"]),
+                    (("Prezzi di acquisto e vendita SRG",),["Acquisto SRG","Vendita SRG"])]
