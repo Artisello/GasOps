@@ -43,7 +43,7 @@ def test_separate_quantities_preserve_zero_and_original_interval(setup):
     result=q.parse(raw([record(q.INDICATORS[0],0),
                         record(q.INDICATORS[1],2500000,periodFrom=(a-timedelta(days=1)).isoformat())]),binding,DAY,NOW)
     planned,unplanned=result["records"]
-    assert planned["value_gwh_d"]=="0" and planned["exact_gas_day"]
+    assert float(planned["value_gwh_d"])==0 and planned["exact_gas_day"]
     assert float(unplanned["value_gwh_d"])==2.5 and not unplanned["exact_gas_day"]
     assert result["pagination_verified"]
     assert not result["event_coverage_certified"] and not result["outage_certified"]
