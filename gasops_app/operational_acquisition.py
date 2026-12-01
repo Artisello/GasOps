@@ -32,6 +32,8 @@ RETRY = timedelta(minutes=15)
 MANUAL_LIMIT = timedelta(minutes=1)
 AGSI_RECOVERY_DAYS = 7
 AGSI_RECOVERY_REQUESTS = 2
+GIE_VISIBLE_GAP_RETRY=timedelta(hours=6)
+GIE_HISTORICAL_GAP_RETRY=timedelta(hours=24)
 AGSI_TRANSIENT = frozenset(("timeout","connection"))
 _CHECKPOINT_LOCK = Lock()
 _OWNER = uuid4().hex
@@ -133,6 +135,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
             recovering=source_recovery.get("active") is True
             needed = []
             recovery_days={}
+            inventory_gaps=[]
             for day in _days(first,last):
                 if (key,day) in excluded:continue
                 status = history.get(day.isoformat())
@@ -156,6 +159,12 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                          TTL[source] if targeted else
                          RETRY if (not ok or not observed) and (not automatic or day>=cutoff or recovering and not ok) else
                          TTL[source] if day>=cutoff else timedelta(days=1) if not ok else timedelta.max)
+                # A successful HTTP response may omit an old gas day or
+                # return only N/A. Such dates must not age out of recovery
+                # when they leave the seven-day revision tail.
+                inventory_gap=automatic and not force and source in ("agsi","alsi") and ok and not observed and day<cutoff
+                if inventory_gap:
+                    delay=GIE_VISIBLE_GAP_RETRY if day>=priority_cutoff else GIE_HISTORICAL_GAP_RETRY
                 request=saved.get("daily_request_failures",{}).get(key,{}).get(str(day),{})
                 if request.get("at")!=status[0]:
                     request=saved.get("request_attempts",{}).get(key,{})
@@ -165,6 +174,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     confirmation_only.append((source,key,binding,day,day,True))
                 if now-at>=delay:
                     needed.append(day)
+                    if inventory_gap:inventory_gaps.append(day)
                     if source in ("srg","network") and (not ok or not observed):coverage_pending=True
                     if source in ("srg","network") and not ok and request.get("at")==status[0] and request.get("reason_code") in ("timeout","connection"):
                         previous_size=request.get("window_days")
@@ -204,7 +214,14 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                 # A timed-out wide query is not retried at the same width.
                 # Partition only due failed days, leaving ordinary windows and
                 # other points unchanged; cap recovery windows per key/cycle.
-                windows=[(a,b) for group in groups for a,b in _windows([d for d in group if d not in recovery_days],size)]
+                # Keep previously omitted dates separate from broad revision
+                # windows. Oldest attempted dates win within each horizon,
+                # so repeatedly empty replies cannot starve the other gaps.
+                missing=set(inventory_gaps)
+                windows=[(a,b) for group in groups for a,b in _windows([d for d in group if d not in recovery_days and d not in missing],size)]
+                if missing:
+                    selected=sorted(missing,key=lambda d:(d<priority_cutoff,timestamp(history[str(d)][0]),-d.toordinal()))[:AGSI_RECOVERY_REQUESTS]
+                    windows.extend((d,d) for d in selected)
                 if recovery_days:
                     recovery_windows=[(a,b) for width in (1,7)
                         for a,b in _windows([d for d in needed if recovery_days.get(d)==width],width)]
