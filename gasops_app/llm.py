@@ -18,7 +18,7 @@ from .assistant_sources import citation_requirements, missing_citations, query_d
 from .supervisor import Call, Tool, ModelUnavailable
 from .ai_response import (model_context, parse_sections, SECTION_TITLES, reference_index,
                           normalize_references, verify_measurements, InvalidSynthesis, briefing_schema,
-                          deduplicate_synthesis_evidence)
+                          deduplicate_synthesis_evidence, nonobserved_kind)
 
 SYSTEM = """You are the I.G.O.R. supervisor for read-only analytical screening. Write explanations in Italian. Select only tools
 needed for the request and only use scenario adjustments expressly given by the operator. The tools
@@ -179,7 +179,7 @@ REPAIR_HINTS={
     "metric":"Associa ogni quantità esclusivamente al proprio indicatore e alla fonte che la contiene.",
     "price":"Distingui prezzi del gas, GNL ed elettricità; non sostituire una fonte con un’altra.",
     "events":"Indica soltanto eventi documentati e limiti di copertura; non dedurre assenza di eventi.",
-    "observation":"Distingui rigorosamente osservazione, previsione e simulazione.",
+    "observation":"Per ogni previsione usa la parola previsione, per ogni stima la parola stima. Non chiamarle osservate, effettive, reali o consuntive. Un dato storico richiede una fonte osservativa citata che contenga il valore; se incerto ometti il numero. Separa le frasi e le fonti per previsione e consuntivo.",
     "length":"Risposta molto breve: solo conclusione, evidenza indispensabile e limite rilevante.",
     "format":"Restituisci un unico oggetto JSON valido, senza markdown o testo esterno.",
 }
@@ -645,7 +645,8 @@ class CompatibleReasoner:
                      "Se il giorno richiesto è scoperto, dichiara la lacuna. Riporta valori di altri periodi soltanto con il loro periodo esplicito.")
         if narrow:
             instruction+=" Rispondi in 2–4 frasi: domanda osservata e variazioni; separa bilancio mensile Eurostat e prelievi giornalieri ENTSOG, specificando date e perimetri; non equipararli. Nessun riepilogo di prezzi, scorte o norme non richieste."
-        if repair:
+        observation_repair=repair and self._repair_code=="observation" and executive
+        if repair and not observation_repair:
             instruction=(template+"\nRecupero formato: restituisci solo JSON valido con chiavi interpretation (testo italiano), "
                          "references (lista di codici da reference_ids). "
                          f"Obiettivo {target} caratteri; usa brevi paragrafi e solo verifiche pertinenti; "
@@ -654,6 +655,8 @@ class CompatibleReasoner:
                 instruction+=" Domanda osservata, confronto e periodo; distingui le frequenze."
         if repair and self._repair_code:
             instruction+="\nCorrezione richiesta: "+REPAIR_HINTS[self._repair_code]
+        if observation_repair:
+            instruction+="\nMantieni il formato sections. Una sezione dedicata alle previsioni, con riferimenti propri; non mescolare stime e consuntivi. Ometti le cifre dubbie, mantieni i limiti e le fonti obbligatorie."
         if executive and operational_day:
             instruction+="\nIl giorno operativo è operational_gas_day. Per flussi e scorte giornalieri usa solo osservazioni di quel giorno; non attribuire a quel giorno valori di altri periodi. Prezzi e bilanci mensili, finestre avvisi e previsioni mantengono le proprie date esplicite; non equivalgono a consuntivi del giorno operativo."
         instruction+="\nPrezzi: CMEM,m ARERA = media mensile del PSV day-ahead, non quotazione giornaliera; ACER GNL e differenziale GNL–TTF non sono TTF diretto. Prezzi GME (IGI, remunerazione, sbilanciamento, PUN) restano locali: non attribuire loro numeri. Separa ogni indicatore e il suo periodo in una frase distinta. Non sostituire quotazioni mancanti con altri prezzi."
@@ -661,6 +664,9 @@ class CompatibleReasoner:
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
             instruction+="\nFonti pertinenti obbligatorie: "+", ".join(required_codes)+". Per ognuna usa un dato specifico con periodo, unità e perimetro, oppure spiega la lacuna se non disponibile/non recente; cita il codice nei riferimenti. Non limitarti a elencare i nomi delle fonti. Non inventare correlazioni, causalità o confronti fra granularità diverse."
+        nonobserved={code:kind for code,ref in codes.items() if (kind:=nonobserved_kind(ref,public))}
+        if nonobserved:
+            instruction+="\nRiferimenti non consuntivi: "+", ".join(f"{code}={kind}" for code,kind in nonobserved.items())+". Usa questi codici soltanto per previsioni, stime o simulazioni esplicitamente etichettate. Non citare una fonte non pertinente per rendere osservato un valore. Per dati storici cita la fonte osservativa originale."
         if shared_support:
             instruction+="\n"+SHARED_SUPPORT_HINT
         messages=[{"role":"system","content":SYNTHESIS_SYSTEM}, {"role":"user","content":f"{instruction}\n{evidence}"}]
@@ -676,7 +682,7 @@ class CompatibleReasoner:
             else:
                 # The schema is request-local and only used on supported Groq
                 # models. Fallback providers retain their compatible JSON prompt.
-                self._briefing_schema=briefing_schema(codes,ids,repair=repair) if executive else None
+                self._briefing_schema=briefing_schema(codes,ids,repair=repair and not observation_repair) if executive else None
                 try:
                     response=self._chat(messages)
                 finally:
@@ -706,6 +712,10 @@ class CompatibleReasoner:
             if cache is not None and cached is None:cache.put(cache_key,content)
             narrative="\n\n".join(SECTION_TITLES[section["id"]]+": "+section["text"] for section in sections)
             return narrative,[Agent(ref) for ref in refs if ref in valid_ids]
+        # Observation repair must retain scoped references, rather than flatten
+        # all sources into a single ambiguous paragraph.
+        if observation_repair:
+            raise InvalidSynthesis("La sintesi non rispetta il formato JSON previsto.")
         # Compatibility with older OpenAI-compatible models returning flat JSON.
         narrative=parsed.get("interpretation")
         if not isinstance(narrative,str) or not 1<=len(narrative.strip())<=limit:
@@ -807,9 +817,9 @@ class CompatibleReasoner:
             if self.fallback_index<len(self.fallbacks) and not self.fallback_failed:
                 self.fallback_index+=1
                 self.validation_switches+=1
-            elif args["executive"] and args["essential"] and not self.config.local:
-                # A rejected essential briefing is not a transient HTTP failure.
-                # Do not send the large context again to the same remote model.
+            elif args["executive"] and args["essential"] and not self.config.local and code!="observation":
+                # Retain the normal no-repeat rule; only an explicit observation
+                # rejection allows one scoped semantic repair under the quota.
                 self.same_provider_repair_skipped+=1
                 raise InvalidSynthesis(f"Sintesi respinta dai controlli ({code}); nessun altro provider AI autorizzato disponibile. Seconda richiesta allo stesso provider evitata.") from None
             self.format_retries+=1
