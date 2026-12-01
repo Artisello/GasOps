@@ -58,18 +58,48 @@ def session_features(state):
     return {k:v for k,v in result.items() if not v.values.dropna().empty}
 
 
+WEATHER_HISTORY_DAYS=1096
+
+
+def weather_windows(first,last):
+    """Bound requests to calendar-year slices, including leap years."""
+    while first<=last:
+        end=min(last,first.replace(month=12,day=31))
+        yield first,end
+        first=end+timedelta(days=1)
+
+
 def historical_weather(store,frame,now,*,snapshot=None):
-    last=min(frame.index.max().date(),now.astimezone(ROME).date()-timedelta(days=7))
-    first=max(frame.index.min().date(),last-timedelta(days=364))
+    observed=frame["demand_gwh"].dropna()
+    if observed.empty:raise ValueError("Storico domanda assente per il meteo.")
+    last=min(observed.index.max().date(),now.astimezone(ROME).date()-timedelta(days=7))
+    first=max(observed.index.min().date(),last-timedelta(days=WEATHER_HISTORY_DAYS-1))
     if (last-first).days<70:
         raise ValueError("Storico insufficiente per il meteo.")
-    if snapshot and snapshot["frame"].index.min()<=pd.Timestamp(first) and snapshot["frame"].index.max()>=pd.Timestamp(last):
-        weather=snapshot["frame"].loc[str(first):str(last)]
-        at,cached,failed=snapshot["acquired"],snapshot["cached"],snapshot["failed"]
-    else:
-        weather,at,cached,failed=fetch(store,first,last,"era5")
-    if weather.empty:
+    chunks=[]
+    for a,b in weather_windows(first,last):
+        expected=pd.date_range(a,b,freq="D")
+        piece=None
+        if snapshot and snapshot["acquired"]<=now:
+            candidate=snapshot["frame"].loc[str(a):str(b)]
+            if candidate.index.equals(expected) and candidate["hdd"].notna().all():
+                piece=(candidate,snapshot["acquired"],snapshot["cached"],snapshot["failed"])
+        if piece is None:
+            piece=fetch(store,a,b,"era5")
+        weather,at,cached,failed=piece
+        if at.utcoffset() is None or at>now or not weather.index.equals(expected):
+            raise ValueError("Copertura o acquisizione meteo non valida.")
+        chunks.append(piece)
+    weather=pd.concat([p[0] for p in chunks])
+    values=weather["hdd"]
+    if not values.notna().any():
         raise ValueError("Archivio meteo assente.")
-    return Covariate("HDD base 18 °C",weather["hdd"],"°C · giorno","Milano/Roma/Napoli, pesi uguali",WEATHER,
-                    "ERA5 storico realizzato; ritardo modellistico di 7 giorni · "+at.isoformat()+
-                    (" · cache dopo errore" if failed else " · cache" if cached else ""))
+    common=int(values.reindex(observed.index).notna().sum())
+    acquired=[p[1] for p in chunks]
+    provenance=("ERA5 storico realizzato · giorno gas 06–06 Europe/Rome · ritardo modellistico di 7 giorni"
+                f" · {int(values.notna().sum())}/{len(values)} giorni HDD validi"
+                f" · {common} giorni comuni non traslati con SRG"
+                f" · acquisizioni {min(acquired).isoformat()} – {max(acquired).isoformat()}")
+    if any(p[3] for p in chunks):provenance+=" · cache dopo errore"
+    elif all(p[2] for p in chunks):provenance+=" · cache"
+    return Covariate("HDD base 18 °C",values,"°C · giorno","Milano/Roma/Napoli, pesi uguali",WEATHER,provenance)
