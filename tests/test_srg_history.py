@@ -73,3 +73,21 @@ def test_backfill_reuses_existing_month_cache_key_and_single_request(monkeypatch
     assert calls[0]["key"]=="entsog-srg-three-v4-2024-01"
     assert calls[0]["attempts"]==1 and calls[0]["timeout"]==(5,65)
     assert calls[0]["params"]["from"]=="2024-01-01" and calls[0]["params"]["to"]=="2024-01-31"
+
+
+def test_failed_cached_copy_records_provider_pause(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[]
+    def fetch(store,first,end,**kw):
+        calls.append((first,end))
+        return entsog.Month({}, {}, NOW-timedelta(days=1),True,True,valid_slots=3,
+                           refresh_reason_code="rate_limit",refresh_http_status=429,
+                           refresh_retry_after_seconds=3600)
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    assert calls==list(work[:1])
+    saved=ops.journal(store)
+    record=saved["srg_history_attempts"][str(work[0][0])]
+    assert record["outcome"]=="failed" and record["http_status"]==429
+    assert h.provider_paused(saved,"entsog",NOW+timedelta(minutes=30))
