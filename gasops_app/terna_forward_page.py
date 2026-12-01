@@ -86,7 +86,20 @@ def panel():
                 if evidence.get("civil_days"):
                     dates=[r["day"] for r in evidence["civil_days"] if r["complete"]]
                     if dates:st.caption(service+" · giorni civili completi (00–24): "+", ".join(dates)+". Non equivalgono a giorni gas completi.")
-                if comparison:=evidence.get("native_wind_diagnostic",{}).get("mw_reference_comparison"):
+                native=evidence.get("native_wind_diagnostic",{})
+                gas_days=native.get("gas_days",evidence.get("days",[]))
+                if gas_days:
+                    st.caption(service+" · copertura giorno gas (06–06); eolico nativo non qualificato.")
+                    st.dataframe([{"Giorno gas":r["day"],
+                        "Slot attesi per zona":r["expected_slots_per_zone"],
+                        "Minimo slot validi":min((v for z,v in r["valid_slots_by_zone"].items() if z!="NATIONAL"),default=0),
+                        "Coda 00–06 valida (min)":min((v for z,v in r.get("next_civil_day_valid_by_zone",{}).items() if z!="NATIONAL"),default=0),
+                        "Esito":{"complete":"Griglia completa","partial":"Parziale","not_returned":"Non restituito",
+                                 "missing_next_civil_tail":"Coda successiva mancante"}.get(r.get("coverage_state"),"Da verificare")}
+                        for r in gas_days],hide_index=True,width="stretch")
+                if evidence.get("availability")=="no_rows_returned":
+                    st.caption(service+" · risposta valida senza righe; disponibilità della pubblicazione non accertata.")
+                if comparison:=native.get("mw_reference_comparison"):
                     if comparison["outcome"]=="invalid_reference":
                         st.caption("Riferimento MW non valido o non allineato al giorno selezionato.")
                     elif comparison["outcome"]=="no_comparable_slots":
