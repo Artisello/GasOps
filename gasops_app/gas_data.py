@@ -272,6 +272,13 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None,networ
     for group in desks.values():
         result=group[0][1] if len(group)==1 else combine_results(group)
         snapshots.append(as_snapshot(result,network))
+    if bindings:
+        from .entsog_bulk import cached_snapshots
+        bulk=cached_snapshots(store,network,first,last,now)
+        snapshots.extend(bulk)
+        for key in bindings:
+            audit[key]["bulk_flow_days"]=sorted({str(o.gas_day) for s in bulk if s.point_direction==key
+                for o in s.records if o.gas_day is not None and first<=o.gas_day<=last})
     return snapshots,inventories,interruptions,list(dict.fromkeys(notices))
 
 
