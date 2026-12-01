@@ -597,7 +597,7 @@ def overview_panel():
     perimeter = network.infrastructure
     direction = st.session_state.get("net_overview_direction")
     with map_slot, st.container(key="network_overview"):
-        system.header(status,include_metrics=False)
+        system.header(status,include_metrics=False,compact=True)
         system.metrics(status,include_gme=False)
         reading = _mode_selector("overview")
         flow_lens = _flow_lens("overview",reading)
