@@ -91,6 +91,8 @@ def kpi_detail(m, selected_day, now, qualification, *, observed_coverage=None):
         parts.append("Acq. "+local_time(at))
     if m.freshness=="stale":
         parts.append("Copia da aggiornare")
+        if m.value is not None:
+            parts.append("ultima copia valida")
     elif qualification["state"]=="review":
         if any("pubblicazione" in w.casefold() and ("non confermat" in w.casefold() or "provvisori" in w.casefold())
                for w in m.warnings):
