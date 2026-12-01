@@ -9,6 +9,7 @@ from time import monotonic
 
 from . import eurostat,mensile
 from .freshness import timestamp
+from .publication_refresh import monthly_cache_ttl
 from .models import utc_now
 from .public_data import acquisition_diagnostic_fields,SourceNoObservation
 
@@ -38,9 +39,18 @@ def plan(store,now,*,force=False):
         if at is None or at>now:
             work.append(name);continue
         outcome=item.get("outcome")
+        ttl=monthly_cache_ttl(name,now,ttl,item.get("latest"))
         wait=(DENIED if item.get("http_status") in (400,401,403,404,405,410,422) else
               FAILURE if outcome in ("failed","no_observation") else
               MANUAL if force else ttl)
+        # A cache hit is not a new acquisition. Keep the loader's freshness
+        # clock tied to the stored edition, with a bounded minimum retry delay.
+        if outcome=="cached" and not force and wait==ttl:
+            acquired=timestamp(item.get("acquired"))
+            if acquired is not None and acquired<=at:
+                cooldown=FAILURE if at-acquired>=ttl else MANUAL
+                if now-at>=cooldown and now-acquired>=ttl:work.append(name)
+                continue
         if now-at>=wait:work.append(name)
     return tuple(work)
 
