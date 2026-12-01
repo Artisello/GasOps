@@ -12,6 +12,9 @@ from .event_recovery import provider_paused,throttle,retry_delay
 BATCH=6
 INTERVAL=timedelta(minutes=2)
 PARTIAL_RETRY=timedelta(days=1)
+CACHE_REPAIR_RETRY=timedelta(minutes=15)
+# Only explicitly scoped data failures permit advancing to a different month.
+MONTH_LOCAL_FAILURES=frozenset(("no_observation","pagination_incomplete","conflicting_records"))
 
 
 def plan(store,saved,now):
@@ -31,7 +34,10 @@ def plan(store,saved,now):
         at=timestamp(item.get("at"))
         if at is not None and at<=now:
             delay=max(PARTIAL_RETRY,retry_delay(item)) if item.get("outcome")=="partial" else retry_delay(item)
-            # If a once-complete cache was evicted, permit a later recovery.
+            # A journal success is not a cache entry. If the cache lost
+            # coverage, repair it sooner than the ordinary successful TTL.
+            if item.get("outcome") in ("complete","cached_complete"):
+                delay=CACHE_REPAIR_RETRY
             if now-at<delay:continue
         work.append((first,end))
         if len(work)>=BATCH:break
@@ -45,10 +51,11 @@ def recover(store,work,*,clock=utc_now,pause=sleep):
     saved=journal(store)
     if provider_paused(saved,"entsog",now):return
     work=tuple(work)[:BATCH]
-    batch={"state":"running","started_at":now.isoformat(),"planned":len(work),"attempted":0}
+    batch={"state":"running","started_at":now.isoformat(),"planned":len(work),"attempted":0,
+           "complete":0,"partial":0,"failed":0,"stop_reason":"interrupted"}
     checkpoint(store,now.isoformat(),replace={"srg_history_last_batch":now.isoformat(),"srg_history_batch":batch})
     try:
-        _recover_batch(store,work,batch,clock=clock,pause=pause)
+        batch["stop_reason"]=_recover_batch(store,work,batch,clock=clock,pause=pause)
     finally:
         end=clock()
         checkpoint(store,end.isoformat(),replace={"srg_history_batch":{**batch,"state":"finished","finished_at":end.isoformat()}})
@@ -59,7 +66,7 @@ def _recover_batch(store,work,batch,*,clock,pause):
     for first,end in work:
         now=clock()
         saved=journal(store)
-        if provider_paused(saved,"entsog",now):break
+        if provider_paused(saved,"entsog",now):return "provider_pause"
         row={"first":str(first),"last":str(end),"outcome":"failed","reason_code":None,"http_status":None}
         expected=((end-first).days+1)*len(entsog.FIELDS)
         try:
@@ -77,7 +84,13 @@ def _recover_batch(store,work,batch,*,clock,pause):
         attempts[str(first)]=row
         attempts=dict(sorted(attempts.items())[-entsog.FORECAST_MONTHS:])
         batch["attempted"]+=1
+        batch[row["outcome"]]+=1
         checkpoint(store,at.isoformat(),replace={"srg_history_attempts":attempts,"srg_history_batch":dict(batch)},tally=("entsog",row["outcome"]=="failed"))
-        if throttle(store,saved,"entsog",at,row):break
-        if row["outcome"]=="failed":break
+        if throttle(store,saved,"entsog",at,row):return "provider_pause"
+        if row["outcome"]=="failed":
+            # Never continue on transport, auth, generic schema or HTTP
+            # errors. A local coverage failure cannot block other months.
+            if row["reason_code"] not in MONTH_LOCAL_FAILURES or row["http_status"] not in (None,200):
+                return "request_failure"
         pause(.5)
+    return "planned_months_attempted"
