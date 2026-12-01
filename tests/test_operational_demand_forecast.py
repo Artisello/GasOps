@@ -266,3 +266,23 @@ def test_short_weekly_reference_is_explicit_and_monthly_coverage_is_exact():
     assert sum(x["expected_days"] for x in r["history_months"])==f.WINDOW
     assert r["model_training_days"]==7
     assert r["history_months"][-1]=={"month":"2026-11","valid_days":30,"expected_days":30}
+
+@pytest.mark.parametrize("n",[35,214,365,649])
+def test_publication_requires_biennial_history_before_fitting(n,monkeypatch):
+    monkeypatch.setattr(f,"_predict",lambda *a,**kw:pytest.fail("Premature model fit"))
+    r=f.build(fixture(n),NOW,require_annual=True)
+    assert not r["available"] and not r["risk"]["available"]
+    assert r["publication_state"]=="insufficient_history"
+    assert r["observed_days"]==n and "points" not in r
+
+def test_publication_waits_for_active_batch_even_with_history(monkeypatch):
+    monkeypatch.setattr(f,"_predict",lambda *a,**kw:pytest.fail("Premature model fit"))
+    r=f.build(fixture(730),NOW,require_annual=True,history_in_progress=True)
+    assert r["annual_candidate_ready"] and not r["available"]
+    assert r["publication_state"]=="acquiring" and "points" not in r
+
+def test_publication_resumes_after_complete_batch():
+    r=f.build(fixture(1096),NOW,require_annual=True)
+    assert r["available"] and r["annual_candidate_ready"]
+    assert r["publication_state"] in ("evaluated_reference","evaluated_challenger")
+    assert len(r["points"])==7
