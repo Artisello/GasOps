@@ -159,3 +159,66 @@ def test_legacy_or_conflicting_decimals_cannot_support_mixed_grid_hypothesis():
                net_withdrawal_gwh_d_published_decimal="584.3")
     assert audit(row)["mixed_grid_assessment"]=="not_assessed"
     assert audit(row)["consistency"]=="precision_conflict"
+
+
+def national_with_children():
+    return {"code":"IT","gasDayStart":str(DAY),"status":"C","coveredCapacity":"100.00",
+            "withdrawal":"694.30","injection":"77.62","netWithdrawal":"616.70",
+            "children":[{"code":"operator-a","gasDayStart":str(DAY),"status":"C",
+                         "withdrawal":"500.00","injection":"50.00","netWithdrawal":"450.00"},
+                        {"code":"operator-b","gasDayStart":str(DAY),"status":"E",
+                         "withdrawal":"194.30","injection":"27.62","netWithdrawal":"166.68"}]}
+
+
+def test_child_comparison_localizes_residual_without_requalifying():
+    item=national_with_children()
+    parsed=parse_agsi(json.dumps({"last_page":1,"data":[item]}),NOW,scope="IT")
+    report=audit_window(parsed,[DAY],NOW)
+    row=report["rows"][0]
+    evidence=row["aggregation_evidence"]
+    from decimal import Decimal as D
+    assert evidence["state"]=="documentary_comparison"
+    assert evidence["children_received"]==evidence["children_usable"]==2
+    assert evidence["children_estimated"]==1
+    assert D(evidence["parent_residual_gwh_d"])==D("-0.02")
+    assert D(evidence["children_residual_gwh_d"])==0
+    assert D(evidence["aggregation_residual_gwh_d"])==D("-0.02")
+    assert not evidence["within_conditional_field_bounds"]
+    assert row["consistency"]=="discrepancy"
+    assert not evidence["provider_aggregation_verified"] and not evidence["qualification_changed"]
+    assert report["documentation"]["version"]=="v013"
+    assert parsed["frame"].iloc[0]["flow_review"]
+    json.dumps(report,allow_nan=False)
+
+
+@pytest.mark.parametrize("defect,state",[
+    ("missing","children_not_returned"),
+    ("duplicate","child_identity_or_day_unverified"),
+    ("other_day","child_identity_or_day_unverified"),
+    ("no_data","quantities_incomplete"),
+    ("missing_net","quantities_incomplete"),
+    ("oversize","children_invalid_or_over_limit"),
+])
+def test_child_comparison_never_invents_coverage(defect,state):
+    from gasops_app.agsi_flow_audit import aggregation_evidence
+    item=national_with_children()
+    if defect=="missing":item.pop("children")
+    elif defect=="duplicate":item["children"][1]["code"]=item["children"][0]["code"]
+    elif defect=="other_day":item["children"][1]["gasDayStart"]=str(DAY-timedelta(days=1))
+    elif defect=="no_data":item["children"][1]["status"]="N"
+    elif defect=="missing_net":item["children"][1].pop("netWithdrawal")
+    elif defect=="oversize":item["children"]*=65
+    result=aggregation_evidence(item)
+    assert result["state"]==state
+    assert "child_sums_gwh_d" not in result
+    assert not result["provider_aggregation_verified"] and not result["qualification_changed"]
+
+
+def test_nested_virtual_groups_are_not_double_counted():
+    from gasops_app.agsi_flow_audit import aggregation_evidence
+    item=national_with_children()
+    item["children"][0]["children"]=[dict(item["children"][0],code="facility")]
+    result=aggregation_evidence(item)
+    assert result["children_received"]==2
+    from decimal import Decimal
+    assert Decimal(result["child_sums_gwh_d"]["withdrawal_gwh_d"])==Decimal("694.30")
