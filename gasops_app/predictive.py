@@ -129,8 +129,36 @@ def _bayes(train,point,ar,multi):
     return out
 
 
-def evaluate(frame,external=(),horizon=1,reference=None):
+def _hdd_comparison(records):
+    """Paired retrospective ablation, not a significance or promotion test."""
+    actual=np.asarray([r["actual"] for r in records],dtype=float)
+    result={}
+    for label,with_key,without_key in (("ridge","multivariate","ridge_without_hdd"),
+                                        ("bayes","bayesian_multi","bayes_without_hdd")):
+        scores={}
+        for scenario,key in (("with_hdd",with_key),("without_hdd",without_key)):
+            pred=np.asarray([r[key] for r in records],dtype=float)
+            error=pred-actual
+            scores[scenario]={"mae":float(np.abs(error).mean()),
+                "rmse":float(np.sqrt(np.mean(error**2))),
+                "wape":float(100*np.abs(error).sum()/actual.sum()) if actual.sum()>0 else None}
+        delta={}
+        for metric in ("mae","rmse","wape"):
+            a,b=scores["with_hdd"][metric],scores["without_hdd"][metric]
+            delta[metric]=float(100*(a/b-1)) if a is not None and b is not None and b>0 else None
+        result[label]={**scores,"relative_change_pct":delta}
+    return {"method":"paired_hdd_ablation_v1","n":len(records),
+            "train_n_min":min(r["train_n"] for r in records),
+            "train_n_max":max(r["train_n"] for r in records),
+            "first_target":records[0]["target"],"last_target":records[-1]["target"],
+            "models":result,"operational_skill_verified":False}
+
+
+def evaluate(frame,external=(),horizon=1,reference=None,*,hdd_index=None):
     features,ar,multi,last,ref=origin_frame(frame,external,horizon,reference)
+    if hdd_index is not None and (type(hdd_index) is not int or not 0<=hdd_index<len(external)):
+        raise ValueError("Indice covariata HDD non valido.")
+    without_hdd=[col for col in multi if col!=f"external_{hdd_index}"] if hdd_index is not None else None
     # Identical train and test samples for both Ridge models and weekly naive.
     columns=["actual","weekly",*multi]
     eligible=features.dropna(subset=columns)
@@ -150,6 +178,9 @@ def evaluate(frame,external=(),horizon=1,reference=None):
            "train_n":len(train),"actual":float(point["actual"].iloc[0]),"weekly":float(point["weekly"].iloc[0]),
            "autoregressive":_fit(train,point,ar),"multivariate":_fit(train,point,multi)}
         r.update(_bayes(train,point,ar,multi))
+        if without_hdd is not None:
+            r["ridge_without_hdd"]=_fit(train,point,without_hdd)
+            r["bayes_without_hdd"]=posterior_regression(train,point,without_hdd)["estimate"]
         records.append(r)
     if len(records)<MIN_TEST:
         raise ValueError(f"Solo {len(records)}/{HOLDOUT} date valutabili; servono almeno {MIN_TEST} e {MIN_TRAIN} coppie di training per origine. Riduci le variabili o amplia lo storico.")
@@ -177,7 +208,8 @@ def evaluate(frame,external=(),horizon=1,reference=None):
     return {"horizon":horizon,"last_observed":last.date().isoformat(),"reference":ref.date().isoformat(),
             "test_start":start.date().isoformat(),"test_end":end.date().isoformat(),"test_n":len(records),
             "scores":scores,"records":records,"forecast":forecast,
-            "features":[*SECTORS,*[c.name for c in external]],"external_lag":EXTERNAL_LAG,"gas_lag":GAS_LAG}
+            "features":[*SECTORS,*[c.name for c in external]],"external_lag":EXTERNAL_LAG,"gas_lag":GAS_LAG,
+            "hdd_comparison":_hdd_comparison(records) if without_hdd is not None else None}
 
 
 def series_from_rows(rows,day_key,value_key):
