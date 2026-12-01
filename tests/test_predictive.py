@@ -89,3 +89,14 @@ def test_predictive_page_real_archive_no_api():
     app.selectbox(key="predictive_horizon").set_value(7).run()
     assert not app.exception
     assert any("Parametri cambiati" in info.value for info in app.info)
+
+
+def test_srg_diagnostics_in_lab_only_on_request(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from gasops_app import operational_demand_forecast_page as forecast_page
+    calls=[]
+    monkeypatch.setattr(forecast_page,"panel",lambda store,now:calls.append(True))
+    app=AppTest.from_string("from gasops_app.predictive_page import panel\npanel()",default_timeout=30).run()
+    assert not app.exception and not calls
+    app.checkbox(key="predictive_srg_readout").check().run()
+    assert not app.exception and calls==[True]
