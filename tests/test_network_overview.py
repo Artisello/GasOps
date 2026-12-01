@@ -421,3 +421,14 @@ def test_overview_renders_market_kpis_before_map(monkeypatch,tmp_path):
     assert not app.exception
     assert calls==["metrics","map"]
     assert not any(c.value.startswith("Riferimenti: ") for c in app.caption)
+
+
+def test_overview_does_not_render_or_compute_srg_forecast(monkeypatch,tmp_path):
+    offline(monkeypatch,tmp_path)
+    from gasops_app import operational_demand_forecast_page as forecast_page
+    def forbidden(*args,**kwargs):pytest.fail("SRG forecast must not be evaluated in Panoramica")
+    monkeypatch.setattr(forecast_page,"panel",forbidden)
+    monkeypatch.setattr(forecast_page,"current_report",forbidden)
+    app=AppTest.from_string("from gasops_app.italian_network_page import panel\npanel(mode='overview')",default_timeout=30).run()
+    assert not app.exception and app.get("deck_gl_json_chart")
+    assert not any("Previsione fabbisogno gas" in x.value for x in app.subheader)
