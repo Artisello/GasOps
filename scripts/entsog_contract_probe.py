@@ -2,6 +2,7 @@
 import argparse
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import time
@@ -66,7 +67,53 @@ def interruption_cases(day):
     ]
 
 
-def summarize(body, endpoint):
+def bulk_flow_cases(day):
+    """Opt-in: 16 directions, split into two 8-point, 14-day scopes."""
+    groups=(
+        ("ITP-00008entry","ITP-00008exit","ITP-00040entry","ITP-00040exit",
+         "ITP-00049entry","ITP-00049exit","ITP-00074entry","ITP-00093entry"),
+        ("ITP-00136entry","ITP-00136exit","ITP-00278exit","LNG-00004entry",
+         "LNG-00015entry","LNG-00019entry","LNG-00069entry","LNG-00082entry"),
+    )
+    return [(f"bulk_flow_{i+1}","operationaldatas",
+             {"pointDirection":",".join("IT-TSO-0001"+p for p in points),
+              "from":str(day-timedelta(days=13)),"to":str(day),"indicator":"Physical Flow",
+              "periodType":"day","timeZone":"CET","limit":500,"offset":0})
+            for i,points in enumerate(groups)]
+
+
+def bulk_coverage(rows,params):
+    """Count numeric candidates, never infer revision completeness."""
+    first,last=map(date.fromisoformat,(params["from"],params["to"]))
+    points=set(params["pointDirection"].split(","))
+    zone=ZoneInfo("Europe/Rome")
+    values={}
+    for r in rows:
+        try:
+            point="".join(str(r[k]) for k in ("operatorKey","pointKey","directionKey"))
+            start=datetime.fromisoformat(r["periodFrom"])
+            stop=datetime.fromisoformat(r["periodTo"])
+            if start.utcoffset() is None or stop.utcoffset() is None:continue
+            local=start.astimezone(zone)
+            day=local.date()
+            expected_start=datetime.combine(day,datetime.min.time(),zone)+timedelta(hours=6)
+            expected_stop=datetime.combine(day+timedelta(days=1),datetime.min.time(),zone)+timedelta(hours=6)
+            if (point not in points or not first<=day<=last or start!=expected_start or stop!=expected_stop
+                or r["indicator"]!="Physical Flow" or r["periodType"].lower()!="day"
+                or r["unit"].lower()!="kwh/d" or str(r.get("isNA")).lower() in ("true","1")):continue
+            number=Decimal(str(r["value"]))
+            if not number.is_finite() or number<0:continue
+            values.setdefault((point,day),set()).add(number)
+        except (KeyError,ValueError,TypeError,AttributeError,InvalidOperation):
+            continue
+    return {"expected":len(points)*((last-first).days+1),
+            "numeric_candidates":sum(len(v)==1 for v in values.values()),
+            "conflicting_cells":sum(len(v)>1 for v in values.values()),
+            "point_counts":{p:sum(k[0]==p and len(v)==1 for k,v in values.items()) for p in sorted(points)},
+            "qualified":False}
+
+
+def summarize(body, endpoint, params=None):
     result = {"sha256": sha256(body).hexdigest(), "bytes": len(body)}
     try:
         payload = json.loads(body.decode("utf-8-sig"))
@@ -87,6 +134,8 @@ def summarize(body, endpoint):
         return {**result, "schema": "no_recognized_array"}
     result["schema"] = "records"
     result["received"] = len(rows)
+    if params and endpoint=="operationaldatas" and params.get("indicator")=="Physical Flow" and "," in params.get("pointDirection",""):
+        result["bulk_coverage"]=bulk_coverage(rows,params)
     # A bounded projection of public operational fields, not arbitrary provider text.
     if endpoint in ("operationaldatas","interruptions"):
         fields=FIELDS+("id","interruptionType","capacityType","restorationInformation") if endpoint=="interruptions" else FIELDS
@@ -110,7 +159,7 @@ def probe(label, endpoint, params, *, timeout=20):
             body = response.read(MAX_BYTES+1)
             if len(body)>MAX_BYTES:
                 return {**result, "schema": "response_too_large"}
-            return {**result, **summarize(body, endpoint)}
+            return {**result, **summarize(body, endpoint, params)}
     except HTTPError as exc:
         # Keep status and a digest/shape of public error bodies, not arbitrary messages.
         info={**result, "http_status": exc.code,
@@ -146,7 +195,7 @@ def main():
         parser.error("Choose a gas day at least one day before the last closed day.")
     selected=cases(day)
     if args.case:
-        selected+=programme_cases(day)+interruption_cases(day)
+        selected+=programme_cases(day)+interruption_cases(day)+bulk_flow_cases(day)
         names=set(args.case)
         if names-{label for label,_,_ in selected}:parser.error("Unknown case name.")
         selected=[case for case in selected if case[0] in names]
@@ -156,7 +205,7 @@ def main():
     for label, endpoint, params in selected:
         item=probe(label,endpoint,params,timeout=args.timeout)
         results[label]=item
-        print(label, item.get("http_status"),item.get("received"),item.get("meta"),flush=True)
+        print(label, item.get("http_status"),item.get("received"),item.get("meta"),item.get("bulk_coverage"),flush=True)
         transport_streak=transport_streak+1 if item.get("transport_error") else 0
         if item.get("http_status") in STOP_HTTP or item.get("retry_after_present"):
             stopped="provider_pause"
