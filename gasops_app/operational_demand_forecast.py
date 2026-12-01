@@ -48,14 +48,14 @@ def cached_bundle(store,now):
     except SourceUnavailable:return None
 
 
-def history(bundle,now):
+def history(bundle,now,*,usable=None):
     if (bundle is None or bundle.origin.name!="ENTSOG · aggregati di prelievo SRG"
         or bundle.origin.archive or bundle.origin.kind not in (Kind.LIVE,Kind.HISTORICAL)
         or bundle.origin.grain!="daily" or bundle.origin.retrieved_at>now):
         return None
     end=pd.Timestamp(closed_gas_day(now))
     calendar=pd.date_range(end-timedelta(days=WINDOW-1),end)
-    values=inspect(bundle,now).usable.reindex(calendar)
+    values=(inspect(bundle,now).usable if usable is None else usable).reindex(calendar)
     sectors=["distribution_gwh","industry_gwh","power_gwh"]
     complete=values[sectors].notna().all(axis=1)
     total=values[sectors].sum(axis=1,min_count=3)

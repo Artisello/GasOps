@@ -292,3 +292,39 @@ def test_expired_provider_pause_is_not_presented_as_active(monkeypatch,tmp_path)
     assert r["provider_pause"]==old.isoformat()
     assert not r["provider_pause_active"]
     assert r["provider_retry_at"]==(old+timedelta(minutes=30)).isoformat()
+
+
+def test_lab_reads_shared_multiyear_cache_without_session_or_network(tmp_path,monkeypatch):
+    from gasops_app.predictive_page import srg_study_data
+    store=Store(tmp_path/"history.sqlite3")
+    seed_month(store,date(2024,1,1),date(2024,1,31))
+    seed_month(store,date(2026,11,1),date(2026,11,30))
+    monkeypatch.setattr(entsog,"retrieve",lambda *a,**kw:pytest.fail("Unexpected network request"))
+    bundle,frame=srg_study_data(store,NOW)
+    series,_=f.history(bundle,NOW)
+    assert len(frame)==f.WINDOW
+    assert frame["demand_gwh"].notna().sum()==61
+    assert frame["demand_gwh"].equals(series)
+    assert frame.loc["2024-01-01","power_gwh"]==100
+    assert frame.loc["2025-01-01"].isna().all()
+
+
+def test_lab_masks_all_sectors_on_incomplete_day(tmp_path):
+    from gasops_app.predictive_page import srg_study_data
+    store=Store(tmp_path/"history.sqlite3")
+    first,last=date(2026,11,1),date(2026,11,30)
+    seed_month(store,first,last)
+    key=entsog.monthly_key(first)
+    stamp,raw=store.cached(key)
+    payload=json.loads(raw)
+    payload["operationalData"].pop()
+    payload["meta"].update(count=89,total=89)
+    store.cache(key,stamp,json.dumps(payload))
+    _,frame=srg_study_data(store,NOW)
+    assert frame["demand_gwh"].notna().sum()==29
+    assert frame.loc["2026-11-30",["demand_gwh",*entsog.FIELDS]].isna().all()
+
+
+def test_lab_has_no_synthetic_fallback_when_cache_empty(tmp_path):
+    from gasops_app.predictive_page import srg_study_data
+    assert srg_study_data(Store(tmp_path/"history.sqlite3"),NOW)==(None,None)
