@@ -87,7 +87,11 @@ def test_new_edition_not_used_before_publication():
     from gasops_app.physical_source_review import national_reference
     earlier=date(2026,6,1)
     _,end=gas_day_bounds(earlier)
-    assert national_reference(earlier,end+timedelta(days=1))["state"]=="edition_not_verified_as_of"
+    result=national_reference(earlier,end+timedelta(days=1))
+    assert result["period"]=="2026-02"
+    assert result["values"]["IT"]=="218708141"
+    assert result["published_date"]=="2026-05-22"
+    assert not result["national_daily_qualified"]
 
 
 def test_monthly_reference_never_selects_incomplete_month_or_open_day():
@@ -99,3 +103,30 @@ def test_monthly_reference_never_selects_incomplete_month_or_open_day():
 def test_provisional_srg_does_not_pass_documentary_readiness():
     c=candidate();c["rows"][0]["publication_class"]="provisional"
     assert not review({CANDIDATE:c},DAY,NOW)["srg_perimeter_check_ready"]
+
+
+@pytest.mark.parametrize("as_of,period,source,total",[
+    (date(2026,4,26),None,None,None),
+    (date(2026,4,28),"2025-12","mase_unmig_report_2025",None),
+    (date(2026,5,23),"2026-02","mase_unmig_report_2026_feb","218708141"),
+    (date(2026,7,14),"2026-03","mase_unmig_report_2026_mar","237191211"),
+])
+def test_mase_reference_is_vintage_aware(as_of,period,source,total):
+    from gasops_app.mase_archive import monthly_reference_rows
+    rows=monthly_reference_rows(as_of,as_of)
+    if period is None:
+        assert not rows
+        return
+    assert len(rows)==3
+    assert {r["period"] for r in rows}=={period}
+    assert {r["source_id"] for r in rows}=={source}
+    if total is not None:
+        assert next(r["value"] for r in rows if r["geography"]=="IT")==total
+
+
+def test_mase_monthly_reference_keeps_latest_revision_without_using_selected_month():
+    from gasops_app.mase_archive import monthly_reference_rows
+    rows=monthly_reference_rows(date(2026,3,15),date(2026,11,30))
+    assert {r["period"] for r in rows}=={"2026-02"}
+    assert {r["source_id"] for r in rows}=={"mase_unmig_report_2026_mar"}
+    assert next(r["value"] for r in rows if r["geography"]=="IT")=="219274031"
