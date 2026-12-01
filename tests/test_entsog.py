@@ -70,7 +70,9 @@ def test_request_uses_documented_point_keys_and_bounded_window(monkeypatch):
     assert calls[0]["params"]["pointDirection"] == (
         "IT-TSO-0001DIS-00005exit,IT-TSO-0001FNC-00006exit,IT-TSO-0001FNC-00005exit")
     assert calls[0]["params"]["to"]=="2026-11-17"
-    assert calls[0]["timeout"]==(5,20)
+    # Hosted live evidence: narrow ENTSOG requests took 29–36 seconds.
+    assert all(call["timeout"]==(5,65) for call in calls)
+    assert all(call["attempts"]==1 for call in calls)
     assert calls[0]["diagnostics"] is True
 
 
