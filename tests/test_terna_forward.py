@@ -363,3 +363,33 @@ def test_next_civil_probe_stops_on_auth_or_quota_error(monkeypatch,status):
     assert calls==[f.LOAD] and not previews
     assert report["services"]["Load Forecast"]["http_status"]==status
     assert report["services"]["Wind Production Forecast"]["outcome"]=="deferred"
+
+
+def test_quarter_hour_response_cannot_downgrade_sparse_next_day():
+    p=civil_load(days=3)
+    p["forecast_load"]=[r for r in p["forecast_load"] if
+        r["reference_date"][:10]==str(DAY) or r["reference_date"][14:16]=="00"]
+    ev={}
+    assert parse(p,"load",DAY,DAY+timedelta(days=1),NOW,evidence=ev)==[]
+    assert ev["response_minutes"]==15
+    assert ev["days"][1]["expected_slots_per_zone"]==96
+    assert set(ev["days"][1]["valid_slots_by_zone"].values())=={24}
+    assert ev["days"][1]["coverage_state"]=="partial"
+
+
+def test_empty_msd1_array_is_no_observation_not_invalid_schema():
+    from gasops_app.public_data import SourceSchemaError
+    ev={}
+    with pytest.raises(SourceSchemaError) as err:
+        parse({"result":{"status":"Completed"},"forecast_load":[]},"load",DAY,DAY,NOW,evidence=ev)
+    assert err.value.diagnostic_code=="no_observation"
+    assert ev["availability"]=="no_rows_returned"
+    assert ev["schema"]=="empty_array"
+
+
+def test_empty_day_retains_quarter_hour_response_denominator():
+    ev={}
+    assert parse(civil_load(),"load",DAY,DAY+timedelta(days=1),NOW,evidence=ev)==[]
+    assert ev["days"][0]["coverage_state"]=="missing_next_civil_tail"
+    assert ev["days"][1]["coverage_state"]=="not_returned"
+    assert ev["days"][1]["expected_slots_per_zone"]==96

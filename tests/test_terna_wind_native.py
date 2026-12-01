@@ -266,3 +266,40 @@ def test_native_civil_preview_is_partial_not_missing_schema(monkeypatch):
     assert record["outcome"]=="partial" and record["http_status"]==200
     assert record["reason_code"]=="no_observation"
     assert record["civil_preview_available"] and preview["rows"][0]["wind_gwh"]==16.8
+
+
+def test_native_wind_gas_day_coverage_and_sample_unit_evidence():
+    rows=fixture()
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES,reference=reference_csv(rows))
+    gas=report["gas_days"][0]
+    assert gas["expected_slots_per_zone"]==96
+    assert set(gas["valid_slots_by_zone"].values())=={72}
+    assert set(gas["next_civil_day_valid_by_zone"].values())=={0}
+    assert gas["coverage_state"]=="missing_next_civil_tail"
+    assert gas["comparable_slots"]==gas["exact_national_sum_matches"]==72
+    assert report["empirical_unit_evidence"]=={"unit":"MW","civil_day":str(DAY),
+        "basis":"exact_match_operator_reference","provider_certified":False}
+    assert not gas["operational_eligible"] and not report["issue_timestamp_verified"]
+
+
+def test_native_complete_same_response_grid_remains_unqualified():
+    rows=fixture()+fixture(DAY+timedelta(days=1))
+    for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+    report=n.inspect(rows,DAY,DAY,NOW,f.ZONES)
+    gas=report["gas_days"][0]
+    assert gas["coverage_state"]=="complete"
+    assert gas["seven_zone_grid_complete"] and gas["national_grid_complete"]
+    assert gas["comparable_slots"]==gas["exact_national_sum_matches"]==96
+    assert "empirical_unit_evidence" not in report
+    assert not gas["operational_eligible"] and not report["operational_eligible"]
+
+
+@pytest.mark.parametrize("day,expected,tail",[(date(2026,10,24),100,28),(date(2026,3,28),92,20)])
+def test_native_gas_day_dst_denominator(day,expected,tail):
+    report=n.inspect(fixture(day),day,day,NOW,f.ZONES)
+    gas=report["gas_days"][0]
+    assert gas["expected_slots_per_zone"]==expected
+    assert gas["next_civil_day_slots_per_zone"]==tail
+    assert gas["coverage_state"]=="missing_next_civil_tail"
+    assert not gas["operational_eligible"]

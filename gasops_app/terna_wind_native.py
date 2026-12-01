@@ -175,10 +175,41 @@ def inspect(rows,first,last,acquired,zones,*,reference=None,civil_preview=None):
             "national_grid_complete":counts["NATIONAL"]==n,"comparable_slots":len(comparable),
             "exact_national_sum_matches":exact,
             "distinct_publication_labels":len({publication_labels[t,z] for t in slots for z in required|{"NATIONAL"} if (t,z) in publication_labels})})
+    # Inspect the operational gas-day grid separately from the civil
+    # preview. All counts come from the same response, never from a splice.
+    gas_days=[]
+    for i in range((last-first).days+1):
+        day=first+timedelta(days=i)
+        a=datetime.combine(day,time(6),ROME).astimezone(timezone.utc)
+        b=datetime.combine(day+timedelta(days=1),time(6),ROME).astimezone(timezone.utc)
+        n=int((b-a).total_seconds()/900)
+        slots=[a+timedelta(minutes=15*j) for j in range(n)]
+        head=[t for t in slots if t.astimezone(ROME).date()==day]
+        tail=[t for t in slots if t.astimezone(ROME).date()!=day]
+        labels=sorted(required|{"NATIONAL"})
+        counts={z:sum((t,z) in values for t in slots) for z in labels}
+        head_counts={z:sum((t,z) in values for t in head) for z in labels}
+        tail_counts={z:sum((t,z) in values for t in tail) for z in labels}
+        comparable=[t for t in slots if all((t,z) in values for z in labels)]
+        exact=sum(sum((values[t,z] for z in required),Decimal(0))==values[t,"NATIONAL"] for t in comparable)
+        grid_complete=all(counts[z]==n for z in required)
+        national_complete=counts["NATIONAL"]==n
+        coverage=("not_returned" if not any(counts.values()) else
+                  "complete" if grid_complete else
+                  "missing_next_civil_tail" if all(head_counts[z]==len(head) for z in required)
+                    and not any(tail_counts[z] for z in required) else "partial")
+        gas_days.append({"day":str(day),"minutes":15,"expected_slots_per_zone":n,
+            "valid_slots_by_zone":counts,"same_civil_day_slots_per_zone":len(head),
+            "next_civil_day_slots_per_zone":len(tail),"same_civil_day_valid_by_zone":head_counts,
+            "next_civil_day_valid_by_zone":tail_counts,"seven_zone_grid_complete":grid_complete,
+            "national_grid_complete":national_complete,"comparable_slots":len(comparable),
+            "exact_national_sum_matches":exact,"coverage_state":coverage,
+            "operational_eligible":False})
     report={"schema":"native_forecast_2026_11","received":len(rows),"publication_formats":pub_formats,
             "rejected_by_reason":rejected,"reference_format_counts":formats,"duplicate_slots":len(conflicts),"civil_days":days,
             "publication_chronology":chronology,
             "publication_local_timezone_hypothesis":"Europe/Rome",
+            "gas_days":gas_days,
             "quantity_unit":"unverified","issue_timestamp_verified":False,
             "operational_eligible":False,"national_label_summed_into_zones":False}
 
@@ -186,6 +217,9 @@ def inspect(rows,first,last,acquired,zones,*,reference=None,civil_preview=None):
     if reference is not None:
         try:
             report["mw_reference_comparison"]=compare_reference(reference,values,first,last,zones)
+            if report["mw_reference_comparison"]["outcome"]=="exact_match":
+                report["empirical_unit_evidence"]={"unit":"MW","civil_day":report["mw_reference_comparison"]["civil_day"],
+                    "basis":"exact_match_operator_reference","provider_certified":False}
         except (ValueError,TypeError,KeyError,ArithmeticError,csv.Error,UnicodeError):
             report["mw_reference_comparison"]={"outcome":"invalid_reference","operational_eligible":False}
     if civil_preview is not None and not rejected and not conflicts:
