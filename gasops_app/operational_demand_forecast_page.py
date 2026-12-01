@@ -145,6 +145,11 @@ def panel(store,now):
         st.caption("Recupero mensile SRG · "+str(len(attempts))+" mesi tentati · ultimo lotto: "+
                    str(recovery["last_batch"] or "non registrato")+".")
         st.caption("Copertura mensile e ultimi tentativi dettagliati nell’export JSON.")
+        replay=report.get("replay_history",{})
+        if replay.get("calibration_first"):
+            st.caption("Archivio errori fuori dal training · "+replay["calibration_first"]+" — "+
+                replay["calibration_last_target"]+" · "+str(report["calibration_paths"])+" percorsi prima del filtro stagionale · "+
+                str(replay["calibration_nonoverlapping_paths"])+" finestre non sovrapposte.")
         conditioning=risk.get("conditioning",{})
         if conditioning:
             method=("Calendario stagionale ±45 giorni" if conditioning["method"]=="seasonal_calendar"
