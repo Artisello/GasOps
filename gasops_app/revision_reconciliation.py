@@ -42,16 +42,26 @@ def _edition(value,status,published,acquired,source_id,quality,source_url):
             "source_id":str(source_id),"quality":quality,"source_url":source_url}
 
 
-def _cell(copies,b,indicator,day):
+def _cell(copies,b,indicator,day,*,documentary=False):
     """Tied acquisitions must agree including absence and publication identity."""
     start,stop=gas_day_bounds(day)
     results=[]
     blockers=scope_blockers(copies,day,(indicator,))
     if blockers:
-        return None,("edizione_ambigua" if "tied_copy_conflict" in blockers else "copia_parziale_o_fallita")
+        # Only known pagination/bulk limitations may be bypassed, for
+        # documentary positive evidence alone. Never infer absence.
+        allowed={"pagination_unverified","bulk_flow_only"}
+        if not documentary or not set(blockers)<=allowed:
+            return None,("edizione_ambigua" if "tied_copy_conflict" in blockers else "copia_parziale_o_fallita")
+        from .temporal_provenance import record_vintage_valid
+        if any(s.failed or not record_vintage_valid(s) or len(page_times(s))!=1
+               or ("bulk_flow_only" in getattr(s,"partial_reasons",()) and indicator!="Physical Flow")
+               for s in copies):
+            return None,"copia_parziale_o_fallita"
     for copy in copies:
         candidates=[o for o in copy.records if o.indicator==indicator and o.period_from<stop and o.period_to>start]
         if not candidates:
+            if documentary:return None,"cella_non_restituita"
             results.append(None);continue
         cells=[]
         for o in candidates:
@@ -167,6 +177,37 @@ def _lineage(editions,times,b,indicator,day):
             "complete_history":False}
 
 
+def _documentary(editions,times,b,indicator,day,failed):
+    result={"available":False,"reason":"seconda_edizione_mancante","state":"unknown",
+            "before":None,"after":None,"delta_gwh_d":None,"delta_pct":None,
+            "publication_confirmed":False,"revision_scope_verified":False}
+    if failed:return {**result,"reason":"aggiornamento_fallito"}
+    # A flow-only edition is not an acquisition of a programme. Preserve
+    # chronology of actual detailed editions; never skip a failed relevant copy.
+    if indicator!="Physical Flow":
+        editions={t:[s for s in editions[t] if getattr(s,"acquisition_mode","")!="bulk_flow_documentary"]
+                  for t in times}
+        times=[t for t in times if editions[t]]
+    if not times:return result
+    after,issue=_cell(editions[times[0]],b,indicator,day,documentary=True)
+    if issue or after is None:return {**result,"reason":issue or "cella_non_restituita"}
+    result["after"]=after
+    if len(times)>=2:
+        if any(edition_end(s)>=times[0] for s in editions[times[1]]):
+            return {**result,"reason":"finestre_acquisizione_sovrapposte"}
+        before,issue=_cell(editions[times[1]],b,indicator,day,documentary=True)
+        basis="retained_copies"
+    else:
+        before,issue=_source_previous(editions[times[0]],b,indicator,day,after)
+        basis="source_revisions"
+    if issue or before is None:return {**result,"reason":issue or "cella_non_restituita"}
+    state,reason,delta=_compare(before,after)
+    return {**result,"available":True,"state":state,"reason":reason,"basis":basis,
+            "before":before,"delta_gwh_d":delta,
+            "delta_pct":str(100*Decimal(delta)/Decimal(before["value"])) if delta is not None and Decimal(before["value"])>0 else None,
+            "flags":["documentary_only","revision_scope_unverified"]}
+
+
 def reconcile(network,snapshots,day,now,*,failures=()):
     if now.utcoffset() is None:raise ValueError("Timestamp con fuso richiesto")
     start,stop=gas_day_bounds(day)
@@ -189,6 +230,8 @@ def reconcile(network,snapshots,day,now,*,failures=()):
                  "absolute_gwh_d":None,"absolute_pct":None,"materiality":"not_assessed",
                  "lineage":None}
             rows.append(row)
+            row["documentary"]=(_documentary(editions,times,b,indicator,day,b.point_direction in failures)
+                                if stop<=now else None)
             if stop>now:row["reason"]="giorno_non_concluso";continue
             if not times:row["reason"]="copia_mancante";continue
             if len(times)>=2:row["lineage"]=_lineage(editions,times,b,indicator,day)
@@ -224,4 +267,8 @@ def reconcile(network,snapshots,day,now,*,failures=()):
             "lineage_summary":{"older_conflict_rows":sum(bool((r["lineage"] or {}).get("older_conflicts")) for r in rows),
                                "older_change_rows":sum(bool((r["lineage"] or {}).get("older_changes")) for r in rows),
                                "max_acquisitions_per_cell":MAX_LINEAGE_ACQUISITIONS},
+            "documentary_summary":{"available":sum(bool((r["documentary"] or {}).get("available")) for r in rows if r["state"]=="unknown"),
+                "changes":sum((r["documentary"] or {}).get("state") in ("value_changed","status_changed") for r in rows if r["state"]=="unknown"),
+                "conflicts":sum((r["documentary"] or {}).get("state")=="conflict" for r in rows if r["state"]=="unknown"),
+                "qualification_changed":False},
             "complete_revision_history":False}
