@@ -22,6 +22,9 @@ ANNUAL_MIN_OBS=650
 ANNUAL_BACKTEST_DAYS=730
 ANNUAL_SELECTION_DAYS=90
 ANNUAL="Seasonal regression"
+ADAPTIVE="Seasonal regression · recent level"
+LEVEL_DAYS=7
+LEVEL_WEIGHT=.5
 HORIZON=7
 MIN_TRAIN=14
 MIN_SELECTION=14
@@ -116,10 +119,41 @@ def _annual_ready(train,*,historical=False):
 
 
 def _models(train):
-    return (BASELINE,ANNUAL) if _annual_ready(train) else (BASELINE,CHALLENGER)
+    return (BASELINE,ANNUAL,ADAPTIVE) if _annual_ready(train) else (BASELINE,CHALLENGER)
+
+
+def _annual_pair(train,dates):
+    """Reuse one annual regression fit, with a fixed recent-level correction.
+
+    Only the last seven observed training days may enter the correction.
+    The fixed half-weight is not optimized on selection or calibration.
+    """
+    if not (_annual_ready(train) or _annual_ready(train,historical=True)):
+        missing=np.full(len(dates),np.nan)
+        return missing,missing.copy()
+    from .forecast import _baseline
+    recent=train.iloc[-LEVEL_DAYS:]
+    if len(recent)!=LEVEL_DAYS or not recent.notna().all():
+        ordinary=_baseline(train,dates,True,ANNUAL)
+        return ordinary,np.full(len(dates),np.nan)
+    combined=recent.index.append(dates)
+    values=_baseline(train,combined,True,ANNUAL)
+    ordinary=values[LEVEL_DAYS:]
+    correction=LEVEL_WEIGHT*float(np.mean(recent.to_numpy()-values[:LEVEL_DAYS]))
+    return ordinary,np.maximum(0,ordinary+correction)
+
+
+def _predictions(train,dates,models):
+    result={}
+    if ANNUAL in models and ADAPTIVE in models:
+        result[ANNUAL],result[ADAPTIVE]=_annual_pair(train,dates)
+    for model in models:
+        if model not in result:result[model]=_predict(train,dates,model)
+    return result
 
 
 def _predict(train,dates,model):
+    if model==ADAPTIVE:return _annual_pair(train,dates)[1]
     if model==ANNUAL:
         if not (_annual_ready(train) or _annual_ready(train,historical=True)):
             return np.full(len(dates),np.nan)
@@ -149,7 +183,7 @@ def _paths(series,models=None):
         train=series.iloc[:i]
         actual=series.iloc[i:i+HORIZON]
         if train.notna().sum()<MIN_TRAIN or not actual.notna().all():continue
-        predictions={m:_predict(train,actual.index,m) for m in models}
+        predictions=_predictions(train,actual.index,models)
         if not all(np.isfinite(p).all() for p in predictions.values()):continue
         result.append((actual.index[0],actual.to_numpy(),predictions))
     return result
@@ -168,6 +202,34 @@ def _score(rows,model):
             "mae_h7":float(np.abs(path_errors[:,-1]).mean()),
             "mae_path":float(np.abs(path_errors).mean()),
             "rmse_path":float(np.sqrt(np.mean(path_errors**2)))}
+
+
+def _select_model(selection,scores,candidates,models):
+    """Keep the original promotion thresholds and expose every rejection.
+
+    Prefer the established annual regression if eligible; try its recent
+    level variant only if the established candidate fails. Never select
+    using the separate calibration sample.
+    """
+    base=scores.get(BASELINE)
+    selected=BASELINE
+    decisions={}
+    for model in models[1:]:
+        score=scores.get(model)
+        checks={"enough_paths":len(selection)>=MIN_SELECTION,
+                "positive_baseline_mae":bool(base and base["mae"]>0),
+                "finite_final_path":bool(np.isfinite(candidates[model]).all())}
+        for key,metric,factor in (("mae_gain_5pct","mae",.95),("rmse_no_worse","rmse",1.),
+                                  ("mae_path_no_worse","mae_path",1.),("rmse_path_no_worse","rmse_path",1.)):
+            checks[key]=bool(base and score and score[metric]<=factor*base[metric])
+        eligible=all(checks.values())
+        decisions[model]={"eligible":eligible,"checks":checks,
+                          "failed_checks":[k for k,v in checks.items() if not v]}
+        if selected==BASELINE and eligible:selected=model
+    return selected,{"policy":"ordered_challengers_same_purged_selection_v1",
+                     "selected":selected,"candidates":decisions,
+                     "recent_level_days":LEVEL_DAYS if ADAPTIVE in models else None,
+                     "recent_level_weight":LEVEL_WEIGHT if ADAPTIVE in models else None}
 
 
 def _nonoverlap(rows):
@@ -367,8 +429,7 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     series=series.loc[series.first_valid_index():last]
     dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
     models=_models(series)
-    challenger=models[1]
-    candidates={m:_predict(series,dates,m) for m in models}
+    candidates=_predictions(series,dates,models)
     if not np.isfinite(candidates[BASELINE]).all():
         return {**report,"reason":"Settimana di riferimento incompleta; nessuna imputazione."}
     # For annual models, freeze selection on the first 90 calendar days
@@ -385,18 +446,12 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     selection=[r for r in paths if r[0]+timedelta(days=HORIZON-1)<split]
     calibration=[r for r in paths if r[0]>=split]
     scores={m:_score(selection,m) for m in candidates}
-    selected=BASELINE
-    if len(selection)>=MIN_SELECTION and scores[BASELINE]["mae"]>0 and (
-        scores[challenger]["mae"]<=.95*scores[BASELINE]["mae"] and
-        scores[challenger]["rmse"]<=scores[BASELINE]["rmse"] and
-        scores[challenger]["mae_path"]<=scores[BASELINE]["mae_path"] and
-        scores[challenger]["rmse_path"]<=scores[BASELINE]["rmse_path"] and
-        np.isfinite(candidates[challenger]).all()):
-        selected=challenger
+    selected,decision=_select_model(selection,scores,candidates,models)
     estimates=candidates[selected]
     if require_annual and len(selection)<MIN_SELECTION:
-        return {**report,"publication_state":"insufficient_selection","reason":"Storico presente, ma confronto cronologico insufficiente: previsione e rischio sospesi.","risk":{"available":False,"reason":"Selezione insufficiente."}}
-    train=series if selected==ANNUAL else series.iloc[-7 if selected==BASELINE else -28:]
+        return {**report,"selection_decision":decision,"selection_scores":scores,"selection_n":len(selection),
+                "publication_state":"insufficient_selection","reason":"Storico presente, ma confronto cronologico insufficiente: previsione e rischio sospesi.","risk":{"available":False,"reason":"Selezione insufficiente."}}
+    train=series if selected in (ANNUAL,ADAPTIVE) else series.iloc[-7 if selected==BASELINE else -28:]
     used=train.dropna()
     # Actual input span of the published point model, separate from the
     # broader data available for retrospective comparison and risk.
@@ -444,7 +499,7 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
                    "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
                   for d,v in series.tail(28).items()]
     return {**report,"available":True,"publication_state":"evaluated_reference" if selected==BASELINE else "evaluated_challenger","model":selected,"last_observed":last.date().isoformat(),
-            "selection_scores":scores,"selection_n":len(selection),
+            "selection_scores":scores,"selection_n":len(selection),"selection_decision":decision,
             "calibration_scores":{m:_score(calibration,m) for m in models},
             "calibration_start":split.date().isoformat(),
             "calibration_paths":len(calibration),
