@@ -130,8 +130,12 @@ def plan(store,saved,now,*,diagnostics=None):
         remaining=BATCH-len(selected)
         if remaining<=0:break
         retry_work=[(a,b) for _,_,a,b in sorted(retries[tier])]
-        selected+=fresh[tier][:remaining-1 if retry_work else remaining]
-        selected+=retry_work[:BATCH-len(selected)]
+        fresh_work=fresh[tier][:remaining-1 if retry_work else remaining]
+        retry_work=retry_work[:remaining-len(fresh_work)]
+        # Keep the same selected windows and tier priorities, but execute the
+        # reserved retry immediately after the first fresh probe. A two-error
+        # transient stop otherwise repeatedly prevents the last slot running.
+        selected+=fresh_work[:1]+retry_work[:1]+fresh_work[1:]+retry_work[1:]
     if diagnostics is not None:
         diagnostics.update(state="eligible" if selected else "retry_backoff" if waiting else "no_missing_closed_months",
             next_eligible_at=now.isoformat() if selected else min(waiting).isoformat() if waiting else None,
