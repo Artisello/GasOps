@@ -129,6 +129,10 @@ def test_multiyear_model_uses_existing_regression_and_full_input_span():
     assert r["risk"]["backtest"]["windows"]>=20
     assert not r["risk"]["backtest"]["validated"]
     assert r["selection_scores"][f.ANNUAL]["mae_path"]<r["selection_scores"][f.BASELINE]["mae_path"]
+    assert set(r["selection_scores"])=={f.BASELINE,f.ANNUAL,f.ADAPTIVE,f.AUTOREGRESSIVE}
+    assert all(v["n"]==r["selection_n"] for v in r["selection_scores"].values())
+    assert r["selection_decision"]["autoregressive_training"]["training_paths"]==f.WINDOW-13
+    assert r["selection_decision"]["autoregressive_exclusion"] is None
     json.dumps(r,allow_nan=False)
 
 
@@ -442,3 +446,59 @@ def test_annual_split_reserves_calibration_by_calendar_not_scores(span,expected)
     for v in seasons.values():
         for score in v["scores"].values():
             assert score is None if v["paths"]==0 else score["n"]==v["paths"]
+
+
+def test_direct_ridge_uses_only_complete_matured_input_target_pairs(monkeypatch):
+    from gasops_app import predictive
+    dates=pd.date_range("2024-01-01",periods=365)
+    train=pd.Series(np.arange(len(dates),dtype=float)+100,index=dates)
+    future=pd.date_range(dates[-1]+timedelta(days=1),periods=7)
+    captured={}
+    class Model:
+        def fit(self,x,y):
+            captured["x"]=x.copy()
+            captured["y"]=y.copy()
+            return self
+        def predict(self,x):
+            captured["point"]=x.copy()
+            return np.full((1,7),200.)
+    monkeypatch.setattr(predictive,"ridge_model",Model)
+    result,info=f._ridge_path(train,future)
+    assert np.all(result==200.)
+    assert info["training_paths"]==352 and info["training_days"]==365
+    np.testing.assert_array_equal(captured["x"][0,:7],train.iloc[:7])
+    np.testing.assert_array_equal(captured["y"][0],train.iloc[7:14])
+    np.testing.assert_array_equal(captured["y"][-1],train.iloc[-7:])
+    np.testing.assert_array_equal(captured["point"][0,:7],train.iloc[-7:])
+    assert info["training_last"]==dates[-1].date().isoformat()
+    # A missing historical day removes every overlapping pair without
+    # compressing the calendar or silently imputing the missing value.
+    train.iloc[100]=np.nan
+    _,info=f._ridge_path(train,future)
+    assert info["training_paths"]==338 and info["training_days"]==364
+    train.iloc[-1]=np.nan
+    prediction,_=f._ridge_path(train,future)
+    assert np.isnan(prediction).all()
+
+
+def test_direct_ridge_fits_seven_outputs_and_rejects_nonconsecutive_targets():
+    dates=pd.date_range("2024-01-01",periods=730)
+    values=1000+100*np.sin(np.arange(len(dates))*2*np.pi/7)
+    train=pd.Series(values,index=dates)
+    future=pd.date_range(dates[-1]+timedelta(days=1),periods=7)
+    first,info=f._ridge_path(train,future)
+    assert first.shape==(7,) and np.isfinite(first).all() and (first>=0).all()
+    assert info["training_paths"]==717
+    np.testing.assert_allclose(first,1000+100*np.sin(np.arange(730,737)*2*np.pi/7),atol=15)
+    bad=future+timedelta(days=1)
+    assert np.isnan(f._ridge_path(train,bad)[0]).all()
+    assert np.isnan(f._ridge_path(train.drop(dates[100]),future)[0]).all()
+
+
+def test_optional_direct_ridge_unavailable_does_not_remove_existing_models(monkeypatch):
+    monkeypatch.setattr(f,"_ridge_path",lambda *a:(np.full(7,np.nan),
+        {"training_paths":0,"minimum_paths":f.MIN_RIDGE_PATHS}))
+    r=f.build(seasonal_fixture(730),NOW,require_annual=True)
+    assert r["available"] and r["model"]==f.ANNUAL
+    assert f.AUTOREGRESSIVE not in r["selection_scores"]
+    assert r["selection_decision"]["autoregressive_exclusion"]=="insufficient_common_paths_or_final_fit"
