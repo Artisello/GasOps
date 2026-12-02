@@ -225,6 +225,69 @@ def test_concurrent_sessions_share_one_work_item(monkeypatch,tmp_path):
         job.result(timeout=4)
 
 
+def test_background_cache_continues_without_a_session_and_is_shared(monkeypatch,tmp_path):
+    store=Store(tmp_path/"shared.sqlite3")
+    started,release,repeated=Event(),Event(),Event()
+    calls=[]
+    def schedule(db,network,now,**options):
+        calls.append(options)
+        if len(calls)==1:
+            started.set()
+            release.wait(3)
+        db.cache("public-fixture",now.isoformat(),str(len(calls)))
+        if len(calls)>1:repeated.set()
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    monkeypatch.setattr(ops,"schedule",schedule)
+    monkeypatch.setattr(ops,"BACKGROUND_INTERVAL",.01)
+    worker=ops.start_background(store,api_key="fixture")
+    try:
+        assert started.wait(2)
+        reopened=Store(store.path)
+        assert ops.start_background(reopened,api_key="fixture",weather=True) is worker
+        assert ops.background_active(reopened)
+        assert reopened.cached("public-fixture") is None
+        release.set()
+        assert repeated.wait(2)
+        assert int(reopened.cached("public-fixture")[1])>=2
+        assert calls[-1]["weather"] and calls[-1]["maintain_current"]
+        assert calls[-1]["forecast_history"] and calls[-1]["include_current_iip"]
+    finally:
+        release.set()
+        worker.stop.set()
+        worker.thread.join(3)
+    assert not ops.background_active(store)
+
+
+def test_background_keeps_running_after_worker_failure(monkeypatch,tmp_path):
+    from concurrent.futures import Future
+    store=Store(tmp_path/"shared.sqlite3")
+    resumed=Event()
+    calls=[]
+    failed=Future()
+    failed.set_exception(RuntimeError("fixture"))
+    def schedule(*a,**kw):
+        calls.append(True)
+        if len(calls)==1:return failed
+        resumed.set()
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    monkeypatch.setattr(ops,"schedule",schedule)
+    monkeypatch.setattr(ops,"BACKGROUND_INTERVAL",.01)
+    worker=ops.start_background(store)
+    try:
+        assert resumed.wait(2)
+    finally:
+        worker.stop.set()
+        worker.thread.join(3)
+
+
+def test_background_stays_off_in_cache_only_context(tmp_path,monkeypatch):
+    store=Store(tmp_path/"offline.sqlite3")
+    monkeypatch.setattr(ops,"network_allowed",public_data.network_allowed)
+    with public_data.cached_only():
+        assert ops.start_background(store) is None
+    assert not ops.background_active(store)
+
+
 def test_slow_monthly_provider_does_not_delay_current_checkpoint(monkeypatch,tmp_path):
     from gasops_app import monthly_recovery
     store=Store(tmp_path/"shared.sqlite3")
@@ -830,6 +893,82 @@ def test_bulk_partial_retry_completes_and_later_omission_cannot_erase_valid_cell
     assert result["acquired"]==later
 
 
+def test_bulk_editions_survive_reopen_for_documentary_revision_comparison(provider):
+    from gasops_app import entsog_bulk
+    from gasops_app.revision_history import previous
+    from gasops_app.revision_reconciliation import reconcile
+
+    network,store,run=provider
+    group=entsog_bulk.groups(network)[0]
+    first=DAY-timedelta(days=13)
+    before=entsog_bulk.load_group(store,group,first,DAY,NOW)
+    later=NOW+timedelta(hours=1)
+    run.update(now=later,value=2_000_000)
+    after=entsog_bulk.load_group(store,group,first,DAY,later,refresh=True)
+    reopened=Store(store.path)
+    copies,diagnostic=previous(reopened,network,after["snapshots"],DAY,later)
+    assert len(copies)==len(group) and diagnostic["copies"]==len(group)
+    assert {s.acquired for s in copies}=={before["acquired"]}
+    report=reconcile(network,(*after["snapshots"],*copies),DAY,later)
+    rows=[r for r in report["rows"] if r["indicator"]=="Physical Flow" and r["point_direction"] in
+          {b.point_direction for b in group}]
+    assert len(rows)==len(group) and all(float(r["documentary"]["delta_gwh_d"])==1 for r in rows)
+    assert report["compared"]==0 and not report["complete_revision_history"]
+
+
+def test_bulk_indicators_share_normalized_point_data_and_original_capacity_period(provider,monkeypatch):
+    from gasops_app import entsog_bulk
+    from gasops_app.entsog_network import INDICATORS
+    from gasops_app.italian_network import PointIntelligenceIndex,merge_observations
+    network,store,run=provider
+    group=entsog_bulk.groups(network)[0]
+    calls=[]
+    def get(url,params,**kw):
+        calls.append(params)
+        assert params["from"]==params["to"]==str(DAY)
+        rows=[dict(flow(p,DAY,run["value"],run["now"]-timedelta(minutes=1)),indicator=name)
+              for p in params["pointDirection"].split(",") for name in INDICATORS]
+        for row in rows:
+            if row["indicator"]=="Firm Technical":
+                row["periodFrom"]=(NOW-timedelta(days=60)).isoformat()
+                row["periodTo"]=(gas_day_bounds(DAY)[0]+timedelta(hours=8)).isoformat()
+        return Response({"operationalData":rows,"meta":{"count":len(rows),"total":len(rows)+8,"offset":0}})
+    monkeypatch.setattr(public_data.requests,"get",get)
+    result=entsog_bulk.load_group(store,group,DAY,DAY,NOW,detailed=True)
+    assert len(calls)==1 and len(result["snapshots"])==8
+    assert all(len(s.records)==7 and s.partial for s in result["snapshots"])
+    context=source_context(network,(),{},NOW,store=Store(store.path),first=DAY,last=DAY)
+    intelligence=PointIntelligenceIndex(network,merge_observations(context["snapshots"]),context["snapshots"],NOW)
+    info=intelligence.point(group[0].infrastructure_id,DAY,direction=group[0].direction)
+    assert set(info["values"])==set(INDICATORS)-{"Firm Technical"}
+    assert info["utilization_pct"] is None
+    assert info["publications"]["Firm Technical"][0].period_from==NOW-timedelta(days=60)
+    assert entsog_bulk.load_group(store,group,DAY,DAY,NOW,detailed=True)["cached"]
+    assert len(calls)==1
+
+
+def test_bulk_indicators_preserve_explicit_na_and_reject_wrong_unit(provider,monkeypatch):
+    from gasops_app import entsog_bulk
+    network,store,run=provider
+    group=entsog_bulk.groups(network)[0]
+    units=["kWh/d"]
+    value=[1_000_000]
+    def get(url,params,**kw):
+        rows=[dict(flow(p,DAY,value[0],run["now"]-timedelta(minutes=1)),unit=units[0])
+              for p in params["pointDirection"].split(",")]
+        return Response({"operationalData":rows,"meta":{"count":len(rows),"total":len(rows),"offset":0}})
+    monkeypatch.setattr(public_data.requests,"get",get)
+    entsog_bulk.load_group(store,group,DAY,DAY,NOW,detailed=True)
+    value[0]=None
+    run["now"]=NOW+timedelta(minutes=1)
+    result=entsog_bulk.load_group(store,group,DAY,DAY,run["now"],detailed=True,refresh=True)
+    assert not result["failed"] and all(r.value is None and r.quality_status=="N/A" for s in result["snapshots"] for r in s.records)
+    units[0]="m3/d"
+    result=entsog_bulk.load_group(store,group,DAY,DAY,run["now"],detailed=True,refresh=True)
+    assert result["failed"] and result["cached"]
+    assert all(r.value is None for s in result["snapshots"] for r in s.records)
+
+
 def test_cold_network_bootstrap_precedes_srg_history_when_both_due(provider,monkeypatch):
     from gasops_app import entsog_bulk,srg_history
     network,store,run=provider
@@ -889,3 +1028,24 @@ def test_progress_renders_bulk_flow_and_wakes_after_pause(monkeypatch,tmp_path):
     ops.checkpoint(store,retry.isoformat(),bulk_flow_attempts={"group":{"numeric_cells":112}})
     fragments[-1]()
     assert len(reruns)==2
+
+
+def test_idle_page_observes_shared_cache_changes(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    from gasops_app import operational_progress as progress
+
+    store=Store(tmp_path/"shared.sqlite3")
+    fragments,reruns=[],[]
+    def fragment(**kwargs):
+        def capture(func):
+            fragments.append(func)
+            return func
+        return capture
+    monkeypatch.setattr(progress,"background_active",lambda _:True)
+    monkeypatch.setattr(progress,"st",SimpleNamespace(
+        fragment=fragment,caption=lambda _:None,rerun=lambda:reruns.append(True)))
+    progress.watch(store,None,{})
+    assert not reruns
+    ops.checkpoint(store,NOW.isoformat(),connections={"srg":{"valid":1}})
+    fragments[-1]()
+    assert reruns==[True]

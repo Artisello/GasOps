@@ -63,6 +63,11 @@ def state_export(status):
     return json.dumps(asdict(status),ensure_ascii=False,indent=2,default=plain,allow_nan=False)
 
 
+def capture_fields(status):
+    return {"snapshot_id":status.snapshot_id,"captured_at":status.captured_at.isoformat(),
+            "snapshot_scope":status.snapshot_scope}
+
+
 def source_acceptance_bundle(status):
     """Export the frozen snapshot and matching priorities in one read-only file."""
     snapshot=json.loads(state_export(status))

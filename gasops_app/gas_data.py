@@ -276,6 +276,7 @@ def cached_sources(store,network,now,first,last,*,inventory_platform=None,networ
         from .entsog_bulk import cached_snapshots
         bulk=cached_snapshots(store,network,first,last,now)
         snapshots.extend(bulk)
+        snapshots.extend(cached_snapshots(store,network,first,last,now,detailed=True))
         for key in bindings:
             audit[key]["bulk_flow_days"]=sorted({str(o.gas_day) for s in bulk if s.point_direction==key
                 for o in s.records if o.gas_day is not None and first<=o.gas_day<=last})
@@ -411,6 +412,7 @@ def entsog_cache_audit(context,network,journal,day,now,*,days=14):
     return {"version":1,"checked_at":now.isoformat(),"first":str(first),"last":str(last),
             "scope":"Bounded cache projection, not provider or revision certification",
             "bulk_flow_attempts":bulk_diagnostics(network,journal,day,now),
+            "bulk_indicator_attempts":bulk_diagnostics(network,journal,day,now,detailed=True),
             "limits":{"network_bytes":MAX_NETWORK_CACHE_BYTES,"point_bytes":MAX_NETWORK_POINT_BYTES,
                       "pages_per_point":MAX_NETWORK_PAGES_PER_POINT,"page_bytes":2_000_000},
             "points":rows,"expected":sum(r["expected_days"] for r in rows),
