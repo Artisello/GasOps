@@ -5,6 +5,8 @@ No supply, storage capacity, trading prices or official national coverage are in
 Live endpoint contract must be verified before claiming successful deployment.
 """
 from calendar import monthrange
+from copy import deepcopy
+from functools import lru_cache
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 import json
@@ -222,6 +224,23 @@ def monthly_key(first):
     return f"entsog-srg-three-v4-{first:%Y-%m}"
 
 
+# Retain only bounded, already validated public payloads in process memory.
+# The complete raw edition and its original date are the key, not just
+# a timestamp: same-stamp corrections and database replacement stay visible.
+@lru_cache(maxsize=96)
+def _parsed_cached_edition(raw,first,last,at):
+    return parse_month(json.loads(raw),first,last,at,cached=True,allow_partial=True)
+
+
+def _cached_edition(raw,first,last,at):
+    # Bound retained raw payloads (at most 24 MiB for 96 UTF-8 editions).
+    # Larger valid copies remain supported but are not retained in memory.
+    if len(raw.encode("utf-8"))>256*1024:
+        return parse_month(json.loads(raw),first,last,at,cached=True,allow_partial=True)
+    # Month contains mutable mappings; never expose the shared cached object.
+    return deepcopy(_parsed_cached_edition(raw,first,last,at))
+
+
 def cached_month(store,first,last,now):
     """Bounded raw monthly cache read with the original acquisition date."""
     try:
@@ -232,7 +251,7 @@ def cached_month(store,first,last,now):
         if at.utcoffset() is None or at>now:return None
         end=min(last,_last_completed(at))
         if end<first:return None
-        return parse_month(json.loads(raw),first,end,at,cached=True,allow_partial=True)
+        return _cached_edition(raw,first,end,at)
     except (ValueError,TypeError,KeyError,SourceUnavailable):return None
 
 
@@ -296,7 +315,7 @@ def cached_history_slices(store,first,last,now):
         try:
             at=datetime.fromisoformat(stamp)
             if at.utcoffset() is None or at>now or b>_last_completed(at):continue
-            copies.append((a,b,parse_month(json.loads(raw),a,b,at,cached=True,allow_partial=True)))
+            copies.append((a,b,_cached_edition(raw,a,b,at)))
         except (ValueError,TypeError,KeyError,SourceUnavailable):continue
     return copies
 
@@ -439,7 +458,7 @@ def cached_ranges(store, first, last, now, *, stratified=False):
             acquired = datetime.fromisoformat(at)
             if acquired.tzinfo is None or acquired>now:
                 continue
-            results.append((left,right,parse_month(json.loads(raw),left,right,acquired,cached=True,allow_partial=True)))
+            results.append((left,right,_cached_edition(raw,left,right,acquired)))
         except (ValueError,TypeError,KeyError):
             continue
     return results

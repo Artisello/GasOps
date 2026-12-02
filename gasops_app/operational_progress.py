@@ -1,4 +1,5 @@
 """Display progress and refresh the page when shared evidence becomes available."""
+from time import monotonic
 import streamlit as st
 
 from .freshness import timestamp
@@ -6,9 +7,14 @@ from .operational_acquisition import NAMES, journal
 from .visuals import local_time
 
 
+PARTIAL_RERUN_SECONDS=20
+
+
 def watch(store, job, connections, *, on_done=None):
     if job is None:
         return
+
+    rendered_at=monotonic()
 
     @st.fragment(run_every=4)
     def progress():
@@ -18,7 +24,8 @@ def watch(store, job, connections, *, on_done=None):
             if on_done:
                 on_done(job.result())
             st.rerun()
-        elif journal(store).get("connections",{}) != connections:
+        elif (monotonic()-rendered_at>=PARTIAL_RERUN_SECONDS
+              and journal(store).get("connections",{}) != connections):
             st.rerun()
         else:
             st.caption("Fonti in aggiornamento…")
