@@ -25,3 +25,11 @@ Restore into a *new* directory first; use the backup hash from the previous comm
 Check the manifest and open the restored DB in an isolated test deployment with networking disabled or credentials removed; compare source dates and quotas. To switch production, stop the app and point GASOPS_STATE_DIR to the new directory, retaining the original for rollback. Never overwrite an active SQLite file or copy its raw main file alone while a writer is running. The CLI never switches the active deployment. No automated backup schedule or public download.
 
 Offline tests cover committed WAL content, restart/reopen, quota preservation, hash mismatch, malformed schema, missing source, no consent, existing destination/sidecar, and IIP cache hydration with recorded failure. Production volume, backup location, access control, real restore and durability across cloud rebuild are not verified.
+
+## P0.55 — SRG cold start after reboot
+
+An empty or unreadable SRG bundle is not proof of database deletion: compare the previous export, journal and deployment storage. The existing bounded historical batch (at most six windows) now runs first on cold start, before ordinary ENTSOG network tasks, only when already eligible. With a readable SRG bundle the previous ordering remains unchanged. The same worker, cooldown, backoff and provider embargo remain in force; no new parallel requests.
+
+The forecast JSON adds `history_recovery.storage` (configured-directory flag, readable bundle, journal presence, explicitly unverified durability) and `history_recovery.ordinary_srg` (latest ordinary request and bounded failed-day evidence, not historical batch counts). No filesystem path, raw response or credential is exported in these fields. A cold report remains unavailable; no synthetic substitute is used.
+
+After deploy, download a report once the existing acquisition cycle has been evaluated. Compare the historical batch and ordinary request diagnostics separately. If a durable state directory is needed, provision a private locally mounted persistent volume as described above; setting an environment variable on ephemeral hosting is insufficient. A real reboot/restore drill with the original database is still required. No cloud storage or remote backup is provisioned by this change.

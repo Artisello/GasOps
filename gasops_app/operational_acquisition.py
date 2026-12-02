@@ -274,6 +274,21 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
     from .event_recovery import execute,provider_paused,throttle
+    # A cold/replaced store must not wait behind the entire visible network
+    # queue for its first forecast history. Move the already planned bounded
+    # batch forward only when there is no readable SRG bundle. No extra
+    # requests, parallel ENTSOG traffic or bypass of provider embargoes.
+    if history_work and not provider_paused(saved,"entsog",clock()):
+        from .operational_demand_forecast import cached_bundle
+        from .operational_snapshot import read_view
+        with read_view(store) as view:
+            cold=cached_bundle(view,now) is None
+        if cold:
+            from .srg_history import recover as recover_history
+            recover_history(store,history_work,clock=clock)
+            history_work=()
+            # Recovery checkpoints may include a fresh provider pause.
+            saved=journal(store)
     attempts = saved.setdefault("attempts", {})
     publication_attempts=saved.setdefault("publication_attempts",{})
     from .entsog_confirmation import sector_state,point_state

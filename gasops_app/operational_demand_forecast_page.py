@@ -1,5 +1,6 @@
 """On-demand SRG forecast and diagnostics; acquisition only on explicit request."""
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 import streamlit as st
@@ -33,6 +34,19 @@ def _computed(engine_revision,fingerprint,closed,acquired,failed,history_in_prog
     return {**build(_bundle,_now,require_annual=True,history_in_progress=history_in_progress),
             "engine_revision":engine_revision}
 
+def _ordinary_srg_diagnostics(saved):
+    """Bounded, safe journal evidence even before historical recovery starts."""
+    keys=("first","last","at","outcome","reason_code","http_status",
+          "observed_days","window_days","failure_streak","response_partial")
+    def fields(row):
+        return {key:row[key] for key in keys if key in row}
+    failures=saved.get("daily_request_failures",{}).get("srg",{})
+    recent=sorted(failures.items(),key=lambda item:(item[1].get("at",""),item[0]),reverse=True)
+    return {"latest_request":fields(saved.get("request_attempts",{}).get("srg",{})),
+            "failed_days_recorded":len(failures),
+            "recent_failed_days":[{"day":day,**fields(row)} for day,row in recent[:30]]}
+
+
 def current_report(store,now):
     """Same cache-only report and derived computation for forecast laboratory and assistant."""
     from .operational_acquisition import journal,acquisition_progress
@@ -63,6 +77,10 @@ def current_report(store,now):
             "slice_attempts":saved.get("srg_history_slice_attempts",{}),
             "batch":batch,"batch_active":active,
             "lane":lane,
+            "ordinary_srg":_ordinary_srg_diagnostics(saved),
+            "storage":{"state_directory_configured":bool(os.environ.get("GASOPS_STATE_DIR")),
+                       "durability":"unverified","readable_srg_bundle":bundle is not None,
+                       "acquisition_journal_present":bool(saved)},
             "provider_pause":saved.get("provider_throttle",{}).get("entsog"),
             "provider_pause_active":provider_paused(saved,"entsog",now),
             "provider_retry_at":retry.isoformat() if (retry:=provider_retry_at(saved,"entsog")) else None}}
@@ -137,6 +155,16 @@ def panel(store,now):
             st.caption(f"Lotto in corso: {batch.get('attempted',0)}/{batch.get('planned',0)} finestre tentate.")
         elif recovery.get("provider_pause_active"):
             st.caption("Recupero sospeso per rispettare la pausa del provider.")
+        elif recovery.get("lane",{}).get("state") in ("queued","running"):
+            lane=recovery["lane"]
+            st.caption(f"Coda ENTSOG complessiva: {lane.get('attempted',0)}/{lane.get('planned',0)} attività tentate; lotto storico SRG non attivo.")
+        latest=recovery["ordinary_srg"]["latest_request"]
+        if latest.get("outcome")=="failed":
+            reason=latest.get("reason_code") or "non classificato"
+            http=latest.get("http_status")
+            st.caption("Ultima richiesta SRG ordinaria: "+reason+(f" · HTTP {http}" if http else "")+".")
+        if not recovery["storage"]["readable_srg_bundle"]:
+            st.caption("Nessuna copia SRG leggibile nello store corrente. La persistenza tra reboot dipende dal volume del deployment; non è verificata.")
         st.caption("Il recupero continua attraverso lo scheduler esistente; nessun forecast o rischio pubblicato su uno storico insufficiente.")
         with st.expander("Copertura mensile SRG"):
             attempts=recovery.get("attempts",{})

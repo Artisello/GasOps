@@ -713,3 +713,65 @@ def test_engine_revision_changes_with_imported_forecast_source(tmp_path):
     assert len(first)==64 and page._engine_revision(tmp_path)==first
     (tmp_path/"forecast.py").write_text("# revised",encoding="utf-8")
     assert page._engine_revision(tmp_path)!=first
+
+@pytest.mark.parametrize("warm",[False,True])
+def test_cold_history_batch_precedes_ordinary_work_only_without_bundle(tmp_path,monkeypatch,warm):
+    store=Store(tmp_path/"history.sqlite3")
+    if warm:
+        seed_month(store,date(2026,10,1),date(2026,10,31))
+    history_work=h.plan(store,{},NOW)
+    day=ops.closed_gas_day(NOW)
+    ordinary=(("srg","srg",None,day,day,True),)
+    calls=[]
+    def recover(_store,work,**kw):
+        assert tuple(work)==history_work
+        calls.append("history")
+    def load(*a,**kw):
+        calls.append("ordinary")
+        raise entsog.SourceUnavailable("Fixture transport failure",code="timeout")
+    monkeypatch.setattr(h,"recover",recover)
+    monkeypatch.setattr(ops,"load_range",load)
+    ops.synchronize(store,None,ordinary,NOW,history_work=history_work,
+                    clock=lambda:NOW,pause=0)
+    assert calls==(["ordinary","history"] if warm else ["history","ordinary"])
+
+
+def test_cold_history_rate_limit_defers_ordinary_entsog(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    day=ops.closed_gas_day(NOW)
+    calls=[]
+    def load(*a,**kw):
+        calls.append("history")
+        return entsog.Month({}, {}, NOW-timedelta(days=1),True,True,valid_slots=3,
+                           refresh_reason_code="rate_limit",refresh_http_status=429,
+                           refresh_retry_after_seconds=3600)
+    monkeypatch.setattr(entsog,"load_history_month",load)
+    monkeypatch.setattr(ops,"load_range",lambda *a,**kw:pytest.fail("Provider embargo bypass"))
+    ops.synchronize(store,None,(("srg","srg",None,day,day,True),),NOW,
+                    history_work=work,clock=lambda:NOW,pause=0)
+    assert calls==["history"]
+    saved=ops.journal(store)
+    assert saved["srg_history_batch"]["stop_reason"]=="provider_pause"
+    assert h.provider_paused(saved,"entsog",NOW+timedelta(minutes=30))
+
+
+def test_cold_report_exposes_safe_ordinary_errors_and_durability(tmp_path,monkeypatch):
+    from gasops_app import operational_demand_forecast_page as page
+    store=Store(tmp_path/"history.sqlite3")
+    monkeypatch.setenv("GASOPS_STATE_DIR","/private/example")
+    day=str(ops.closed_gas_day(NOW))
+    row={"at":NOW.isoformat(),"outcome":"failed","reason_code":"http_error",
+         "http_status":502,"window_days":1,"private":"never export"}
+    ops.checkpoint(store,NOW.isoformat(),request_attempts={"srg":{"first":day,"last":day,**row}},
+                   daily_request_failures={"srg":{day:row}})
+    report=page.current_report(Store(store.path),NOW)
+    recovery=report["history_recovery"]
+    assert not report["available"] and not recovery["attempts"]
+    assert recovery["ordinary_srg"]["latest_request"]["http_status"]==502
+    assert recovery["ordinary_srg"]["recent_failed_days"][0]["day"]==day
+    assert recovery["ordinary_srg"]["failed_days_recorded"]==1
+    assert recovery["storage"]=={"state_directory_configured":True,"durability":"unverified",
+        "readable_srg_bundle":False,"acquisition_journal_present":True}
+    assert "never export" not in json.dumps(recovery) and "/private/example" not in json.dumps(recovery)
+
