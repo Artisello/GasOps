@@ -2,7 +2,7 @@
 import json
 import streamlit as st
 import plotly.graph_objects as go
-from .operational_demand_forecast import build,cached_bundle,ANNUAL
+from .operational_demand_forecast import build,cached_bundle,ANNUAL,ADAPTIVE
 from .visuals import chart_style,plot
 from .italiano import numero
 from .gas_calendar import closed_gas_day
@@ -136,7 +136,7 @@ def panel(store,now):
         return
     reference=report.get("reference_only",False) or report.get("publication_state")=="evaluated_reference"
     if reference:
-        st.warning("Il riferimento settimanale ha prevalso nel confronto cronologico: ripete la settimana precedente, non è una previsione stagionale validata.")
+        st.warning("Riferimento settimanale: nessun candidato stagionale ha superato tutti i criteri di promozione. Consulta il confronto nella sezione Qualità previsione e rischio domanda.")
     historical=report["history"];points=report["points"]
     fig=go.Figure()
     fig.add_trace(go.Scatter(x=[r["day"] for r in historical],y=[r["value"] for r in historical],
@@ -155,7 +155,7 @@ def panel(store,now):
         margin=dict(l=12,r=18,t=42,b=58),legend=dict(orientation="h",x=0,y=1.03,yanchor="bottom",traceorder="normal"),
         xaxis=dict(type="date",tickformat="%d/%m",nticks=7,automargin=True))
     plot(chart_style(fig),"overview_srg_demand_forecast")
-    model={ANNUAL:"Regressione stagionale annuale", "weekday_median":"Mediana per giorno della settimana",
+    model={ANNUAL:"Regressione stagionale annuale", ADAPTIVE:"Regressione stagionale annuale · livello recente", "weekday_median":"Mediana per giorno della settimana",
            "weekly_naive":"Riferimento settimana precedente"}[report["model"]]
     st.caption(model+" · input della previsione: "+report["model_training_first"]+" — "+report["model_training_last"]+
         " ("+str(report["model_training_days"])+" giorni validi).")
@@ -166,11 +166,22 @@ def panel(store,now):
         st.caption("Storico biennale in recupero · "+str(report["observed_days_last_730"])+
             "/730 giorni completi negli ultimi 730. Candidato annuale ammesso da 650 giorni validi distribuiti nelle stagioni; riferimento di breve periodo non annuale.")
     if report["refresh_failed"]:st.caption("Una o più acquisizioni precedenti sono state conservate dopo un errore.")
+    if report["model"]==ADAPTIVE:st.caption("Correzione fissa del livello recente, senza previsione meteorologica.")
     risk=report["risk"]
     with st.expander("Qualità previsione e rischio domanda"):
         st.caption("Confronto cronologico su date comuni; selezione e calibrazione separate. Etichette storiche revisionabili, non vintage originali. Se il candidato annuale non migliora i risultati, resta il riferimento settimanale.")
         if report["selection_n"]:
             st.dataframe([{"Modello":m,**v} for m,v in report["selection_scores"].items() if v],hide_index=True,width="stretch")
+            checks=report.get("selection_decision",{}).get("candidates",{})
+            if checks:
+                names={"enough_paths":"Campione minimo","positive_baseline_mae":"MAE baseline positivo",
+                    "finite_final_path":"Previsione finale finita","mae_gain_5pct":"MAE migliore di almeno 5%",
+                    "rmse_no_worse":"RMSE non peggiore","mae_path_no_worse":"MAE percorso non peggiore",
+                    "rmse_path_no_worse":"RMSE percorso non peggiore"}
+                for candidate,decision in checks.items():
+                    st.caption(candidate+": "+("criteri superati" if decision["eligible"] else
+                        "criteri non superati: "+", ".join(names.get(k,k) for k in decision["failed_checks"]))+".")
+                st.caption("La variante di livello recente corregge la regressione annuale con metà dell’errore medio della settimana precedente, stimato fuori campione. Nessun tuning sul blocco di calibrazione.")
         else:st.caption("Campione di selezione insufficiente: riferimento settimanale non validato.")
         recovery=report["history_recovery"]
         attempts=recovery["attempts"]
