@@ -25,6 +25,8 @@ MIN_ANNUAL_SELECTION_DAYS=90
 RESERVED_CALIBRATION_DAYS=180
 ANNUAL="Seasonal regression"
 ADAPTIVE="Seasonal regression · recent level"
+AUTOREGRESSIVE="Ridge · direct 7-day path"
+MIN_RIDGE_PATHS=120
 LEVEL_DAYS=7
 LEVEL_WEIGHT=.5
 HORIZON=7
@@ -121,7 +123,7 @@ def _annual_ready(train,*,historical=False):
 
 
 def _models(train):
-    return (BASELINE,ANNUAL,ADAPTIVE) if _annual_ready(train) else (BASELINE,CHALLENGER)
+    return (BASELINE,ANNUAL,ADAPTIVE,AUTOREGRESSIVE) if _annual_ready(train) else (BASELINE,CHALLENGER)
 
 
 def _annual_pair(train,dates):
@@ -145,8 +147,58 @@ def _annual_pair(train,dates):
     return ordinary,np.maximum(0,ordinary+correction)
 
 
-def _predictions(train,dates,models):
+def _ridge_path(train,dates):
+    """Direct multi-output Ridge: every historical target is fully matured.
+
+    Index is the first target day, not the issue timestamp. The seven input
+    days precede it; the seven labels must all end by the current cutoff.
+    Calendar features are deterministic. No recursive actuals or HDD.
+    """
+    from .forecast import _features
+    from .forecast_calendar import holidays
+    from .predictive import ridge_model
+    missing=np.full(HORIZON,np.nan)
+    evidence={"training_paths":0,"minimum_paths":MIN_RIDGE_PATHS,
+              "training_first":None,"training_last":None,"training_days":0,
+              "input_days":HORIZON,"output_days":HORIZON,
+              "publication_vintages_verified":False}
+    if (len(train)<2*HORIZON or len(dates)!=HORIZON
+            or not train.index.equals(pd.date_range(train.index[0],periods=len(train)))
+            or not dates.equals(pd.date_range(train.index[-1]+timedelta(days=1),periods=HORIZON))):
+        return missing,evidence
+    values=train.to_numpy(dtype=float)
+    blocks=np.lib.stride_tricks.sliding_window_view(values,2*HORIZON)
+    valid=np.isfinite(blocks).all(axis=1)&(blocks>=0).all(axis=1)
+    target_dates=train.index[HORIZON:len(train)-HORIZON+1]
+    holiday_blocks=np.lib.stride_tricks.sliding_window_view(holidays(train.index),HORIZON)[HORIZON:]
+    features=np.column_stack((blocks[:,:HORIZON],_features(target_dates,True),holiday_blocks))
+    used=np.zeros(len(train),dtype=bool)
+    # Exact union of the input and target days entering fitted rows.
+    for offset in range(2*HORIZON):
+        used[offset:offset+len(valid)]|=valid
+    recent=values[-HORIZON:]
+    recent_ok=bool(np.isfinite(recent).all() and (recent>=0).all())
+    if recent_ok:used[-HORIZON:]=True
+    evidence.update(training_paths=int(valid.sum()),
+                    training_first=train.index[used][0].date().isoformat() if used.any() else None,
+                    training_last=train.index[used][-1].date().isoformat() if used.any() else None,
+                    training_days=int(used.sum()))
+    if valid.sum()<MIN_RIDGE_PATHS or not recent_ok:return missing,evidence
+    point=np.column_stack((recent[None,:],_features(dates[:1],True),holidays(dates)[None,:]))
+    try:
+        model=ridge_model()
+        model.fit(features[valid],blocks[valid,HORIZON:])
+        estimate=np.asarray(model.predict(point)[0],dtype=float)
+    except (ValueError,RuntimeError,ArithmeticError,np.linalg.LinAlgError):
+        return missing,evidence
+    return (np.maximum(0,estimate) if np.isfinite(estimate).all() else missing),evidence
+
+
+def _predictions(train,dates,models,*,evidence=None):
     result={}
+    if AUTOREGRESSIVE in models:
+        result[AUTOREGRESSIVE],info=_ridge_path(train,dates)
+        if evidence is not None:evidence.update(info)
     if ANNUAL in models and ADAPTIVE in models:
         result[ANNUAL],result[ADAPTIVE]=_annual_pair(train,dates)
     for model in models:
@@ -155,6 +207,7 @@ def _predictions(train,dates,models):
 
 
 def _predict(train,dates,model):
+    if model==AUTOREGRESSIVE:return _ridge_path(train,dates)[0]
     if model==ADAPTIVE:return _annual_pair(train,dates)[1]
     if model==ANNUAL:
         if not (_annual_ready(train) or _annual_ready(train,historical=True)):
@@ -458,13 +511,24 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     series=series.loc[series.first_valid_index():last]
     dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
     models=_models(series)
-    candidates=_predictions(series,dates,models)
+    ridge_evidence={}
+    candidates=_predictions(series,dates,models,evidence=ridge_evidence)
     if not np.isfinite(candidates[BASELINE]).all():
         return {**report,"reason":"Settimana di riferimento incompleta; nessuna imputazione."}
     # Broaden the initial selection toward a full calendar year while
     # reserving subsequent origins for risk. Never choose the cut based
     # on model scores. Short exploratory histories retain their split.
     paths=_paths(series,models)
+    # Do not let an optional challenger with unavailable paths suppress an
+    # otherwise publishable comparison of the established annual models.
+    # Fall back only on insufficient common support, never on its scores.
+    ridge_exclusion=None
+    if AUTOREGRESSIVE in models and (not np.isfinite(candidates[AUTOREGRESSIVE]).all()
+                                      or len(paths)<MIN_SELECTION):
+        ridge_exclusion="insufficient_common_paths_or_final_fit"
+        models=tuple(m for m in models if m!=AUTOREGRESSIVE)
+        candidates.pop(AUTOREGRESSIVE)
+        paths=_paths(series,models)
     selection_days=None
     if ANNUAL in models:
         split,selection_days=_annual_split(paths,last)
@@ -482,11 +546,14 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
                         seasons_represented=sum(v["paths"]>0 for v in seasons.values()),
                         full_year_selection=selection_days==ANNUAL_SELECTION_DAYS,
                         policy_evaluated_on_original_vintages=False)
+    if ridge_evidence:
+        decision["autoregressive_training"]=ridge_evidence
+        decision["autoregressive_exclusion"]=ridge_exclusion
     estimates=candidates[selected]
     if require_annual and len(selection)<MIN_SELECTION:
         return {**report,"selection_decision":decision,"selection_scores":scores,"selection_n":len(selection),
                 "publication_state":"insufficient_selection","reason":"Storico presente, ma confronto cronologico insufficiente: previsione e rischio sospesi.","risk":{"available":False,"reason":"Selezione insufficiente."}}
-    train=series if selected in (ANNUAL,ADAPTIVE) else series.iloc[-7 if selected==BASELINE else -28:]
+    train=series if selected in (ANNUAL,ADAPTIVE,AUTOREGRESSIVE) else series.iloc[-7 if selected==BASELINE else -28:]
     used=train.dropna()
     # Actual input span of the published point model, separate from the
     # broader data available for retrospective comparison and risk.
@@ -498,6 +565,10 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
         annual_candidate_training_days=len(observed) if ANNUAL in models else 0,
         annual_candidate_min_observations=ANNUAL_MIN_OBS,
         annual_candidate_min_calendar_days=ANNUAL_MIN_DAYS)
+    if selected==AUTOREGRESSIVE:
+        report.update(model_training_first=ridge_evidence["training_first"],
+                      model_training_last=ridge_evidence["training_last"],
+                      model_training_days=ridge_evidence["training_days"])
     pool,conditioning=_calibration_pool(calibration,dates)
     points=[{"day":d.date().isoformat(),"estimate":float(v),"lower_80":None,"upper_80":None,
              "period_state":"closed_unobserved" if d.date()<=closed_gas_day(now) else "forecast"}
