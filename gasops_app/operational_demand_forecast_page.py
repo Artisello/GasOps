@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import streamlit as st
 import plotly.graph_objects as go
-from .operational_demand_forecast import build,cached_bundle,ANNUAL,ADAPTIVE
+from .operational_demand_forecast import build,cached_bundle,ANNUAL,ADAPTIVE,AUTOREGRESSIVE
 from .visuals import chart_style,plot
 from .italiano import numero
 from .gas_calendar import closed_gas_day
@@ -15,7 +15,7 @@ from .operational_snapshot import read_view
 # reuse an obsolete model, readiness policy or risk result after deployment.
 _ENGINE_FILES=("operational_demand_forecast.py","forecast.py","forecast_calendar.py",
     "risk.py","quality.py","temporal_provenance.py","entsog.py","gas_calendar.py",
-    "data.py","models.py")
+    "data.py","models.py","predictive.py")
 
 
 def _engine_revision(root=None):
@@ -176,7 +176,7 @@ def panel(store,now):
         margin=dict(l=12,r=18,t=42,b=58),legend=dict(orientation="h",x=0,y=1.03,yanchor="bottom",traceorder="normal"),
         xaxis=dict(type="date",tickformat="%d/%m",nticks=7,automargin=True))
     plot(chart_style(fig),"overview_srg_demand_forecast")
-    model={ANNUAL:"Regressione stagionale annuale", ADAPTIVE:"Regressione stagionale annuale · livello recente", "weekday_median":"Mediana per giorno della settimana",
+    model={ANNUAL:"Regressione stagionale annuale", ADAPTIVE:"Regressione stagionale annuale · livello recente", AUTOREGRESSIVE:"Ridge autoregressivo · percorso diretto a 7 giorni", "weekday_median":"Mediana per giorno della settimana",
            "weekly_naive":"Riferimento settimana precedente"}[report["model"]]
     st.caption(model+" · input della previsione: "+report["model_training_first"]+" — "+report["model_training_last"]+
         " ("+str(report["model_training_days"])+" giorni validi).")
@@ -205,6 +205,12 @@ def panel(store,now):
                     "MAE (GWh/d)":score["mae"] if score else None,
                     "RMSE (GWh/d)":score["rmse"] if score else None}
                     for name,v in seasons.items() for model,score in v["scores"].items()],hide_index=True,width="stretch")
+            ridge=decision.get("autoregressive_training")
+            if ridge:
+                st.caption("Ridge autoregressivo · "+str(ridge["training_paths"])+" coppie input/target di sette giorni; "+
+                    str(ridge["training_days"])+" giorni distinti fra training e input recente. "+
+                    ("Escluso: supporto comune o previsione finale insufficiente." if decision.get("autoregressive_exclusion") else "Confronto sulle stesse origini degli altri candidati.")+
+                    " Nessuna previsione meteo futura utilizzata.")
             checks=decision.get("candidates",{})
             if checks:
                 names={"enough_paths":"Campione minimo","positive_baseline_mae":"MAE baseline positivo",
