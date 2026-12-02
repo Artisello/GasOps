@@ -1,5 +1,5 @@
 """Bounded recovery of older SRG monthly observations in the existing ENTSOG lane."""
-from datetime import timedelta
+from datetime import date,timedelta
 from calendar import monthrange
 from time import sleep
 from . import entsog
@@ -42,8 +42,8 @@ def _missing_days(month,copies,first,end):
     if not months:return days
     try:bundle=entsog.combine(months,first,end)
     except SourceUnavailable:return days
-    return days-{row.period.date() if hasattr(row.period,"date") else first+timedelta(days=i)
-        for i,row in enumerate(bundle.rows.itertuples(index=False))
+    return days-{date.fromisoformat(str(row.period)[:10])
+        for row in bundle.rows.itertuples(index=False)}
         if row.demand_gwh is not None and row.demand_gwh==row.demand_gwh
         and "versioni_in_conflitto" not in row.source_flag}
 
