@@ -16,7 +16,7 @@ from . import entsog
 from .risk import tail_metrics
 from .forecast_calendar import seasonal_reference
 
-WINDOW=1096
+WINDOW=entsog.FORECAST_DAYS
 ANNUAL_MIN_DAYS=730
 ANNUAL_MIN_OBS=650
 ANNUAL_BACKTEST_DAYS=730
