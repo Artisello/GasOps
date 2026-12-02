@@ -18,11 +18,17 @@ def current_report(store,now):
     """Same cache-only report and derived computation for forecast laboratory and assistant."""
     from .operational_acquisition import journal,acquisition_progress
     from .event_recovery import provider_paused,provider_retry_at
+    from .srg_history import plan
     with read_view(store) as view:
         bundle=cached_bundle(view,now)
         saved=journal(view)
+        lane=acquisition_progress(saved,now)["lanes"].get("entsog",{})
+        eligibility={}
+        if lane.get("state") in ("queued","running"):
+            eligibility.update(state="lane_busy",next_eligible_at=None,windows=[])
+        else:
+            plan(view,saved,now,diagnostics=eligibility)
     batch=saved.get("srg_history_batch",{})
-    lane=acquisition_progress(saved,now)["lanes"].get("entsog",{})
     # A crashed worker's old running marker must not suspend the next
     # process forever; it must belong to the current running lane.
     active=bool(batch.get("state")=="running" and lane.get("state")=="running"
@@ -30,7 +36,8 @@ def current_report(store,now):
     report=({"available":False,"reason":"Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio."}
             if bundle is None else _computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,active,bundle,now))
     # Operational diagnostics are not cached with the numerical model.
-    return {**report,"history_recovery":{"last_batch":saved.get("srg_history_last_batch"),
+    return {**report,"report_schema":"srg_forecast_v2_repair_diagnostics",
+            "history_recovery":{"eligibility":eligibility,"last_batch":saved.get("srg_history_last_batch"),
             "attempts":saved.get("srg_history_attempts",{}),
             "slice_attempts":saved.get("srg_history_slice_attempts",{}),
             "batch":batch,"batch_active":active,
@@ -57,8 +64,16 @@ def recovery_control(store,now,recovery):
         st.caption("Pausa ENTSOG attiva"+(" fino alle "+local_time(retry) if retry else "")+".")
     elif cooling:
         st.caption("Prossimo lotto eleggibile dopo "+local_time(previous+INTERVAL)+".")
+    eligibility=recovery.get("eligibility",{})
+    if eligibility.get("state")=="retry_backoff":
+        retry=timestamp(eligibility.get("next_eligible_at"))
+        if retry:st.caption("Finestre storiche in backoff: prossimo tentativo non prima delle "+local_time(retry)+".")
+    elif eligibility.get("state")=="eligible":
+        st.caption("Finestre storiche eleggibili: "+", ".join(w["first"]+" — "+w["last"] for w in eligibility["windows"])+".")
+    elif eligibility.get("state")=="no_missing_closed_months":
+        st.caption("Nessuna lacuna nei mesi storici chiusi rilevata dal piano; il mese corrente segue il recupero ordinario.")
     if st.button("Recupera storico SRG",key="srg_history_recover",
-                 disabled=paused or cooling or not network_allowed()):
+                 disabled=paused or cooling or busy or not network_allowed()):
         # No network map, GIE or secondary jobs: only the existing SRG
         # recent window and due historical months. schedule deduplicates
         # concurrent sessions and honors all ordinary retry policies.
@@ -79,8 +94,21 @@ def panel(store,now):
         return
     if not report["available"]:
         st.info(report["reason"])
-        n=report.get("observed_days_last_730",0)
-        st.progress(min(1.,n/650),text=f"Storico biennale: {n}/650 giorni validi minimi (su 730), con copertura di tutte le stagioni.")
+        readiness=report.get("annual_readiness",{})
+        n=readiness.get("valid_days",0)
+        minimum=readiness.get("required_valid_days",650)
+        months=readiness.get("months",[])
+        passed=sum(m["missing_days"]==0 for m in months)
+        st.progress(min(1.,n/minimum),text=f"Storico biennale: {n}/{minimum} giorni validi minimi.")
+        if months:
+            st.progress(passed/12,text=f"Copertura stagionale: {passed}/12 mesi dell’anno soddisfano la soglia.")
+            deficits=[m for m in months if m["missing_days"]]
+            if deficits:
+                names=("Gen","Feb","Mar","Apr","Mag","Giu","Lug","Ago","Set","Ott","Nov","Dic")
+                st.caption("Giorni validi ancora necessari: "+", ".join(
+                    names[m["month"]-1]+" "+str(m["missing_days"]) for m in deficits)+".")
+            if readiness["first"]:
+                st.caption("Finestra effettiva del requisito annuale: "+readiness["first"]+" — "+readiness["last"]+".")
         st.caption(str(report.get("observed_days",0))+"/1.096 giorni completi nella finestra triennale.")
         recovery=report["history_recovery"]
         batch=recovery.get("batch",{})
