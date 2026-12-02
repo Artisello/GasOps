@@ -34,7 +34,8 @@ FIELDS = tuple(POINTS.values())
 QUERY_POINTS = tuple(point[:-4].upper() + point[-4:] for point in POINTS)
 MAX_MONTHS = 13
 # Preserve the existing interactive loader default and bound.
-FORECAST_MONTHS = 37  # current partial month plus 36 previous calendar months
+FORECAST_MONTHS = 37  # calendar-month scan ceiling, not the forecast horizon
+FORECAST_DAYS = 1096  # shared inclusive daily coverage window
 
 
 @dataclass
