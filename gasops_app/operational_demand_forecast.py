@@ -85,8 +85,28 @@ def history(bundle,now,*,usable=None):
     return series,flags
 
 
+def _annual_evidence(train,*,historical=False):
+    """Explain the exact readiness window without changing its threshold."""
+    days=365 if historical else ANNUAL_MIN_DAYS
+    minimum=330 if historical else ANNUAL_MIN_OBS
+    month_minimum=20 if historical else 40
+    window=train.iloc[-days:]
+    recent=window.dropna()
+    per_month=recent.groupby(recent.index.month).size()
+    months=[{"month":m,"valid_days":int(per_month.get(m,0)),
+             "required_days":month_minimum,
+             "missing_days":max(0,month_minimum-int(per_month.get(m,0)))}
+            for m in range(1,13)]
+    return {"first":window.index[0].date().isoformat() if len(window) else None,
+            "last":window.index[-1].date().isoformat() if len(window) else None,
+            "calendar_days":len(window),"required_calendar_days":days,
+            "valid_days":len(recent),"required_valid_days":minimum,
+            "months":months,
+            "ready":len(train)>=days and len(recent)>=minimum and all(m["missing_days"]==0 for m in months)}
+
+
 def _annual_ready(train,*,historical=False):
-    """Require coverage across all seasons, not merely a distant first date."""
+    # Keep the hot historical replay path lightweight.
     days=365 if historical else ANNUAL_MIN_DAYS
     minimum=330 if historical else ANNUAL_MIN_OBS
     if len(train)<days:return False
@@ -329,8 +349,9 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
             "source":"ENTSOG · prelievi SRG","source_fingerprint":bundle.fingerprint,
             "source_acquired":bundle.origin.retrieved_at.isoformat(),
             "refresh_failed":bundle.origin.refresh_failed,"historical_vintages_verified":False}
-    ready=_annual_ready(series.loc[series.first_valid_index():last]) if last is not None else False
-    report.update(annual_candidate_ready=ready,annual_candidate_min_observations=ANNUAL_MIN_OBS,
+    evidence=_annual_evidence(series.loc[series.first_valid_index():last] if last is not None else series.iloc[:0])
+    ready=evidence["ready"]
+    report.update(annual_readiness=evidence,annual_candidate_ready=ready,annual_candidate_min_observations=ANNUAL_MIN_OBS,
         annual_candidate_min_calendar_days=ANNUAL_MIN_DAYS,
         publication_policy="biennial_history_v1" if require_annual else "exploratory",
         history_in_progress=history_in_progress)
