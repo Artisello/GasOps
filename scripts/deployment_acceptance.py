@@ -18,6 +18,11 @@ def audit(payload,now):
     at=stamp(result["captured_at"])
     cache=payload["cache_audit"]
     require(stamp(cache["checked_at"])==at and cache["last"]==str(day),"Cache audit capture mismatch")
+    for artifact in (cache,payload["piombino"]):
+        if "snapshot_id" in artifact:
+            snapshot=payload["acceptance"]["snapshot"]
+            require(all(artifact.get(k)==snapshot[k] for k in ("snapshot_id","captured_at","snapshot_scope")),
+                    "Artifact snapshot mismatch")
     first=date.fromisoformat(cache["first"])
     require(day-timedelta(days=13)<=first<=day,"Unexpected cache audit horizon")
     expected={str(first+timedelta(days=i)) for i in range((day-first).days+1)}

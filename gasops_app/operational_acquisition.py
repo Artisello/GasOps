@@ -4,8 +4,9 @@ from datetime import date, timedelta
 from functools import partial
 from itertools import groupby
 import json
+import logging
 import sqlite3
-from threading import Lock
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -37,6 +38,10 @@ GIE_HISTORICAL_GAP_RETRY=timedelta(hours=24)
 AGSI_TRANSIENT = frozenset(("timeout","connection"))
 _CHECKPOINT_LOCK = Lock()
 _OWNER = uuid4().hex
+LOG = logging.getLogger(__name__)
+BACKGROUND_INTERVAL = 60
+_BACKGROUND_LOCK = Lock()
+_BACKGROUND = {}
 
 
 def journal(store):
@@ -686,3 +691,51 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
 def interrupted(saved):
     return saved.get("cycle_owner")!=_OWNER and any(
         lane.get("state") in ("queued","running") for lane in saved.get("cycle",{}).values())
+
+
+class _BackgroundRefresh:
+    """One public-source coordinator per shared database in this process."""
+    def __init__(self,store,api_key,weather):
+        self.store=store
+        self.options=(api_key,weather)
+        self.stop=Event()
+        self.thread=Thread(target=self._run,name="gasops-public-cache",daemon=True)
+
+    def _run(self):
+        from .gas_calendar import briefing_gas_day
+        from .italian_network import load_network_assets
+        network=None
+        while not self.stop.is_set():
+            try:
+                if network is None:network=load_network_assets()
+                api_key,weather=self.options
+                now=utc_now()
+                job=schedule(self.store,network,now,api_key=api_key,
+                    events=True,event_day=briefing_gas_day(now),include_current_iip=True,
+                    monthly=True,secondary=True,weather=weather,
+                    maintain_current=True,forecast_history=True)
+                if job is not None:job.result()
+            except Exception as error:
+                LOG.warning("Shared source refresh interrupted (%s)",type(error).__name__)
+            self.stop.wait(BACKGROUND_INTERVAL)
+
+
+def background_active(store):
+    path=getattr(store,"path",None)
+    worker=_BACKGROUND.get(path.resolve()) if path is not None else None
+    return worker is not None and worker.thread.is_alive()
+
+
+def start_background(store,*,api_key=None,weather=False):
+    """Start once, reuse existing jobs, and keep TTL/backoff in the shared journal."""
+    if not network_allowed():return None
+    key=store.path.resolve()
+    with _BACKGROUND_LOCK:
+        worker=_BACKGROUND.get(key)
+        if worker is None or not worker.thread.is_alive():
+            worker=_BackgroundRefresh(store,api_key,weather)
+            _BACKGROUND[key]=worker
+            worker.thread.start()
+        else:
+            worker.options=(api_key,weather)
+        return worker

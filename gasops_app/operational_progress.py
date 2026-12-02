@@ -4,25 +4,32 @@ import streamlit as st
 
 from .freshness import timestamp
 from .models import utc_now
-from .operational_acquisition import NAMES, journal
+from .operational_acquisition import NAMES, journal, background_active
 from .visuals import local_time
 
 
 PARTIAL_RERUN_SECONDS=20
 
 
-def watch(store, job, connections, *, on_done=None, retry_at=None, flow_attempts=None):
-    if job is None and retry_at is None:
+def watch(store, job, connections, *, on_done=None, retry_at=None, flow_attempts=None, checkpoint_at=None):
+    shared=background_active(store)
+    if job is None and retry_at is None and not shared:
         return
 
     rendered_at=monotonic()
+    rendered_checkpoint=checkpoint_at
+    if shared and rendered_checkpoint is None:
+        rendered_checkpoint=journal(store).get("checkpoint_at")
 
     @st.fragment(run_every=4 if job is not None else 15)
     def progress():
         if job is None:
-            if utc_now()>=retry_at:
+            if ((retry_at is not None and utc_now()>=retry_at)
+                or (shared and journal(store).get("checkpoint_at")!=rendered_checkpoint)):
                 st.rerun()
-            st.caption("Ripresa automatica dopo le "+local_time(retry_at)+".")
+                return
+            st.caption("Ripresa automatica dopo le "+local_time(retry_at)+"." if retry_at else
+                       "Fonti aggiornate in background.")
             return
         if job.done():
             if job.exception():

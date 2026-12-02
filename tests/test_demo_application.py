@@ -14,6 +14,29 @@ ROOT=Path(__file__).resolve().parents[1]
 PATHS=("","market","security-of-supply","balancing","ledger","risk","regulatory","operations","kpi","connections")
 
 
+def test_common_cache_startup_runs_on_home_and_other_routes(monkeypatch,tmp_path):
+    from gasops_app import operational_acquisition as acquisition,operational_sources,public_data
+    monkeypatch.setenv("GASOPS_STATE_DIR",str(tmp_path))
+    monkeypatch.setattr(acquisition,"network_allowed",lambda:True)
+    monkeypatch.setattr(acquisition,"schedule",lambda *a,**kw:None)
+    monkeypatch.setattr(operational_sources,"gie_key",lambda *a:"fixture")
+    calls=[]
+    monkeypatch.setattr(acquisition,"start_background",lambda store,**kw:calls.append(store.path))
+    def forbid(*a,**kw):raise AssertionError("Unexpected provider call")
+    monkeypatch.setattr(requests,"get",forbid)
+    app=AppTest.from_file(ROOT/"app.py",default_timeout=30)
+    app.session_state[ARCHIVE_KEY]=True
+    with public_data.cached_only():
+        app.run()
+        assert not app.exception
+        links={x.proto.page:x.proto.page_script_hash for x in app.get("page_link")}
+        for path in ("security-of-supply","balancing"):
+            app._page_hash=links[path]
+            app.run()
+            assert not app.exception
+    assert len(calls)==3 and set(calls)=={tmp_path/"state.sqlite3"}
+
+
 def test_home_has_no_standalone_demo_route(monkeypatch):
     monkeypatch.delenv("GASOPS_APP_MODE",raising=False)
     app=AppTest.from_file(ROOT/"app.py",default_timeout=30)

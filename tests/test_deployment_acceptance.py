@@ -29,9 +29,12 @@ def test_empty_cache_can_pass_integrity_but_not_coverage():
                                    "journal_observed_not_projected":0}
     assert not result["operational_certification"]
     assert not result["piombino"]["response_available"]
+    snapshot=payload["acceptance"]["snapshot"]
+    for artifact in (payload["cache_audit"],payload["piombino"]):
+        assert all(artifact[k]==snapshot[k] for k in ("snapshot_id","captured_at","snapshot_scope"))
 
 
-@pytest.mark.parametrize("defect",["digest","timestamp","denominator","point","day","journal","certification"])
+@pytest.mark.parametrize("defect",["digest","timestamp","denominator","point","day","journal","certification","snapshot"])
 def test_inconsistent_capture_rejected(defect):
     payload=fixture()
     cache=payload["cache_audit"]
@@ -42,8 +45,18 @@ def test_inconsistent_capture_rejected(defect):
     elif defect=="day":cache["points"][0]["projected_days"]=[str(DAY+timedelta(days=1))]
     elif defect=="journal":cache["points"][0]["journal_observed_not_projected"]=[str(DAY)]
     elif defect=="certification":payload["operational_certification"]=True
+    elif defect=="snapshot":cache["snapshot_id"]="other-capture"
     if defect!="digest":payload["capture_digest"]=digest({k:v for k,v in payload.items() if k!="capture_digest"})
     with pytest.raises(ValueError):audit(payload,NOW)
+
+
+def test_legacy_capture_without_artifact_ids_remains_compatible():
+    payload=fixture()
+    for artifact in (payload["cache_audit"],payload["piombino"]):
+        for key in ("snapshot_id","captured_at","snapshot_scope"):
+            artifact.pop(key)
+    payload["capture_digest"]=digest({k:v for k,v in payload.items() if k!="capture_digest"})
+    assert audit(payload,NOW)["capture_integrity_passed"]
 
 
 def test_full_numeric_grid_does_not_promote_qualification():

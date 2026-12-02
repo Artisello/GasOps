@@ -586,7 +586,8 @@ def overview_panel():
                                    event_day=status.gas_day,include_current_iip=True,monthly=True,
                                    secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,
                                    forecast_history=True,retry=retry,**requested)
-    watch(store,job,connections,retry_at=retry.get("at"),flow_attempts=info.get("bulk_flow_attempts",{}))
+    watch(store,job,connections,retry_at=retry.get("at"),flow_attempts=info.get("bulk_flow_attempts",{}),
+          checkpoint_at=data.get("operational_acquisition",{}).get("checkpoint_at"))
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations
@@ -651,9 +652,12 @@ def overview_panel():
         system.storage_intelligence(status)
         if not archive:
             from .piombino_quantities_page import panel as piombino_quantities_panel
-            piombino_quantities_panel(store,network,day,now)
+            piombino_quantities_panel(store,network,day,now,
+                evidence=deployment_evidence["piombino"] if deployment_evidence is not None else None)
             from .gas_data import entsog_cache_audit
             audit=deployment_evidence["cache_audit"] if deployment_evidence is not None else entsog_cache_audit(context,network,data["operational_acquisition"],day,now)
+            from .operational_snapshot import capture_fields
+            audit={**audit,**capture_fields(status)}
             with st.expander("Audit cache ENTSOG"):
                 st.caption(f"Flussi numerici proiettati: {audit['projected']}/{audit['expected']} · "
                            f"Giorni registrati ma non proiettati: {audit['journal_observed_not_projected']}")

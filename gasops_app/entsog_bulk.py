@@ -96,11 +96,16 @@ def load_group(store,bindings,first,last,now,*,refresh=False):
                         if not cells(old)<=cells(result):
                             raise SourceSchemaError("Aggiornamento massivo omette celle già valide",code="scope_incomplete")
         return result
-    return retrieve(store,key=key,name="ENTSOG · flussi massivi",
+    result=retrieve(store,key=key,name="ENTSOG · flussi massivi",
         url=URL,params={"pointDirection":",".join(b.point_direction for b in bindings),"from":str(first),
         "to":str(last),"indicator":"Physical Flow","periodType":"day","timeZone":"CET","limit":500,"offset":0},
         parse=validated,refresh=refresh,
         ttl=TTL,attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,max_bytes=MAX_BYTES)
+    if not result["cached"] and not result["failed"]:
+        from .revision_history import retain
+        for snapshot in result["snapshots"]:
+            retain(store,snapshot)
+    return result
 
 
 def cached_snapshots(store,network,first,last,now):
