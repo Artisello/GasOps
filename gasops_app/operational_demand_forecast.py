@@ -123,23 +123,23 @@ def _models(train):
 
 
 def _annual_pair(train,dates):
-    """Reuse one annual regression fit, with a fixed recent-level correction.
+    """Fixed correction based on the last fully observed out-of-sample week.
 
-    Only the last seven observed training days may enter the correction.
+    Both fits use only observations available by their respective origins.
     The fixed half-weight is not optimized on selection or calibration.
     """
     if not (_annual_ready(train) or _annual_ready(train,historical=True)):
         missing=np.full(len(dates),np.nan)
         return missing,missing.copy()
     from .forecast import _baseline
+    ordinary=_baseline(train,dates,True,ANNUAL)
     recent=train.iloc[-LEVEL_DAYS:]
-    if len(recent)!=LEVEL_DAYS or not recent.notna().all():
-        ordinary=_baseline(train,dates,True,ANNUAL)
+    previous=train.iloc[:-LEVEL_DAYS]
+    if (len(recent)!=LEVEL_DAYS or not recent.notna().all()
+            or not (_annual_ready(previous) or _annual_ready(previous,historical=True))):
         return ordinary,np.full(len(dates),np.nan)
-    combined=recent.index.append(dates)
-    values=_baseline(train,combined,True,ANNUAL)
-    ordinary=values[LEVEL_DAYS:]
-    correction=LEVEL_WEIGHT*float(np.mean(recent.to_numpy()-values[:LEVEL_DAYS]))
+    earlier=_baseline(previous,recent.index,True,ANNUAL)
+    correction=LEVEL_WEIGHT*float(np.mean(recent.to_numpy()-earlier))
     return ordinary,np.maximum(0,ordinary+correction)
 
 
