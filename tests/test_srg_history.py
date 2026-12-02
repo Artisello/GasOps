@@ -387,9 +387,19 @@ def test_integrated_srg_acceptance_from_sqlite_to_lab_export_and_assistant(tmp_p
             exports.append(json.loads(data))
         return original_download(label,data,*args,**kwargs)
     monkeypatch.setattr(page.st,"download_button",download)
+    builds=[]
+    original_build=page.build
+    def counted_build(*args,**kwargs):
+        builds.append(True)
+        return original_build(*args,**kwargs)
+    monkeypatch.setattr(page,"build",counted_build)
+    page._computed.clear()
     app=AppTest.from_string("from gasops_app import session,operational_demand_forecast_page as page\npage.panel(session.database(),session.utc_now())",default_timeout=45).run()
     assert not app.exception
-    assert exports==[report]
+    assert exports==[report] and len(builds)==1
+    app.run()
+    assert not app.exception
+    assert exports==[report,report] and len(builds)==1
 
     run=assistant_srg.report(assistant_srg.QUESTION,store,NOW)
     assert run.assumptions[assistant_srg.KEY]==exports[0]
