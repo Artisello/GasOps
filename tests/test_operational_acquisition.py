@@ -532,8 +532,9 @@ def test_successful_srg_recovery_clears_only_its_daily_failure(provider,monkeypa
 
 
 @pytest.mark.parametrize("source",["srg","network"])
+@pytest.mark.parametrize("reason,http_status",[("timeout",None),("http_error",502),("http_error",504)])
 @pytest.mark.parametrize("previous_size,expected_size",[(28,7),(7,1),(1,1)])
-def test_entsog_transport_recovery_narrows_only_failed_windows(source,previous_size,expected_size):
+def test_entsog_transport_recovery_narrows_only_failed_windows(source,previous_size,expected_size,reason,http_status):
     network=load_network_assets()
     key="srg" if source=="srg" else verified_bindings(network)[0].point_direction
     at=(NOW-timedelta(hours=3)).isoformat()
@@ -541,7 +542,7 @@ def test_entsog_transport_recovery_narrows_only_failed_windows(source,previous_s
     targets=["srg"] if source=="srg" else [b.point_direction for b in verified_bindings(network)]
     saved={"attempts":{k:{str(d):[at,True,True] for d in ops._days(first,DAY)} for k in targets}}
     failed=list(ops._days(DAY-timedelta(days=previous_size-1),DAY))
-    saved["daily_request_failures"]={key:{str(d):{"at":at,"outcome":"failed","reason_code":"timeout",
+    saved["daily_request_failures"]={key:{str(d):{"at":at,"outcome":"failed","reason_code":reason,"http_status":http_status,
                      "window_days":previous_size,"failure_streak":1} for d in failed}}
     for d in failed:saved["attempts"][key][str(d)]=[at,False,False]
     work=ops.plan(network,saved,NOW,first=first,last=DAY,sources=(source,))
