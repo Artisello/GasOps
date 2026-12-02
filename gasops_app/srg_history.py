@@ -1,6 +1,7 @@
 """Bounded recovery of older SRG monthly observations in the existing ENTSOG lane."""
-from datetime import timedelta
+from datetime import date,timedelta
 from calendar import monthrange
+from math import isfinite
 from time import sleep
 from . import entsog
 from .freshness import timestamp
@@ -19,41 +20,99 @@ TRANSIENT_PROBE_PAUSE=5.
 MONTH_LOCAL_FAILURES=frozenset(("no_observation","pagination_incomplete","conflicting_records"))
 
 
+def _due(item,now):
+    at=timestamp(item.get("at"))
+    if at is None or at>now:return True
+    delay=max(PARTIAL_RETRY,retry_delay(item)) if item.get("outcome")=="partial" else retry_delay(item)
+    if item.get("outcome") in ("complete","cached_complete"):delay=CACHE_REPAIR_RETRY
+    return now-at>=delay
+
+
+def _repair_window(first,end):
+    return first.day!=1 or end.day!=monthrange(end.year,end.month)[1]
+
+
+def _slice_id(first,end):
+    return f"{first}:{end}"
+
+
+def _missing_days(month,copies,first,end):
+    """Use the same revision/conflict rules as the forecast, not a sum of cells."""
+    months=([month] if month is not None else [])+[m for _,_,m in copies]
+    days={first+timedelta(days=i) for i in range((end-first).days+1)}
+    if not months:return days
+    try:bundle=entsog.combine(months,first,end)
+    except SourceUnavailable:return days
+    observed=set()
+    for row in bundle.rows.itertuples(index=False):
+        # Bundle's CSV round-trip uses keep_default_na=False: missing
+        # totals may be empty strings rather than None or NaN.
+        flags=str(row.source_flag).split()
+        if "aggregati_incompleti" in flags or "versioni_in_conflitto" in flags:
+            continue
+        try:
+            total=float(row.demand_gwh)
+        except (ValueError,TypeError,OverflowError):
+            continue
+        if isfinite(total) and total>=0:
+            observed.add(date.fromisoformat(str(row.period)[:10]))
+    return days-observed
+
+
 def plan(store,saved,now):
     if provider_paused(saved,"entsog",now):return ()
     previous=timestamp(saved.get("srg_history_last_batch"))
     if previous is not None and previous<=now<previous+INTERVAL:return ()
     last=closed_gas_day(now)
-    fresh=[]
-    retries=[]
-    # Only closed civil months; current operational windows are maintained
-    # by the normal scheduler. No new queries for other ENTSOG point types.
+    cutoff=last-timedelta(days=729)
+    history_first=last-timedelta(days=entsog.FORECAST_DAYS-1)
+    fresh={0:[],1:[]}
+    retries={0:[],1:[]}
+    slice_attempts=saved.get("srg_history_slice_attempts",{})
     for first,end in entsog.month_windows(last,entsog.FORECAST_MONTHS):
+        # The 37-month scan is only a ceiling; never query months wholly
+        # outside the exact daily horizon used by the forecast.
+        if end<history_first:break
         if end.day!=monthrange(end.year,end.month)[1]:continue
         cached=entsog.cached_month(store,first,end,now)
-        expected=(end-first).days*len(entsog.FIELDS)+len(entsog.FIELDS)
+        expected=((end-first).days+1)*len(entsog.FIELDS)
         if cached is not None and cached.valid_slots==expected:continue
         item=saved.get("srg_history_attempts",{}).get(str(first),{})
-        at=timestamp(item.get("at"))
-        if at is not None and at<=now:
-            delay=max(PARTIAL_RETRY,retry_delay(item)) if item.get("outcome")=="partial" else retry_delay(item)
-            # A journal success is not a cache entry. If the cache lost
-            # coverage, repair it sooner than the ordinary successful TTL.
-            if item.get("outcome") in ("complete","cached_complete"):
-                delay=CACHE_REPAIR_RETRY
-            if now-at<delay:continue
-        if item.get("outcome")=="failed":
-            retries.append((at if at is not None and at<=now else None,first,end))
-        else:
-            fresh.append((first,end))
-    # Do not let a repeatedly failing recent month monopolize the front of
-    # every batch. Keep one slot for an eligible retry when possible, using
-    # oldest-attempt-first ordering to avoid indefinitely deferring a gap.
-    retries.sort(key=lambda r:(r[0] is not None,r[0] or now,-r[1].toordinal()))
-    retry_work=[(first,end) for _,first,end in retries]
-    fresh_limit=BATCH-1 if retry_work else BATCH
-    selected=fresh[:fresh_limit]
-    selected+=retry_work[:BATCH-len(selected)]
+        copies=entsog.cached_history_slices(store,first,end,now)
+        missing={day for day in _missing_days(cached,copies,first,end) if day>=history_first}
+        if not missing:continue
+        tier=0 if end>=cutoff else 1
+        windows=tuple(entsog.history_slices(first,end))
+        repair=(bool(copies) or any(_slice_id(a,b) in slice_attempts for a,b in windows)
+                or item.get("outcome")=="failed" and _transient_month_failure(item))
+        if repair:
+            # First transition respects the original monthly backoff. Once
+            # active, each exact slice owns its own retry clock.
+            if not _due(item,now):continue
+            due=[]
+            for a,b in windows:
+                if not any(a<=d<=b for d in missing):continue
+                old=slice_attempts.get(_slice_id(a,b),{})
+                if _due(old,now):
+                    at=timestamp(old.get("at"))
+                    due.append((at is not None,at or now,a,b))
+            if due:
+                _,_,a,b=min(due)
+                at=timestamp(item.get("at"))
+                retries[tier].append((at or now,first,a,b))
+        elif _due(item,now):
+            if item.get("outcome")=="failed":
+                retries[tier].append((timestamp(item.get("at")) or now,first,first,end))
+            else:fresh[tier].append((first,end))
+    # Recent biennial gaps precede older archive repair. Keep the existing
+    # fair retry slot inside each priority tier, with one repair per month.
+    selected=[]
+    for tier in (0,1):
+        remaining=BATCH-len(selected)
+        if remaining<=0:break
+        retry_work=[(a,b) for _,_,a,b in sorted(retries[tier])]
+        selected+=fresh[tier][:remaining-1 if retry_work else remaining]
+        selected+=retry_work[:BATCH-len(selected)]
     return tuple(selected)
 
 
@@ -63,8 +122,8 @@ def _transient_month_failure(row):
     This is not a classification as month-local: the upstream may be down.
     Retry-After and rate-limit handling always precede this decision.
     """
-    return ((row["reason_code"]=="timeout" and row["http_status"] is None)
-            or (row["reason_code"]=="http_error" and row["http_status"]==502))
+    return ((row.get("reason_code")=="timeout" and row.get("http_status") is None)
+            or (row.get("reason_code")=="http_error" and row.get("http_status")==502))
 
 
 def recover(store,work,*,clock=utc_now,pause=sleep):
@@ -75,7 +134,8 @@ def recover(store,work,*,clock=utc_now,pause=sleep):
     if provider_paused(saved,"entsog",now):return
     work=tuple(work)[:BATCH]
     batch={"state":"running","started_at":now.isoformat(),"planned":len(work),"attempted":0,
-           "planned_months":[str(first) for first,_ in work],
+           "planned_months":[str(first.replace(day=1)) for first,_ in work],
+           "planned_windows":[{"first":str(first),"last":str(last),"mode":"slice" if _repair_window(first,last) else "month"} for first,last in work],
            "complete":0,"partial":0,"failed":0,"transient_failures":0,"stop_reason":"interrupted"}
     checkpoint(store,now.isoformat(),replace={"srg_history_last_batch":now.isoformat(),"srg_history_batch":batch})
     try:
@@ -94,7 +154,8 @@ def _recover_batch(store,work,batch,*,clock,pause):
         row={"first":str(first),"last":str(end),"outcome":"failed","reason_code":None,"http_status":None}
         expected=((end-first).days+1)*len(entsog.FIELDS)
         try:
-            month=entsog.load_history_month(store,first,end,now=now,refresh=True)
+            loader=entsog.load_history_slice if _repair_window(first,end) else entsog.load_history_month
+            month=loader(store,first,end,now=now,refresh=True)
             row.update(valid_cells=month.valid_slots,expected_cells=expected,
                        acquired=month.retrieved_at.isoformat(),
                        outcome="failed" if month.failed else "complete" if month.valid_slots==expected else "partial")
@@ -102,16 +163,19 @@ def _recover_batch(store,work,batch,*,clock,pause):
         except (SourceUnavailable,ValueError,OSError) as exc:
             row.update(acquisition_diagnostic_fields(exc))
         at=clock()
-        old=saved.get("srg_history_attempts",{}).get(str(first),{})
+        section="srg_history_slice_attempts" if _repair_window(first,end) else "srg_history_attempts"
+        key=_slice_id(first,end) if _repair_window(first,end) else str(first)
+        old=saved.get(section,{}).get(key,{})
         row.update(at=at.isoformat(),failure_streak=min(8,old.get("failure_streak",0)+1) if row["outcome"]=="failed" else 0)
-        attempts=dict(saved.get("srg_history_attempts",{}))
-        attempts[str(first)]=row
-        attempts=dict(sorted(attempts.items())[-entsog.FORECAST_MONTHS:])
+        attempts=dict(saved.get(section,{}))
+        attempts[key]=row
+        bound=entsog.FORECAST_MONTHS*(5 if _repair_window(first,end) else 1)
+        attempts=dict(sorted(attempts.items())[-bound:])
         batch["attempted"]+=1
         batch[row["outcome"]]+=1
         transient=row["outcome"]=="failed" and _transient_month_failure(row)
         if transient:batch["transient_failures"]+=1
-        checkpoint(store,at.isoformat(),replace={"srg_history_attempts":attempts,"srg_history_batch":dict(batch)},tally=("entsog",row["outcome"]=="failed"))
+        checkpoint(store,at.isoformat(),replace={section:attempts,"srg_history_batch":dict(batch)},tally=("entsog",row["outcome"]=="failed"))
         if throttle(store,saved,"entsog",at,row):return "provider_pause"
         if row["outcome"]=="failed":
             if transient:

@@ -32,6 +32,7 @@ def current_report(store,now):
     # Operational diagnostics are not cached with the numerical model.
     return {**report,"history_recovery":{"last_batch":saved.get("srg_history_last_batch"),
             "attempts":saved.get("srg_history_attempts",{}),
+            "slice_attempts":saved.get("srg_history_slice_attempts",{}),
             "batch":batch,"batch_active":active,
             "lane":lane,
             "provider_pause":saved.get("provider_throttle",{}).get("entsog"),
@@ -84,7 +85,7 @@ def panel(store,now):
         recovery=report["history_recovery"]
         batch=recovery.get("batch",{})
         if recovery.get("batch_active"):
-            st.caption(f"Lotto in corso: {batch.get('attempted',0)}/{batch.get('planned',0)} mesi tentati.")
+            st.caption(f"Lotto in corso: {batch.get('attempted',0)}/{batch.get('planned',0)} finestre tentate.")
         elif recovery.get("provider_pause_active"):
             st.caption("Recupero sospeso per rispettare la pausa del provider.")
         st.caption("Il recupero continua attraverso lo scheduler esistente; nessun forecast o rischio pubblicato su uno storico insufficiente.")
@@ -99,6 +100,9 @@ def panel(store,now):
                     "Ultimo tentativo":attempt.get("at")})
             if rows:st.dataframe(rows,hide_index=True,width="stretch")
             else:st.caption("Copertura non disponibile; consulta il registro nell’export.")
+            if recovery.get("slice_attempts"):
+                st.caption("Finestre brevi di riparazione · esiti per singola richiesta, non per mese.")
+                st.dataframe([{"Da":v["first"],"A":v["last"],"Esito":v["outcome"],"Motivo":v.get("reason_code"),"HTTP":v.get("http_status"),"Valori validi":v.get("valid_cells"),"Valori attesi":v.get("expected_cells"),"Tentativo":v["at"]} for v in reversed(list(recovery["slice_attempts"].values()))],hide_index=True,width="stretch")
         st.download_button("Scarica diagnostica SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
             "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")
         return
@@ -144,7 +148,7 @@ def panel(store,now):
         attempts=recovery["attempts"]
         st.caption("Recupero mensile SRG · "+str(len(attempts))+" mesi tentati · ultimo lotto: "+
                    str(recovery["last_batch"] or "non registrato")+".")
-        st.caption("Copertura mensile e ultimi tentativi dettagliati nell’export JSON.")
+        st.caption("Copertura mensile e ultimi tentativi dettagliati nell’export JSON · "+str(len(recovery.get("slice_attempts",{})))+" finestre brevi registrate.")
         replay=report.get("replay_history",{})
         if replay.get("calibration_first"):
             st.caption("Archivio errori fuori dal training · "+replay["calibration_first"]+" — "+

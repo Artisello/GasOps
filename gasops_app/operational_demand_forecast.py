@@ -3,6 +3,7 @@
 No network, no national balance or price/settlement implication.
 """
 from datetime import date,timedelta
+from calendar import monthrange
 import numpy as np
 import pandas as pd
 
@@ -15,7 +16,7 @@ from . import entsog
 from .risk import tail_metrics
 from .forecast_calendar import seasonal_reference
 
-WINDOW=1096
+WINDOW=entsog.FORECAST_DAYS
 ANNUAL_MIN_DAYS=730
 ANNUAL_MIN_OBS=650
 ANNUAL_BACKTEST_DAYS=730
@@ -45,6 +46,11 @@ def cached_bundle(store,now):
         if right<first:break
         month=entsog.cached_month(store,left,right,now)
         if month is not None:months.append(month)
+        # Exact fixed repair slices retain their original vintages. A
+        # complete monthly copy supersedes the need for partial repair.
+        if right.day==monthrange(right.year,right.month)[1] and (
+            month is None or month.valid_slots<((right-left).days+1)*len(entsog.FIELDS)):
+            months.extend(m for _,_,m in entsog.cached_history_slices(store,left,right,now))
     try:return entsog.combine(months,first,last)
     except SourceUnavailable:return None
 

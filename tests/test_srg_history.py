@@ -8,7 +8,7 @@ from gasops_app.store import Store
 
 NOW=datetime(2026,12,1,18,tzinfo=timezone.utc)
 
-def seed_month(store,first,last,*,value_for_day=None):
+def seed_month(store,first,last,*,value_for_day=None,key=None,acquired=NOW):
     rows=[]
     for i in range((last-first).days+1):
         day=first+timedelta(days=i)
@@ -18,7 +18,7 @@ def seed_month(store,first,last,*,value_for_day=None):
                 "periodFrom":datetime.combine(day,datetime.min.time().replace(hour=6),ROME).isoformat(),
                 "periodTo":datetime.combine(day+timedelta(days=1),datetime.min.time().replace(hour=6),ROME).isoformat(),
                 "flowStatus":"Provisional","value":100_000_000 if value_for_day is None else value_for_day(day)})
-    store.cache(entsog.monthly_key(first),NOW.isoformat(),json.dumps({"operationalData":rows,
+    store.cache(key or entsog.monthly_key(first),acquired.isoformat(),json.dumps({"operationalData":rows,
         "meta":{"count":len(rows),"total":len(rows),"offset":0,"limit":500}}))
 
 
@@ -482,3 +482,149 @@ def test_transient_probe_cannot_bypass_retry_after(tmp_path,monkeypatch):
     assert calls==[work[0][0]]
     assert saved["srg_history_batch"]["stop_reason"]=="provider_pause"
     assert h.provider_paused(saved,"entsog",NOW+timedelta(minutes=30))
+
+
+def test_repair_reproduces_three_missing_months_and_unblocks_seasonal_gate(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    missing={date(2024,7,1),date(2025,1,1),date(2025,7,1)}
+    for first,end in entsog.month_windows(date(2026,11,30),36):
+        if first not in missing:seed_month(store,first,end)
+    old=NOW-timedelta(hours=3)
+    attempts={str(a):{"outcome":"failed","at":old.isoformat(),"reason_code":"timeout","failure_streak":1} for a in missing}
+    attempts["2025-07-01"].update(reason_code="http_error",http_status=502,failure_streak=3)
+    ops.checkpoint(store,old.isoformat(),replace={"srg_history_attempts":attempts})
+    series,_=f.history(f.cached_bundle(store,NOW),NOW)
+    assert series.notna().sum()==1003
+    assert not f._annual_ready(series)
+    calls=[]
+    def fetch(store,a,b,*,now,refresh):
+        assert refresh and (b-a).days<7
+        calls.append((a,b))
+        seed_month(store,a,b,key=entsog.history_slice_key(a,b),acquired=now)
+        month=a.replace(day=1)
+        end=month.replace(day=31)
+        return next(m for left,right,m in entsog.cached_history_slices(store,month,end,now) if (left,right)==(a,b))
+    monkeypatch.setattr(entsog,"load_history_slice",fetch)
+    monkeypatch.setattr(entsog,"load_history_month",lambda *a,**kw:pytest.fail("Unexpected monthly retry"))
+    monkeypatch.setattr(entsog,"retrieve",lambda *a,**kw:pytest.fail("Unexpected network request"))
+    work=h.plan(store,ops.journal(store),NOW)
+    assert [a for a,_ in work]==[date(2025,1,1),date(2025,7,1),date(2024,7,1)]
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    series,_=f.history(f.cached_bundle(store,NOW),NOW)
+    assert series.notna().sum()==1024 and not f._annual_ready(series)
+    assert not h.plan(store,ops.journal(store),NOW+timedelta(minutes=1))
+    later=NOW+timedelta(minutes=3)
+    work=h.plan(store,ops.journal(store),later)
+    assert [a for a,_ in work]==[date(2025,1,8),date(2025,7,8),date(2024,7,8)]
+    h.recover(store,work,clock=lambda:later,pause=lambda _:None)
+    series,_=f.history(f.cached_bundle(store,later),later)
+    assert series.notna().sum()==1045 and f._annual_ready(series)
+    saved=ops.journal(store)
+    assert saved["srg_history_attempts"]==attempts
+    assert len(saved["srg_history_slice_attempts"])==6
+    assert saved["srg_history_batch"]["complete"]==3
+    assert all(w["mode"]=="slice" for w in saved["srg_history_batch"]["planned_windows"])
+    assert len(calls)==len(set(calls))==6
+
+
+def test_complete_repaired_month_skipped_and_original_acquisition_preserved(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    first,end=date(2025,1,1),date(2025,1,31)
+    for i,(a,b) in enumerate(entsog.history_slices(first,end)):
+        seed_month(store,a,b,key=entsog.history_slice_key(a,b),acquired=NOW-timedelta(hours=i))
+    copies=entsog.cached_history_slices(store,first,end,NOW)
+    assert len(copies)==5
+    assert sorted(m.retrieved_at for _,_,m in copies)==[NOW-timedelta(hours=i) for i in reversed(range(5))]
+    assert not h._missing_days(None,copies,first,end)
+    assert entsog.cached_month(store,first,end,NOW) is None
+    b=f.cached_bundle(store,NOW)
+    s,flags=f.history(b,NOW)
+    assert s.notna().sum()==31
+    assert "acquisition_oldest="+(NOW-timedelta(hours=4)).isoformat() in flags["2025-01-31"]
+    assert not any(a.month==1 and a.year==2025 for a,_ in h.plan(store,{},NOW))
+
+
+def test_short_window_loader_preserves_previous_raw_copy_on_silent_omission(tmp_path,monkeypatch):
+    from gasops_app import public_data
+    store=Store(tmp_path/"history.sqlite3")
+    a,b=date(2025,7,1),date(2025,7,7)
+    key=entsog.history_slice_key(a,b)
+    seed_month(store,a,b,key=key,acquired=NOW-timedelta(hours=1))
+    before=store.cached(key)
+    payload=json.loads(before[1])
+    payload["operationalData"].pop()
+    payload["meta"].update(count=20,total=20)
+    requests=[]
+    class Response:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def raise_for_status(self):pass
+        def iter_content(self,**kwargs):yield json.dumps(payload).encode()
+    def get(*args,**kwargs):
+        requests.append(kwargs)
+        return Response()
+    monkeypatch.setattr(public_data,"utc_now",lambda:NOW)
+    monkeypatch.setattr(public_data.requests,"get",get)
+    month=entsog.load_history_slice(store,a,b,now=NOW,refresh=True)
+    assert len(requests)==1
+    assert requests[0]["params"]["from"]==str(a) and requests[0]["params"]["to"]==str(b)
+    assert month.failed and month.cached and month.valid_slots==21
+    assert month.retrieved_at==NOW-timedelta(hours=1) and store.cached(key)==before
+    with pytest.raises(entsog.SourceSchemaError):
+        entsog.load_history_slice(store,a,b+timedelta(days=1),now=NOW)
+
+
+def test_failed_slice_has_own_backoff_and_does_not_repeat_same_month_in_batch(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    a,b=date(2025,7,1),date(2025,7,7)
+    # Complete other months so the first task must be the targeted repair.
+    for left,right in entsog.month_windows(date(2026,11,30),36):
+        if left!=a:seed_month(store,left,right)
+    saved={"srg_history_attempts":{str(a):{"at":(NOW-timedelta(hours=3)).isoformat(),
+        "outcome":"failed","reason_code":"timeout","failure_streak":1}},
+        "srg_history_slice_attempts":{h._slice_id(a,b):{"at":NOW.isoformat(),
+            "outcome":"failed","reason_code":"timeout","failure_streak":1}}}
+    assert h.plan(store,saved,NOW)==((a+timedelta(days=7),b+timedelta(days=7)),)
+    # No extra requests when a Retry-After embargo is active.
+    saved["provider_throttle"]={"entsog":NOW.isoformat()}
+    assert h.plan(store,saved,NOW+timedelta(minutes=3))==()
+
+
+def test_history_plan_ignores_expired_month_and_missing_days_before_exact_horizon(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    now=NOW+timedelta(days=2)
+    last=h.closed_gas_day(now)
+    first=last-timedelta(days=entsog.FORECAST_DAYS-1)
+    assert first==date(2023,12,3)
+    month_start=first.replace(day=1)
+    month_end=date(2023,12,31)
+    expired=(date(2023,11,1),date(2023,11,30))
+    monkeypatch.setattr(entsog,"month_windows",lambda *a:iter(((month_start,month_end),expired)))
+    # Missing December 1-2 cannot trigger a repair; November is not read.
+    seed_month(store,first,month_end,acquired=now)
+    reads=[]
+    original=entsog.cached_month
+    def read(store,a,b,at):
+        reads.append((a,b))
+        return original(store,a,b,at)
+    monkeypatch.setattr(entsog,"cached_month",read)
+    assert h.plan(store,{},now)==()
+    assert reads==[(month_start,month_end)]
+    # A missing day inside the horizon must still be repaired.
+    seed_month(store,first+timedelta(days=1),month_end,acquired=now)
+    saved={"srg_history_attempts":{str(month_start):{"at":(now-timedelta(hours=3)).isoformat(),
+        "outcome":"failed","reason_code":"timeout","failure_streak":1}}}
+    assert h.plan(store,saved,now)==((month_start,date(2023,12,7)),)
+
+
+def test_missing_days_detects_empty_csv_totals_but_preserves_observed_zero(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    first,last=date(2025,7,1),date(2025,7,31)
+    end=first+timedelta(days=6)
+    seed_month(store,first,end,key=entsog.history_slice_key(first,end),value_for_day=lambda _:0)
+    copies=entsog.cached_history_slices(store,first,last,NOW)
+    bundle=entsog.combine([m for _,_,m in copies],first,last)
+    assert bundle.rows.loc[bundle.rows["period"]==str(first),"demand_gwh"].iloc[0] in (0,0.0,"0.0","0")
+    assert bundle.rows.loc[bundle.rows["period"]==str(end+timedelta(days=1)),"demand_gwh"].iloc[0]==""
+    assert h._missing_days(None,copies,first,last)=={
+        end+timedelta(days=i) for i in range(1,25)}

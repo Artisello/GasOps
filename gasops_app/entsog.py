@@ -34,7 +34,8 @@ FIELDS = tuple(POINTS.values())
 QUERY_POINTS = tuple(point[:-4].upper() + point[-4:] for point in POINTS)
 MAX_MONTHS = 13
 # Preserve the existing interactive loader default and bound.
-FORECAST_MONTHS = 37  # current partial month plus 36 previous calendar months
+FORECAST_MONTHS = 37  # calendar-month scan ceiling, not the forecast horizon
+FORECAST_DAYS = 1096  # shared inclusive daily coverage window
 
 
 @dataclass
@@ -265,6 +266,60 @@ def load_history_month(store,first,last,*,now,refresh=False):
         url=URL,parse=parse,ttl=timedelta(days=30),attempts=1,
         timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh,
         params=query_params(first,last))
+
+
+HISTORY_SLICE_CACHE="entsog-srg-history-slice-v1:"
+
+
+def history_slices(first,last):
+    """Fixed non-overlapping chunks within a civil month, at most seven days."""
+    if first.day!=1 or first.year!=last.year or first.month!=last.month or last<first:
+        raise ValueError("Mese SRG non valido.")
+    while first<=last:
+        end=min(last,first+timedelta(days=6))
+        yield first,end
+        first=end+timedelta(days=1)
+
+
+def history_slice_key(first,last):
+    return f"{HISTORY_SLICE_CACHE}{first}:{last}"
+
+
+def cached_history_slices(store,first,last,now):
+    """Only deterministic exact keys; never scan arbitrary historic windows."""
+    windows=tuple(history_slices(first,last))
+    keys={history_slice_key(a,b):(a,b) for a,b in windows}
+    entries=store.cached_exact_batch(keys,max_bytes=5_000_000,per_entry=1_000_000)
+    copies=[]
+    for key,(stamp,raw) in entries.items():
+        a,b=keys[key]
+        try:
+            at=datetime.fromisoformat(stamp)
+            if at.utcoffset() is None or at>now or b>_last_completed(at):continue
+            copies.append((a,b,parse_month(json.loads(raw),a,b,at,cached=True,allow_partial=True)))
+        except (ValueError,TypeError,KeyError,SourceUnavailable):continue
+    return copies
+
+
+def load_history_slice(store,first,last,*,now,refresh=False):
+    month_start=first.replace(day=1)
+    month_end=first.replace(day=monthrange(first.year,first.month)[1])
+    if (first,last) not in tuple(history_slices(month_start,month_end)) or last>_last_completed(now):
+        raise SourceSchemaError("Finestra breve SRG non valida.")
+    prior=next((m for a,b,m in cached_history_slices(store,month_start,month_end,now)
+                if (a,b)==(first,last)),None)
+    protected={key for key,v in prior.values.items() if v is not None} if prior is not None else set()
+    def parse(text,at,**kwargs):
+        if last>_last_completed(at):
+            raise SourceSchemaError("Finestra breve SRG non ancora conclusa.")
+        result=parse_month(json.loads(text),first,last,at,allow_partial=True,**kwargs)
+        if not kwargs.get("cached",False) and protected.difference(result.values):
+            raise SourceSchemaError("Risposta breve SRG omette valori già acquisiti; copia conservata.",
+                                    code="pagination_incomplete")
+        return result
+    return retrieve(store,key=history_slice_key(first,last),name="ENTSOG · recupero breve SRG",
+        url=URL,params=query_params(first,last),parse=parse,ttl=timedelta(days=30),
+        attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh)
 
 
 def combine(months: list[Month], first: date, last: date, *, documentary_only=False) -> Bundle:
