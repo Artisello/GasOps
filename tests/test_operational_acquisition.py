@@ -753,3 +753,48 @@ def test_bulk_diagnostics_exclude_other_windows_and_future_attempts(provider):
     item["at"]=NOW.isoformat()
     assert diagnostics(network,saved,DAY,NOW)["groups"][0]["numeric_cells"]==112
     assert all(r["outcome"]=="not_recorded" for r in diagnostics(network,saved,DAY-timedelta(days=1),NOW)["groups"])
+
+
+@pytest.mark.parametrize("paused",[False,True])
+def test_deferred_lane_explains_unaccounted_work_and_provider_pause(tmp_path,monkeypatch,paused):
+    from gasops_app import event_recovery
+    store=Store(tmp_path/"state.sqlite3")
+    monkeypatch.setattr(ops,"utc_now",lambda:NOW)
+    entry={"state":"queued","planned":106,"queued_at":NOW.isoformat()}
+    ops.checkpoint(store,NOW.isoformat(),replace={"cycle_owner":ops._OWNER,
+                                                  "cycle":{"entsog":entry}})
+    def run():
+        for i in range(4):
+            ops.checkpoint(store,NOW.isoformat(),tally=("entsog",i==3))
+        if paused:
+            event_recovery.throttle(store,ops.journal(store),"entsog",NOW,
+                {"reason_code":"rate_limit","http_status":429,"retry_after_seconds":3600,
+                 "private":"not exported"})
+    ops._run_lane(store,"entsog",entry,run)
+    lane=ops.acquisition_progress(ops.journal(store),NOW)["lanes"]["entsog"]
+    assert lane["state"]=="deferred" and lane["attempted"]==4 and lane["failed"]==1
+    assert lane["unattempted"]==102
+    if paused:
+        assert lane["stop_reason"]=="provider_pause"
+        assert lane["provider_retry_at"]==(NOW+timedelta(hours=1)).isoformat()
+        assert lane["provider_throttle_evidence"]=={"at":NOW.isoformat(),
+            "reason_code":"rate_limit","http_status":429,"retry_after_seconds":3600}
+    else:
+        assert lane["stop_reason"]=="planned_work_not_accounted"
+        assert "provider_retry_at" not in lane
+
+
+def test_worker_exception_keeps_completed_tallies(tmp_path,monkeypatch):
+    store=Store(tmp_path/"state.sqlite3")
+    monkeypatch.setattr(ops,"utc_now",lambda:NOW)
+    entry={"state":"queued","planned":6,"queued_at":NOW.isoformat()}
+    ops.checkpoint(store,NOW.isoformat(),replace={"cycle_owner":ops._OWNER,
+                                                  "cycle":{"entsog":entry}})
+    def run():
+        ops.checkpoint(store,NOW.isoformat(),tally=("entsog",False))
+        raise RuntimeError("fixture")
+    with pytest.raises(RuntimeError):
+        ops._run_lane(store,"entsog",entry,run)
+    lane=ops.acquisition_progress(ops.journal(store),NOW)["lanes"]["entsog"]
+    assert lane["state"]=="failed" and lane["attempted"]==1
+    assert lane["stop_reason"]=="worker_exception"

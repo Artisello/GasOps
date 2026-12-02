@@ -74,6 +74,8 @@ def acquisition_progress(saved,now):
             item["state"]="running"
             item.pop("finished_at",None)
             item.pop("duration_seconds",None)
+            for field in ("stop_reason","unattempted","provider_retry_at","provider_throttle_evidence"):
+                item.pop(field,None)
         if start and start>now:
             item["state"]="queued"
             item.pop("started_at",None)
@@ -542,24 +544,44 @@ _RUNNING = {}
 
 
 def _run_lane(store, name, entry, run):
-    from .event_recovery import provider_paused
+    from .event_recovery import provider_paused,provider_retry_at
     at=utc_now()
     checkpoint(store,at.isoformat(),cycle={name:{**entry,"state":"running","started_at":at.isoformat()}})
     state="failed"
+    outcome={"stop_reason":"worker_exception"}
     try:
         result=run()
         saved=journal(store)
         entry=saved["cycle"][name]
+        outcome={}
         if name in ("entsog","gie"):
-            if provider_paused(saved,name,utc_now()) or entry.get("attempted",0)<entry["planned"]:
+            checked=utc_now()
+            remaining=max(0,entry["planned"]-entry.get("attempted",0))
+            outcome["unattempted"]=remaining
+            if provider_paused(saved,name,checked):
                 state="deferred"
-            else:state="failed" if entry.get("failed") else "completed"
+                retry=provider_retry_at(saved,name)
+                outcome.update(stop_reason="provider_pause",
+                               provider_retry_at=retry.isoformat() if retry else None)
+                evidence=saved.get("provider_throttle_evidence",{}).get(name,{})
+                if evidence.get("at")==saved.get("provider_throttle",{}).get(name):
+                    outcome["provider_throttle_evidence"]=evidence
+            elif remaining:
+                state="deferred"
+                # Planned units and tallies are not a count of HTTP calls.
+                # Without an explicit pause we cannot infer the exact cause.
+                outcome["stop_reason"]="planned_work_not_accounted"
+            else:
+                state="failed" if entry.get("failed") else "completed"
+                outcome["stop_reason"]="planned_work_accounted"
         else:
             state="completed"
         return result
     finally:
         end=utc_now()
-        checkpoint(store,end.isoformat(),cycle={name:{**entry,"state":state,"started_at":at.isoformat(),
+        # Preserve the latest tallies even when the worker raised.
+        entry=journal(store).get("cycle",{}).get(name,entry)
+        checkpoint(store,end.isoformat(),cycle={name:{**entry,**outcome,"state":state,"started_at":at.isoformat(),
             "finished_at":end.isoformat(),"duration_seconds":round((end-at).total_seconds(),2)}})
 
 

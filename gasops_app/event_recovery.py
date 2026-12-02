@@ -43,7 +43,11 @@ def throttle(store,saved,family,now,fields):
     saved.setdefault("provider_throttle",{})[family]=at
     saved.setdefault("provider_retry_at",{})[family]=until.isoformat()
     from .operational_acquisition import checkpoint
-    checkpoint(store,at,provider_throttle={family:at},provider_retry_at={family:until.isoformat()})
+    evidence={"at":at,"reason_code":fields.get("reason_code"),
+              "http_status":fields.get("http_status"),"retry_after_seconds":delay}
+    saved.setdefault("provider_throttle_evidence",{})[family]=evidence
+    checkpoint(store,at,provider_throttle={family:at},provider_retry_at={family:until.isoformat()},
+               provider_throttle_evidence={family:evidence})
     return True
 
 
