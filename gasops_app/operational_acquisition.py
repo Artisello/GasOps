@@ -178,7 +178,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     needed.append(day)
                     if inventory_gap:inventory_gaps.append(day)
                     if source in ("srg","network") and (not ok or not observed):coverage_pending=True
-                    if source in ("srg","network") and not ok and request.get("at")==status[0] and request.get("reason_code") in ("timeout","connection"):
+                    if source in ("srg","network") and not ok and request.get("at")==status[0] and (request.get("reason_code") in ("timeout","connection") or request.get("http_status") in (502,504)):
                         previous_size=request.get("window_days")
                         if type(previous_size) is not int:
                             try:previous_size=(date.fromisoformat(request["last"])-date.fromisoformat(request["first"])).days+1
@@ -278,9 +278,10 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     from .event_recovery import execute,provider_paused,throttle
     # A cold/replaced store must not wait behind the entire visible network
     # queue for its first forecast history. Move the already planned bounded
-    # batch forward only when there is no readable SRG bundle. No extra
+    # batch forward only when there is no readable SRG bundle and no due
+    # visible-network bootstrap. Give live flows the first chance. No extra
     # requests, parallel ENTSOG traffic or bypass of provider embargoes.
-    if history_work and not provider_paused(saved,"entsog",clock()):
+    if history_work and bulk_day is None and not provider_paused(saved,"entsog",clock()):
         from .operational_demand_forecast import cached_bundle
         from .operational_snapshot import read_view
         with read_view(store) as view:

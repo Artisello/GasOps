@@ -48,27 +48,58 @@ def parse(text,bindings,first,last,acquired,*,cached=False,failed=False):
         grouped[key].append(row)
     expected={first+timedelta(days=i) for i in range((last-first).days+1)}
     snapshots=[]
+    numeric=0
     manifest=({"offset":0,"acquired_at":acquired.isoformat(),"sha256":sha256(text.encode()).hexdigest(),
                "count":len(rows),"total":integer(meta["total"]),"count_verified":True,
                "scope":"multi_point_physical_flow"},)
     for b in bindings:
         records=parse_observations(grouped[b.point_direction],b,first,last,acquired)
-        if (len(records)!=len(expected) or {r.gas_day for r in records}!=expected or
+        days={r.gas_day for r in records}
+        if (len(records)!=len(days) or not days<=expected or
             any(r.quality_status!="valid" or r.value is None or not r.value.is_finite() or r.value<0 for r in records)):
-            raise SourceSchemaError("Copertura numerica massiva incompleta",code="scope_incomplete")
+            raise SourceSchemaError("Celle numeriche massicce non valide",code="scope_invalid")
+        if not records:continue
+        numeric+=len(records)
         snapshots.append(Snapshot(b.point_direction,records,first,last,acquired,cached,failed,True,
             partial_reasons=("bulk_flow_only","pagination_unverified"),page_manifest=manifest,
             acquisition_mode="bulk_flow_documentary"))
-    return {"snapshots":tuple(snapshots),"cached":cached,"failed":failed,"acquired":acquired}
+    incomplete=numeric<len(bindings)*len(expected)
+    # Salvage genuine omissions only from an entirely received page. Do not
+    # infer omissions from a truncated page or discard conflicting revisions.
+    if not numeric or (incomplete and integer(meta["total"])!=len(rows)):
+        raise SourceSchemaError("Copertura numerica massiva incompleta",code="scope_incomplete")
+    if incomplete:
+        from dataclasses import replace
+        snapshots=[replace(s,partial_reasons=(*s.partial_reasons,"bulk_scope_incomplete")) for s in snapshots]
+    return {"snapshots":tuple(snapshots),"cached":cached,"failed":failed,"acquired":acquired,
+            "partial":incomplete}
 
 
-def load_group(store,bindings,first,last,now):
+def load_group(store,bindings,first,last,now,*,refresh=False):
     if not 1<=len(bindings)<=8 or not 0<=(last-first).days<14 or last>closed_gas_day(now):
         raise ValueError("Perimetro massivo non valido")
-    return retrieve(store,key=prefix(bindings)+f"{first}:{last}",name="ENTSOG · flussi massivi",
+    key=prefix(bindings)+f"{first}:{last}"
+    def validated(raw,at,**kw):
+        result=parse(raw,bindings,first,last,at,**kw)
+        if not kw.get("cached",False):
+            previous=store.cached_bounded(key,max_bytes=MAX_BYTES)
+            if previous:
+                stamp=timestamp(previous[0])
+                if stamp is not None and stamp<=at:
+                    try:
+                        old=parse(previous[1],bindings,first,last,stamp,cached=True)
+                    except (ValueError,TypeError,KeyError):
+                        old=None
+                    if old is not None:
+                        def cells(item):
+                            return {(s.point_direction,r.gas_day) for s in item["snapshots"] for r in s.records}
+                        if not cells(old)<=cells(result):
+                            raise SourceSchemaError("Aggiornamento massivo omette celle già valide",code="scope_incomplete")
+        return result
+    return retrieve(store,key=key,name="ENTSOG · flussi massivi",
         url=URL,params={"pointDirection":",".join(b.point_direction for b in bindings),"from":str(first),
         "to":str(last),"indicator":"Physical Flow","periodType":"day","timeZone":"CET","limit":500,"offset":0},
-        parse=lambda raw,at,**kw:parse(raw,bindings,first,last,at,**kw),
+        parse=validated,refresh=refresh,
         ttl=TTL,attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,max_bytes=MAX_BYTES)
 
 
@@ -108,21 +139,23 @@ def recover(store,network,catalog,day,now,*,clock,pause,elapsed=monotonic):
         if at is not None and at<=clock() and clock()-at<retry_delay(previous):continue
         fields={"reason_code":None,"http_status":None}
         started=elapsed()
-        numeric=0; reused=None; acquired=None
+        numeric=0; reused=None; acquired=None; partial=False
         try:
-            result=load_group(store,group,first,day,now)
+            result=load_group(store,group,first,day,now,refresh=previous.get("outcome") in ("partial","failed"))
             failed=result["failed"]
             reused=bool(result["cached"])
             acquired=result["acquired"].isoformat()
             numeric=sum(len(s.records) for s in result["snapshots"])
+            partial=bool(result.get("partial"))
             if failed:fields=refresh_diagnostic_fields(result)
+            elif partial:fields["reason_code"]="scope_incomplete"
         except (SourceUnavailable,ValueError,OSError) as exc:
             fields=acquisition_diagnostic_fields(exc)
             failed=True
         at=clock()
         count=previous.get("failure_streak",0)
         streak=min(8,count+1) if previous.get("reason_code")==fields["reason_code"] else 1
-        item={"at":at.isoformat(),"first":str(first),"last":str(day),"outcome":"failed" if failed else "complete",
+        item={"at":at.isoformat(),"first":str(first),"last":str(day),"outcome":"failed" if failed else "partial" if partial else "complete",
               "failure_streak":streak if failed else 0,"duration_seconds":round(max(0,elapsed()-started),3),
               "expected_cells":len(group)*14,"numeric_cells":numeric,"cache_reused":reused,
               "acquired_at":acquired,**fields}

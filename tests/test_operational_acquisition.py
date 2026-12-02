@@ -532,8 +532,9 @@ def test_successful_srg_recovery_clears_only_its_daily_failure(provider,monkeypa
 
 
 @pytest.mark.parametrize("source",["srg","network"])
+@pytest.mark.parametrize("reason,http_status",[("timeout",None),("http_error",502),("http_error",504)])
 @pytest.mark.parametrize("previous_size,expected_size",[(28,7),(7,1),(1,1)])
-def test_entsog_transport_recovery_narrows_only_failed_windows(source,previous_size,expected_size):
+def test_entsog_transport_recovery_narrows_only_failed_windows(source,previous_size,expected_size,reason,http_status):
     network=load_network_assets()
     key="srg" if source=="srg" else verified_bindings(network)[0].point_direction
     at=(NOW-timedelta(hours=3)).isoformat()
@@ -541,7 +542,7 @@ def test_entsog_transport_recovery_narrows_only_failed_windows(source,previous_s
     targets=["srg"] if source=="srg" else [b.point_direction for b in verified_bindings(network)]
     saved={"attempts":{k:{str(d):[at,True,True] for d in ops._days(first,DAY)} for k in targets}}
     failed=list(ops._days(DAY-timedelta(days=previous_size-1),DAY))
-    saved["daily_request_failures"]={key:{str(d):{"at":at,"outcome":"failed","reason_code":"timeout",
+    saved["daily_request_failures"]={key:{str(d):{"at":at,"outcome":"failed","reason_code":reason,"http_status":http_status,
                      "window_days":previous_size,"failure_streak":1} for d in failed}}
     for d in failed:saved["attempts"][key][str(d)]=[at,False,False]
     work=ops.plan(network,saved,NOW,first=first,last=DAY,sources=(source,))
@@ -652,16 +653,19 @@ def test_bulk_documentary_bootstrap_projects_224_cells_in_two_calls(provider):
     assert len(run["requests"])==before
 
 
-def test_bulk_incomplete_response_does_not_replace_or_invent_observations(provider):
+def test_bulk_incomplete_response_recovers_positive_evidence_without_inventing_observations(provider):
     from gasops_app import entsog_bulk
     from gasops_app.italian_network_sources import load_catalog
     network,store,run=provider
     catalog=load_catalog(store)
     run["fail_day"]=DAY
     assert not entsog_bulk.recover(store,network,catalog,DAY,NOW,clock=lambda:NOW,pause=lambda _:None)
-    assert not entsog_bulk.cached_snapshots(store,network,DAY-timedelta(days=13),DAY,NOW)
+    snapshots=entsog_bulk.cached_snapshots(store,network,DAY-timedelta(days=13),DAY,NOW)
+    assert len(snapshots)==16 and sum(len(s.records) for s in snapshots)==208
+    assert all(s.partial and "bulk_scope_incomplete" in s.partial_reasons for s in snapshots)
+    assert all(o.gas_day!=DAY for s in snapshots for o in s.records)
     saved=ops.journal(store)
-    assert len(saved["bulk_flow_attempts"])==2 and all(r["outcome"]=="failed" for r in saved["bulk_flow_attempts"].values())
+    assert len(saved["bulk_flow_attempts"])==2 and all(r["outcome"]=="partial" for r in saved["bulk_flow_attempts"].values())
     assert not saved.get("attempts")
     # Traditional requests still recover the individually available days.
     run["fail_day"]=None
@@ -736,10 +740,10 @@ def test_cold_bulk_benchmark_reports_partial_failure_without_sequential_requests
     network,store,run=provider
     run["fail_day"]=DAY
     report=benchmark(store,network,DAY,sha="fixture",clock=lambda:NOW)
-    assert not report["full_numeric_grid"] and report["projected_cells"]==0
+    assert not report["full_numeric_grid"] and report["projected_cells"]==208
     assert report["group_fresh_successes"]==0 and report["group_attempts_recorded"]==2
     assert len(run["requests"])==3
-    assert all(r["outcome"]=="failed" and r["numeric_cells"]==0 for r in report["groups"])
+    assert all(r["outcome"]=="partial" and r["numeric_cells"]==104 for r in report["groups"])
 
 
 def test_bulk_diagnostics_exclude_other_windows_and_future_attempts(provider):
@@ -798,3 +802,45 @@ def test_worker_exception_keeps_completed_tallies(tmp_path,monkeypatch):
     lane=ops.acquisition_progress(ops.journal(store),NOW)["lanes"]["entsog"]
     assert lane["state"]=="failed" and lane["attempted"]==1
     assert lane["stop_reason"]=="worker_exception"
+
+
+def test_bulk_partial_retry_completes_and_later_omission_cannot_erase_valid_cells(provider):
+    from gasops_app import entsog_bulk
+    from gasops_app.italian_network_sources import load_catalog
+    network,store,run=provider
+    catalog=load_catalog(store)
+    first=DAY-timedelta(days=13)
+    run["fail_day"]=DAY
+    assert not entsog_bulk.recover(store,network,catalog,DAY,NOW,clock=lambda:NOW,pause=lambda _:None)
+    before=len(run["requests"])
+    soon=NOW+timedelta(minutes=30)
+    assert not entsog_bulk.recover(store,network,catalog,DAY,soon,clock=lambda:soon,pause=lambda _:None)
+    assert len(run["requests"])==before
+    later=NOW+timedelta(hours=1)
+    run.update(now=later,fail_day=None)
+    assert not entsog_bulk.recover(store,network,catalog,DAY,later,clock=lambda:later,pause=lambda _:None)
+    assert len(run["requests"])==before+2
+    assert sum(len(s.records) for s in entsog_bulk.cached_snapshots(store,network,first,DAY,later))==224
+    newest=later+timedelta(hours=13)
+    run.update(now=newest,fail_day=DAY)
+    group=entsog_bulk.groups(network)[0]
+    result=entsog_bulk.load_group(store,group,first,DAY,newest,refresh=True)
+    assert result["failed"] and result["cached"] and not result["partial"]
+    assert sum(len(s.records) for s in result["snapshots"])==112
+    assert result["acquired"]==later
+
+
+def test_cold_network_bootstrap_precedes_srg_history_when_both_due(provider,monkeypatch):
+    from gasops_app import entsog_bulk,srg_history
+    network,store,run=provider
+    calls=[]
+    def bulk(*args,**kwargs):
+        calls.append("bulk")
+        return False
+    def history(*args,**kwargs):
+        calls.append("history")
+    monkeypatch.setattr(entsog_bulk,"recover",bulk)
+    monkeypatch.setattr(srg_history,"recover",history)
+    ops.synchronize(store,network,(),NOW,clock=lambda:NOW,bulk_day=DAY,
+                    history_work=((date(2026,1,1),date(2026,1,31)),))
+    assert calls==["bulk","history"]
