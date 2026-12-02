@@ -52,6 +52,9 @@ def lines(data,*,compact=False):
             "Totale stimato dei sette giorni: "+fmt(fsum(p["estimate"] for p in pts))+" GWh."]
     if data.get("publication_state")=="evaluated_reference":
         output.append("Riferimento settimanale prevalente nel confronto cronologico: ripete la settimana precedente, non è una previsione stagionale.")
+        for model,decision in data.get("selection_decision",{}).get("candidates",{}).items():
+            if decision["failed_checks"]:
+                output.append(model+" · criteri di promozione non superati: "+", ".join(decision["failed_checks"])+".")
     elif data.get("reference_only"):
         output.append("Solo riferimento settimanale non validato: ripete la settimana precedente. Storico insufficiente per selezionare un modello.")
     for p in (pts[:1] if compact else pts):
