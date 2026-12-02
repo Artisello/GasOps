@@ -361,3 +361,58 @@ def test_backtest_reports_missing_weeks_for_every_confidence_level():
         assert row["strict_exceedances"] is None
         assert row["status"]=="insufficient_evaluation_support"
     json.dumps(back,allow_nan=False)
+
+
+def test_recent_level_correction_uses_matured_out_of_sample_week(monkeypatch):
+    from gasops_app import forecast as module
+    dates=pd.date_range("2024-01-01",periods=730)
+    train=pd.Series(100.,index=dates)
+    train.iloc[-7:]=140.
+    future=pd.date_range(dates[-1]+timedelta(days=1),periods=7)
+    calls=[]
+    def baseline(history,target,daily,model):
+        assert history.index[-1]<target[0]
+        calls.append((history.index[-1],target[0],len(history)))
+        return np.full(len(target),100.)
+    monkeypatch.setattr(module,"_baseline",baseline)
+    plain,adapted=f._annual_pair(train,future)
+    assert np.all(plain==100.) and np.all(adapted==120.)
+    assert calls==[(dates[-1],future[0],730),(dates[-8],dates[-7],723)]
+    train.iloc[-1]=np.nan
+    plain,adapted=f._annual_pair(train,future)
+    assert np.all(plain==100.) and np.isnan(adapted).all()
+
+
+def test_adapted_candidate_only_promoted_when_all_original_gates_pass():
+    models=(f.BASELINE,f.ANNUAL,f.ADAPTIVE)
+    base={"mae":100.,"rmse":130.,"mae_path":110.,"rmse_path":140.}
+    scores={f.BASELINE:base,f.ANNUAL:{**base,"mae":98.},
+            f.ADAPTIVE:{**base,"mae":90.,"mae_path":100.}}
+    candidates={m:np.ones(7) for m in models}
+    selection=[None]*f.MIN_SELECTION
+    selected,decision=f._select_model(selection,scores,candidates,models)
+    assert selected==f.ADAPTIVE
+    assert decision["candidates"][f.ANNUAL]["failed_checks"]==["mae_gain_5pct"]
+    assert decision["candidates"][f.ADAPTIVE]["eligible"]
+    scores[f.ADAPTIVE]["rmse_path"]=141.
+    selected,decision=f._select_model(selection,scores,candidates,models)
+    assert selected==f.BASELINE
+    assert decision["candidates"][f.ADAPTIVE]["failed_checks"]==["rmse_path_no_worse"]
+    scores[f.ANNUAL]["mae"]=90.
+    selected,_=f._select_model(selection,scores,candidates,models)
+    assert selected==f.ANNUAL
+
+
+def test_adapted_model_selection_has_no_access_to_calibration():
+    # The same immutable score and promotion policy apply before calibration;
+    # all evaluated challengers must have a finite final path.
+    models=(f.BASELINE,f.ANNUAL,f.ADAPTIVE)
+    base={"mae":100.,"rmse":100.,"mae_path":100.,"rmse_path":100.}
+    scores={f.BASELINE:base,f.ANNUAL:{**base,"mae":110.},f.ADAPTIVE:{k:80. for k in base}}
+    predictions={f.BASELINE:np.ones(7),f.ANNUAL:np.ones(7),f.ADAPTIVE:np.full(7,np.nan)}
+    selected,decision=f._select_model([None]*f.MIN_SELECTION,scores,predictions,models)
+    assert selected==f.BASELINE
+    assert decision["candidates"][f.ADAPTIVE]["failed_checks"]==["finite_final_path"]
+    selected,decision=f._select_model([None]*(f.MIN_SELECTION-1),scores,predictions,models)
+    assert selected==f.BASELINE
+    assert not any(d["eligible"] for d in decision["candidates"].values())
