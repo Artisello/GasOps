@@ -588,3 +588,30 @@ def test_failed_slice_has_own_backoff_and_does_not_repeat_same_month_in_batch(tm
     # No extra requests when a Retry-After embargo is active.
     saved["provider_throttle"]={"entsog":NOW.isoformat()}
     assert h.plan(store,saved,NOW+timedelta(minutes=3))==()
+
+
+def test_history_plan_ignores_expired_month_and_missing_days_before_exact_horizon(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    now=NOW+timedelta(days=2)
+    last=h.closed_gas_day(now)
+    first=last-timedelta(days=entsog.FORECAST_DAYS-1)
+    assert first==date(2023,12,3)
+    month_start=first.replace(day=1)
+    month_end=date(2023,12,31)
+    expired=(date(2023,11,1),date(2023,11,30))
+    monkeypatch.setattr(entsog,"month_windows",lambda *a:iter(((month_start,month_end),expired)))
+    # Missing December 1-2 cannot trigger a repair; November is not read.
+    seed_month(store,first,month_end,acquired=now)
+    reads=[]
+    original=entsog.cached_month
+    def read(store,a,b,at):
+        reads.append((a,b))
+        return original(store,a,b,at)
+    monkeypatch.setattr(entsog,"cached_month",read)
+    assert h.plan(store,{},now)==()
+    assert reads==[(month_start,month_end)]
+    # A missing day inside the horizon must still be repaired.
+    seed_month(store,first+timedelta(days=1),month_end,acquired=now)
+    saved={"srg_history_attempts":{str(month_start):{"at":(now-timedelta(hours=3)).isoformat(),
+        "outcome":"failed","reason_code":"timeout","failure_streak":1}}}
+    assert h.plan(store,saved,now)==((month_start,date(2023,12,7)),)
