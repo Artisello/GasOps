@@ -5,7 +5,6 @@ from html import escape
 import json
 
 import streamlit as st
-from .freshness import timestamp
 
 from .italiano import data_it, numero
 from .system_status import StatusPolicy
