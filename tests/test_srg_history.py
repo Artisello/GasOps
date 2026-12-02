@@ -775,3 +775,29 @@ def test_cold_report_exposes_safe_ordinary_errors_and_durability(tmp_path,monkey
         "readable_srg_bundle":False,"acquisition_journal_present":True}
     assert "never export" not in json.dumps(recovery) and "/private/example" not in json.dumps(recovery)
 
+
+def test_cached_public_editions_reuse_parsing_but_not_mutable_results(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    first,last=date(2026,10,1),date(2026,10,31)
+    seed_month(store,first,last)
+    original=entsog.parse_month
+    calls=[]
+    def parse(*a,**kw):
+        calls.append(True)
+        return original(*a,**kw)
+    entsog._parsed_cached_edition.cache_clear()
+    monkeypatch.setattr(entsog,"parse_month",parse)
+    try:
+        one=entsog.cached_month(store,first,last,NOW)
+        expected=one.values.copy()
+        one.values.clear()
+        two=entsog.cached_month(store,first,last,NOW)
+        assert two.values==expected and len(calls)==1
+        # Same acquisition timestamp with corrected content must miss.
+        seed_month(store,first,last,value_for_day=lambda _:200_000_000)
+        three=entsog.cached_month(store,first,last,NOW)
+        assert three.values!=expected and len(calls)==2
+        assert entsog._parsed_cached_edition.cache_info().maxsize==96
+        assert entsog.cached_month(store,first,last,NOW-timedelta(seconds=1)) is None
+    finally:
+        entsog._parsed_cached_edition.cache_clear()
