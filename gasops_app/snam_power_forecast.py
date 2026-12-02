@@ -49,7 +49,7 @@ def join_power(d,batches,asof,*,strict,load):
     return d.join(pd.DataFrame(rows).set_index("target")),cols
 
 
-def evaluate(vintages,batches,horizon,asof,*,strict=True,load=True,forward=False,context=None,network=None):
+def evaluate(vintages,batches,horizon,asof,*,strict=True,load=True,forward=False,context=None,network=None,forward_metrics=("load","wind")):
     base_features=[*FEATURES,*EXTRA_FIELDS]
     if not set(base_features)<=set(vintages.columns):
         raise ValueError("Ricarica le annualità Jarvis con il modello esteso.")
@@ -65,7 +65,7 @@ def evaluate(vintages,batches,horizon,asof,*,strict=True,load=True,forward=False
     elif forward:
         from .terna_forward import join_forward
         if not strict:raise ValueError("Le previsioni richiedono acquisition-time cutoff.")
-        original,cols=join_forward(d,batches,asof)
+        original,cols=join_forward(d,batches,asof,metrics=forward_metrics)
     else:original,cols=join_power(d,batches,asof,strict=strict,load=load)
     base=d.dropna(subset=[*base_features,"weekly","actual","actual_published","weekly_published"])
     base=base[(base.label_cutoff<=asof)&(base.actual_published<=asof)&
@@ -95,4 +95,5 @@ def evaluate(vintages,batches,horizon,asof,*,strict=True,load=True,forward=False
         scores[k]={"mae":float(errors.abs().mean()),"rmse":float(np.sqrt((errors**2).mean())),
                    "bias":float(errors.mean()),"wape":float(100*errors.abs().sum()/f.actual.sum()) if f.actual.sum()>0 else None}
     return {"records":records,"scores":scores,"n":len(records),"start":start.date().isoformat(),"end":end.date().isoformat(),
-            "overlap":len(complete),"strict":strict,"load":load}
+            "overlap":len(complete),"strict":strict,"load":load,
+            "forward_metrics":list(forward_metrics) if forward else []}

@@ -76,3 +76,21 @@ def test_power_common_sample():
     assert all(pd.Timestamp(x["power_day"])==pd.Timestamp(x["origin"])-pd.Timedelta(3, unit="D") for x in r["records"])
     with pytest.raises(ValueError,match="giorni con dati comuni"):
         evaluate(v,bs[:14],2,asof,strict=True,load=True)
+
+
+def test_load_only_forecast_uses_existing_common_sample_and_original_cutoff():
+    from gasops_app.data import ROME
+    from gasops_app.entsog import _start
+    v,_,asof=fixture()
+    batches=[]
+    for target,row in samples(v,2).iterrows():
+        at=(row.origin+pd.Timedelta(12,unit="h")).to_pydatetime().replace(tzinfo=ROME)
+        day=target.date()
+        slots=int((_start(day+timedelta(days=1))-_start(day)).total_seconds()/900)
+        batches.append({"acquired":at.isoformat(),"first":str(day),"last":str(day),"session":"MSD1",
+                        "rows":[{"day":str(day),"metric":"load","gwh":float(row.demand),"slots":slots,"minutes":15}]})
+    r=evaluate(v,batches,2,asof,strict=True,forward=True,forward_metrics=("load",))
+    assert r["n"]==90 and r["forward_metrics"]==["load"]
+    assert all(pd.Timestamp(x["train_target_end"])<pd.Timestamp(x["origin"]) for x in r["records"])
+    with pytest.raises(ValueError,match="giorni con dati comuni"):
+        evaluate(v,batches,2,asof,strict=True,forward=True)

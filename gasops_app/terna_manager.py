@@ -24,7 +24,7 @@ def enabled():
 
 
 def credential_key(client, secret):
-    # Used only as an in-memory cache key; never logged or exported.
+    # Internal cache/archive namespace only; never logged or exported.
     return sha256((str(len(client)) + ":" + client + secret).encode()).digest()
 
 

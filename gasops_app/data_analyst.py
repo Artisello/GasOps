@@ -20,7 +20,7 @@ from .acer_market import bundled_lng,TERMINAL
 from .mase_archive import observations,as_bcm,MASE_SOURCE
 from .jarvis_archive import SOURCE as JARVIS
 from .terna_power import PORTAL
-from .terna_history import merge,stamp,batch_id,METRICS
+from .terna_history import stamp,batch_id
 from .snam_forecast import daily_vintages
 from .advanced_kpis import benchmark_scores
 from .bso_kpis import closed_gas_day
@@ -161,7 +161,8 @@ def catalog(state,now):
     attempt("Annuali Jarvis",annual)
     def power():
         from .terna_power import quantity_usable
-        hist=merge([],state.get("terna_history_v1",[]))
+        from .terna_history import observed_batches
+        hist=observed_batches(state,now)
         by={}
         for b in hist:
             acquired=stamp(b["acquired_at"])
@@ -174,17 +175,6 @@ def catalog(state,now):
                     by[key]=(acquired,{row["gwh"]},{batch_id(b)})
                 elif acquired==old[0]:
                     old[1].add(row["gwh"]);old[2].add(batch_id(b))
-        # If no archived history, offer the complete observed session acquisition.
-        if not by:
-            p=state.get("terna_power_v1",{}).get("power")
-            if p:
-                acquired=stamp(p["acquired"])
-                if acquired<=now:
-                    for r in p["rows"]:
-                        if quantity_usable(r) and r["metric"] in METRICS and r["gwh"] is not None and r["valid_slots"]==r["expected_slots"] and r["expected_slots"]>0:
-                            key=(r["gas_day"],r["metric"])
-                            if key not in by:by[key]=(acquired,set(),set())
-                            by[key][1].add(float(r["gwh"]))
         labels={"Thermal":"Termoelettrico (tutti i combustibili)","Wind":"Eolico","Photovoltaic":"Fotovoltaico","Hydro":"Idroelettrico","Geothermal":"Geotermico","load":"Fabbisogno elettrico"}
         for metric,label in labels.items():
             filtered=[(d,t,vs,ids) for (d,m),(t,vs,ids) in by.items() if m==metric and len(vs)==1]
@@ -343,7 +333,7 @@ def forecast_facts(state,now=None,*,include_restricted=False):
         sig=saved["signature"]
         if sig[0]==signatures and sig[1]==tuple(digest(b) for b in forward):
             r=saved["result"]
-            facts.append({"id":"backtest_terna_forward","source":"Terna MSD1 + Snam","url":PORTAL,"horizon":sig[2],"from":r["start"],"to":r["end"],"n":r["n"],"scores":r["scores"],"unit":"unità native Jarvis","limitation":"Previsioni acquisite prima del cutoff; importazioni con timestamp dichiarati; consuntivo Snam provvisorio."})
+            facts.append({"id":"backtest_terna_forward","source":"Terna MSD1 + Snam","url":PORTAL,"horizon":sig[2],"from":r["start"],"to":r["end"],"n":r["n"],"scores":r["scores"],"forecast_metrics":r.get("forward_metrics",["load","wind"]),"unit":"unità native Jarvis","limitation":"Previsioni acquisite prima del cutoff; importazioni con timestamp dichiarati; consuntivo Snam provvisorio."})
     from .terna_context import STATE as CONTEXT,SELECT,scopes,latest_rows,digest as context_digest
     batches=state.get(CONTEXT,[])
     for kind,unit,label in (("capacity","MW","Capacità disponibile prevista"),("exchange","GWh/giorno gas","Scambi esteri programmati")):

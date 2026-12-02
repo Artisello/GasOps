@@ -1,4 +1,4 @@
-"""Portable history controls, no shared app persistence."""
+"""Portable history controls and private automatic archive status."""
 import streamlit as st
 from .models import utc_now
 from .terna_history import STATE,MAX_BYTES,export,parse,merge,summary
@@ -7,7 +7,9 @@ from .terna_history import STATE,MAX_BYTES,export,parse,merge,summary
 def panel():
     archive=st.session_state.get(STATE,[])
     st.markdown("**Archivio storico Terna**")
-    st.caption("Acquisizioni di sessione · esportabili in JSON")
+    st.caption("Acquisizioni automatiche e importate · esportabili in JSON")
+    if st.session_state.get("terna_history_status_v1")=="unavailable":
+        st.caption("Archivio persistente non disponibile o pieno · dati di sessione conservati.")
     with st.expander("Ripristina / esporta archivio",expanded=False):
         with st.form("terna_history_import"):
             f=st.file_uploader("Archivio normalizzato I.G.O.R. (JSON)",type=["json"],key="terna_hist_file")

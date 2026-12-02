@@ -502,7 +502,9 @@ def load_power(client,secret,first,last,*,now=None):
             response_ok=True
             part=parse_power(payload,kind,first,last)
             rows.extend(part)
-            complete=all(r["gwh"] is not None for r in part)
+            # The historical forecast in Total Load is optional. Its absence
+            # does not invalidate a complete observed electricity load.
+            complete=all(r["gwh"] is not None for r in part if r["metric"]!="load_forecast")
             diagnostics[service]=service_diagnostic(service,now,outcome="acquired" if complete else "partial")
         except (SourceUnavailable,ValueError,TypeError,KeyError) as error:
             safe=isinstance(error,(SourceUnavailable,SourceSchemaError))

@@ -191,7 +191,7 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
         if only is None:
             return {}
         selected=None
-    # Read a complete current edition from the credential-scoped RAM cache.
+    # Read a validated current edition from the credential-scoped RAM cache.
     # Explicit historical lookups remain independent.
     if day is None and len(terna)==2 and all(terna):
         from .terna_recovery import restore_current
@@ -295,6 +295,8 @@ def collect_market_sources(store,selected,now,state,*,terna=(),clock=utc_now,onl
                 if name=="Terna · elettricità":
                     value,snapshot,queried=value
                     cache[power_key]=snapshot
+                    from .terna_history import remember_observation
+                    remember_observation(state,snapshot,clock())
                     if queried and day is None:power_attempt(state,result=snapshot)
                 elif name=="Terna · outlook":
                     value,snapshot=value

@@ -7,11 +7,11 @@ from .weather_gas import fetch
 from .weather import SOURCE as WEATHER
 from .entsog import SOURCE as ENTSOG
 from .data import ROME
-from .terna_power import PORTAL
 from .operational_sources import GIE_LINKS
 
 
-def session_features(state):
+def session_features(state,now=None):
+    now=now or utc_now()
     result={}
     saved=state.get("AGSI+_IT",{})
     agsi=saved.get("result")
@@ -25,20 +25,10 @@ def session_features(state):
         rows=[r for r in network.rows if r["indicator"]=="Physical Flow" and r["quality"]=="valido"]
         result["flow"]=Covariate("Flusso interconnessione "+network.point,series_from_rows(rows,"gas_day","value_gwh_d"),
                "GWh/d",network.point,ENTSOG,"Singolo punto/direzione · acquisizione "+network.acquired.isoformat())
-    from .terna_power import quantity_usable
-    terna=state.get("terna_power_v1")
-    if terna and terna.get("power"):
-        power=terna["power"]
-        for metric,label in (("Thermal","Termoelettrico Terna (tutti i combustibili)"),("Wind","Eolico Terna"),("Photovoltaic","Fotovoltaico Terna"),("load","Fabbisogno Terna")):
-            rows=[r for r in power["rows"] if quantity_usable(r) and r["metric"]==metric and r["gwh"] is not None]
-            if rows:
-                result["terna_"+metric]=Covariate(label,series_from_rows(rows,"gas_day","gwh"),"GWh elettrici","Italia",PORTAL,
-                    "Agg. gas day sperimentale, timestamp assunto inizio intervallo · "+power["acquired"])
     # Use the versioned historical catalog rather than only the last 14-day
     # download. Observed values only, no forward programmes in this lab.
     from .data_analyst import catalog
-    from .models import utc_now
-    items,_=catalog(state,utc_now())
+    items,_=catalog(state,now)
     for key in ("terna_Thermal","terna_Wind","terna_Photovoltaic","terna_load","terna_residual_wind_solar"):
         item=items.get(key)
         if item is not None:
@@ -52,7 +42,7 @@ def session_features(state):
     point=state.get(SELECT)
     if point:
         for ind in ("Physical Flow","Allocation","Firm Technical","Firm Booked","Firm Available"):
-            rows=records(batches,point,ind,utc_now(),strict=True)
+            rows=records(batches,point,ind,now,strict=True)
             if rows:
                 result["entsog_"+ind]=Covariate(NAMES[ind]+" "+point,series_from_rows(rows,"day","gwh"),
                     "GWh/d",point,ENTSOG,"Ultimo vintage acquisito; analisi retrospettiva")
