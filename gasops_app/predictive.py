@@ -98,8 +98,13 @@ def origin_frame(frame,external,horizon,reference=None):
     return result,ar,multi,last,ref
 
 
+def ridge_model():
+    """Shared fixed regularization and training-only feature scaling."""
+    return make_pipeline(StandardScaler(),Ridge(alpha=ALPHA))
+
+
 def _fit(train,point,cols):
-    model=make_pipeline(StandardScaler(),Ridge(alpha=ALPHA))
+    model=ridge_model()
     model.fit(train[cols],train["actual"])
     prediction=float(model.predict(point[cols])[0])
     if not np.isfinite(prediction):
