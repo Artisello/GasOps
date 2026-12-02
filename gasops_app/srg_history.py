@@ -20,12 +20,17 @@ TRANSIENT_PROBE_PAUSE=5.
 MONTH_LOCAL_FAILURES=frozenset(("no_observation","pagination_incomplete","conflicting_records"))
 
 
-def _due(item,now):
+def _retry_at(item,now):
     at=timestamp(item.get("at"))
-    if at is None or at>now:return True
+    if at is None or at>now:return None
     delay=max(PARTIAL_RETRY,retry_delay(item)) if item.get("outcome")=="partial" else retry_delay(item)
     if item.get("outcome") in ("complete","cached_complete"):delay=CACHE_REPAIR_RETRY
-    return now-at>=delay
+    return at+delay
+
+
+def _due(item,now):
+    retry=_retry_at(item,now)
+    return retry is None or now>=retry
 
 
 def _repair_window(first,end):
@@ -59,10 +64,21 @@ def _missing_days(month,copies,first,end):
     return days-observed
 
 
-def plan(store,saved,now):
-    if provider_paused(saved,"entsog",now):return ()
+def plan(store,saved,now,*,diagnostics=None):
+    """Optionally explain the same read-only plan; no additional provider calls."""
+    waiting=[]
+    if diagnostics is not None:
+        diagnostics.update(state="no_missing_closed_months",next_eligible_at=None,windows=[])
+    if provider_paused(saved,"entsog",now):
+        from .event_recovery import provider_retry_at
+        if diagnostics is not None:
+            diagnostics.update(state="provider_pause",next_eligible_at=provider_retry_at(saved,"entsog").isoformat())
+        return ()
     previous=timestamp(saved.get("srg_history_last_batch"))
-    if previous is not None and previous<=now<previous+INTERVAL:return ()
+    if previous is not None and previous<=now<previous+INTERVAL:
+        if diagnostics is not None:
+            diagnostics.update(state="batch_cooldown",next_eligible_at=(previous+INTERVAL).isoformat())
+        return ()
     last=closed_gas_day(now)
     cutoff=last-timedelta(days=729)
     history_first=last-timedelta(days=entsog.FORECAST_DAYS-1)
@@ -88,14 +104,15 @@ def plan(store,saved,now):
         if repair:
             # First transition respects the original monthly backoff. Once
             # active, each exact slice owns its own retry clock.
-            if not _due(item,now):continue
             due=[]
             for a,b in windows:
                 if not any(a<=d<=b for d in missing):continue
                 old=slice_attempts.get(_slice_id(a,b),{})
-                if _due(old,now):
+                retry=max(_retry_at(item,now) or now,_retry_at(old,now) or now)
+                if retry<=now:
                     at=timestamp(old.get("at"))
                     due.append((at is not None,at or now,a,b))
+                else:waiting.append(retry)
             if due:
                 _,_,a,b=min(due)
                 at=timestamp(item.get("at"))
@@ -104,6 +121,8 @@ def plan(store,saved,now):
             if item.get("outcome")=="failed":
                 retries[tier].append((timestamp(item.get("at")) or now,first,first,end))
             else:fresh[tier].append((first,end))
+        else:
+            waiting.append(_retry_at(item,now))
     # Recent biennial gaps precede older archive repair. Keep the existing
     # fair retry slot inside each priority tier, with one repair per month.
     selected=[]
@@ -113,6 +132,10 @@ def plan(store,saved,now):
         retry_work=[(a,b) for _,_,a,b in sorted(retries[tier])]
         selected+=fresh[tier][:remaining-1 if retry_work else remaining]
         selected+=retry_work[:BATCH-len(selected)]
+    if diagnostics is not None:
+        diagnostics.update(state="eligible" if selected else "retry_backoff" if waiting else "no_missing_closed_months",
+            next_eligible_at=now.isoformat() if selected else min(waiting).isoformat() if waiting else None,
+            windows=[{"first":str(a),"last":str(b),"mode":"slice" if _repair_window(a,b) else "month"} for a,b in selected])
     return tuple(selected)
 
 

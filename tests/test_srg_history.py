@@ -246,14 +246,15 @@ def test_empty_array_has_scoped_diagnostic():
     assert err.value.diagnostic_code=="no_observation"
 
 
-@pytest.mark.parametrize("clicked,paused,cooling,allowed,expected",[
-    (False,False,False,True,False),
-    (True,False,False,True,True),
-    (True,True,False,True,False),
-    (True,False,True,True,False),
-    (True,False,False,False,False),
+@pytest.mark.parametrize("clicked,paused,cooling,allowed,busy,expected",[
+    (False,False,False,True,False,False),
+    (True,False,False,True,False,True),
+    (True,True,False,True,False,False),
+    (True,False,True,True,False,False),
+    (True,False,False,False,False,False),
+    (True,False,False,True,True,False),
 ])
-def test_lab_recovery_control_is_explicit_and_respects_limits(monkeypatch,clicked,paused,cooling,allowed,expected):
+def test_lab_recovery_control_is_explicit_and_respects_limits(monkeypatch,clicked,paused,cooling,allowed,busy,expected):
     from types import SimpleNamespace
     from gasops_app import operational_demand_forecast_page as page,operational_progress
     calls=[]
@@ -262,7 +263,7 @@ def test_lab_recovery_control_is_explicit_and_respects_limits(monkeypatch,clicke
     store=object()
     job=object()
     def button(*args,**kwargs):
-        assert kwargs["disabled"]==(paused or cooling or not allowed)
+        assert kwargs["disabled"]==(paused or cooling or busy or not allowed)
         return clicked and not kwargs["disabled"]
     def schedule(*args,**kwargs):
         calls.append((args,kwargs))
@@ -273,7 +274,8 @@ def test_lab_recovery_control_is_explicit_and_respects_limits(monkeypatch,clicke
     monkeypatch.setattr(ops,"journal",lambda _:{"connections":{}})
     monkeypatch.setattr(operational_progress,"watch",lambda *a:watched.append(a))
     recovery={"provider_pause_active":paused,"provider_retry_at":(NOW+timedelta(minutes=30)).isoformat(),
-        "last_batch":NOW.isoformat() if cooling else None}
+        "last_batch":NOW.isoformat() if cooling else None,
+        "lane":{"state":"running"} if busy else {}}
     assert bool(page.recovery_control(store,NOW,recovery))==expected
     if expected:
         assert calls==[((store,None,NOW),{"sources":("srg",),"maintain_current":True,"forecast_history":True})]
@@ -628,3 +630,48 @@ def test_missing_days_detects_empty_csv_totals_but_preserves_observed_zero(tmp_p
     assert bundle.rows.loc[bundle.rows["period"]==str(end+timedelta(days=1)),"demand_gwh"].iloc[0]==""
     assert h._missing_days(None,copies,first,last)=={
         end+timedelta(days=i) for i in range(1,25)}
+
+
+def test_export_explains_actual_1033_day_history_and_retry_eligibility(tmp_path):
+    from gasops_app import operational_demand_forecast_page as page
+    store=Store(tmp_path/"history.sqlite3")
+    now=NOW+timedelta(days=1)
+    gaps={date(2024,7,1),date(2025,7,1)}
+    for first,end in entsog.month_windows(date(2026,11,30),36):
+        if first not in gaps:seed_month(store,first,end)
+    saved={"srg_history_attempts":{str(a):{"outcome":"failed","at":now.isoformat(),
+           "reason_code":"http_error","http_status":502,"failure_streak":3} for a in gaps}}
+    ops.checkpoint(store,now.isoformat(),replace=saved)
+    report=page.current_report(store,now)
+    assert report["report_schema"]=="srg_forecast_v2_repair_diagnostics"
+    assert report["observed_days"]==1033 and not report["available"]
+    assert report["observed_days_last_730"]==698
+    evidence=report["annual_readiness"]
+    assert evidence["first"]=="2024-12-01" and evidence["last"]=="2026-11-30"
+    assert evidence["valid_days"]==699 and evidence["calendar_days"]==730
+    assert not evidence["ready"] and not report["annual_candidate_ready"]
+    assert [m for m in evidence["months"] if m["missing_days"]]==[
+        {"month":7,"valid_days":31,"required_days":40,"missing_days":9}]
+    recovery=report["history_recovery"]
+    assert recovery["slice_attempts"]=={}
+    assert recovery["eligibility"]=={"state":"retry_backoff",
+        "next_eligible_at":(now+timedelta(hours=1)).isoformat(),"windows":[]}
+    later=now+timedelta(hours=1)
+    eligibility={}
+    work=h.plan(store,ops.journal(store),later,diagnostics=eligibility)
+    assert work==((date(2025,7,1),date(2025,7,7)),(date(2024,7,1),date(2024,7,7)))
+    assert eligibility["state"]=="eligible"
+    assert eligibility["windows"]==[{"first":str(a),"last":str(b),"mode":"slice"} for a,b in work]
+    json.dumps(report,allow_nan=False)
+
+
+@pytest.mark.parametrize("state",["provider_pause","batch_cooldown"])
+def test_recovery_plan_explains_existing_global_wait(tmp_path,state):
+    store=Store(tmp_path/"history.sqlite3")
+    saved=({"provider_throttle":{"entsog":NOW.isoformat()}} if state=="provider_pause"
+           else {"srg_history_last_batch":NOW.isoformat()})
+    diagnostics={}
+    assert not h.plan(store,saved,NOW,diagnostics=diagnostics)
+    assert diagnostics["state"]==state and diagnostics["windows"]==[]
+    expected=NOW+(timedelta(minutes=30) if state=="provider_pause" else h.INTERVAL)
+    assert diagnostics["next_eligible_at"]==expected.isoformat()
