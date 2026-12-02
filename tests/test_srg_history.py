@@ -615,3 +615,16 @@ def test_history_plan_ignores_expired_month_and_missing_days_before_exact_horizo
     saved={"srg_history_attempts":{str(month_start):{"at":(now-timedelta(hours=3)).isoformat(),
         "outcome":"failed","reason_code":"timeout","failure_streak":1}}}
     assert h.plan(store,saved,now)==((month_start,date(2023,12,7)),)
+
+
+def test_missing_days_detects_empty_csv_totals_but_preserves_observed_zero(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    first,last=date(2025,7,1),date(2025,7,31)
+    end=first+timedelta(days=6)
+    seed_month(store,first,end,key=entsog.history_slice_key(first,end),value_for_day=lambda _:0)
+    copies=entsog.cached_history_slices(store,first,last,NOW)
+    bundle=entsog.combine([m for _,_,m in copies],first,last)
+    assert bundle.rows.loc[bundle.rows["period"]==str(first),"demand_gwh"].iloc[0] in (0,0.0,"0.0","0")
+    assert bundle.rows.loc[bundle.rows["period"]==str(end+timedelta(days=1)),"demand_gwh"].iloc[0]==""
+    assert h._missing_days(None,copies,first,last)=={
+        end+timedelta(days=i) for i in range(1,25)}
