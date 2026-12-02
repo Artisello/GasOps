@@ -20,7 +20,9 @@ WINDOW=entsog.FORECAST_DAYS
 ANNUAL_MIN_DAYS=730
 ANNUAL_MIN_OBS=650
 ANNUAL_BACKTEST_DAYS=730
-ANNUAL_SELECTION_DAYS=90
+ANNUAL_SELECTION_DAYS=365
+MIN_ANNUAL_SELECTION_DAYS=90
+RESERVED_CALIBRATION_DAYS=180
 ANNUAL="Seasonal regression"
 ADAPTIVE="Seasonal regression · recent level"
 LEVEL_DAYS=7
@@ -202,6 +204,33 @@ def _score(rows,model):
             "mae_h7":float(np.abs(path_errors[:,-1]).mean()),
             "mae_path":float(np.abs(path_errors).mean()),
             "rmse_path":float(np.sqrt(np.mean(path_errors**2)))}
+
+
+def _annual_split(paths,last):
+    """Calendar-only split, reserving recent origins for risk when possible.
+
+    Choose the cut without inspecting actual values, prediction errors or
+    winning models. With shorter histories, report partial seasonal coverage
+    rather than consuming the entire calibration archive.
+    """
+    if not paths:
+        return last+timedelta(days=1),0
+    span=(paths[-1][0]-paths[0][0]).days+1
+    days=min(ANNUAL_SELECTION_DAYS,max(MIN_ANNUAL_SELECTION_DAYS,
+                                      span-RESERVED_CALIBRATION_DAYS))
+    return paths[0][0]+timedelta(days=days),days
+
+
+def _selection_seasons(rows,models):
+    groups={"winter":[],"spring":[],"summer":[],"autumn":[]}
+    season_by_month=("winter","winter","spring","spring","spring","summer",
+                     "summer","summer","autumn","autumn","autumn","winter")
+    for row in rows:
+        midpoint=row[0]+timedelta(days=HORIZON//2)
+        groups[season_by_month[midpoint.month-1]].append(row)
+    return {name:{"paths":len(group),"nonoverlapping_paths":_nonoverlap(group),
+                  "scores":{m:_score(group,m) for m in models}}
+            for name,group in groups.items()}
 
 
 def _select_model(selection,scores,candidates,models):
@@ -432,21 +461,27 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     candidates=_predictions(series,dates,models)
     if not np.isfinite(candidates[BASELINE]).all():
         return {**report,"reason":"Settimana di riferimento incompleta; nessuna imputazione."}
-    # For annual models, freeze selection on the first 90 calendar days
-    # of comparable replay origins. Only subsequent, disjoint target paths
-    # may enter calibration. This preserves older seasonal errors without
-    # selecting a model on outcomes later reused for risk calibration.
-    # Short exploratory histories retain their existing split.
+    # Broaden the initial selection toward a full calendar year while
+    # reserving subsequent origins for risk. Never choose the cut based
+    # on model scores. Short exploratory histories retain their split.
     paths=_paths(series,models)
+    selection_days=None
     if ANNUAL in models:
-        split=(paths[0][0]+timedelta(days=ANNUAL_SELECTION_DAYS)
-               if paths else last+timedelta(days=1))
+        split,selection_days=_annual_split(paths,last)
     else:
         split=last-timedelta(days=max(27,int(min(len(series),365)*.60)-1))
     selection=[r for r in paths if r[0]+timedelta(days=HORIZON-1)<split]
     calibration=[r for r in paths if r[0]>=split]
     scores={m:_score(selection,m) for m in candidates}
     selected,decision=_select_model(selection,scores,candidates,models)
+    if ANNUAL in models:
+        seasons=_selection_seasons(selection,models)
+        decision.update(selection_calendar_days=selection_days,
+                        reserved_calibration_origin_days=RESERVED_CALIBRATION_DAYS,
+                        selection_seasons=seasons,
+                        seasons_represented=sum(v["paths"]>0 for v in seasons.values()),
+                        full_year_selection=selection_days==ANNUAL_SELECTION_DAYS,
+                        policy_evaluated_on_original_vintages=False)
     estimates=candidates[selected]
     if require_annual and len(selection)<MIN_SELECTION:
         return {**report,"selection_decision":decision,"selection_scores":scores,"selection_n":len(selection),
@@ -510,7 +545,7 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
                 "calibration_last_target":(calibration[-1][0]+timedelta(days=HORIZON-1)).date().isoformat() if calibration else None,
                 "calibration_nonoverlapping_paths":_nonoverlap(calibration),
                 "calibration_years":sorted({r[0].year for r in calibration}),
-                "selection_policy":"first_90_calendar_days_purged" if ANNUAL in models else "existing_recent_split"},
+                "selection_policy":"calendar_year_with_reserved_calibration_purged_v2" if ANNUAL in models else "existing_recent_split"},
             "points":points,"history":history_rows,"risk":risk,
             "provisional_inputs":sum("publication_confirmed" not in flags.get(d.date().isoformat(),[]) for d in observed.index),
             "limitation":"Retrospective latest observed SRG series, not verified historical vintages or national demand."}
