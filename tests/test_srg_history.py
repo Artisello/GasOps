@@ -214,7 +214,7 @@ def test_scoped_month_failure_does_not_block_other_months(tmp_path,monkeypatch,r
     assert batch["partial"]==0 and batch["stop_reason"]=="planned_months_attempted"
     assert saved["srg_history_attempts"][str(work[0][0])]["reason_code"]==reason
 
-@pytest.mark.parametrize("reason,status",[("timeout",None),("connection",None),("access_denied",403),("pagination_incomplete",503)])
+@pytest.mark.parametrize("reason,status",[("connection",None),("access_denied",403),("http_error",503),("http_error",500),("pagination_incomplete",503)])
 def test_global_or_ambiguous_failure_still_stops_batch(tmp_path,monkeypatch,reason,status):
     store=Store(tmp_path/"history.sqlite3")
     work=h.plan(store,{},NOW)
@@ -408,3 +408,77 @@ def test_integrated_srg_acceptance_from_sqlite_to_lab_export_and_assistant(tmp_p
     assert "non consumi nazionali" in run.summary
     assert "Nessuna probabilità calibrata" in run.summary
     json.dumps(exports[0],allow_nan=False)
+
+
+def test_history_plan_prioritizes_unattempted_months_and_reserves_retry_slot(tmp_path):
+    store=Store(tmp_path/"history.sqlite3")
+    old=NOW-timedelta(hours=3)
+    saved={"srg_history_attempts":{
+        "2026-11-01":{"at":old.isoformat(),"outcome":"failed","reason_code":"http_error","http_status":502,"failure_streak":3},
+        "2026-10-01":{"at":(old-timedelta(hours=1)).isoformat(),"outcome":"failed","reason_code":"timeout","failure_streak":2}}}
+    work=h.plan(store,saved,NOW)
+    assert len(work)==h.BATCH
+    assert [a for a,_ in work]==[date(2026,m,1) for m in (9,8,7,6,5,10)]
+    assert date(2026,11,1) not in [a for a,_ in work]
+    # A failed month still obeys its cooldown even when all other months
+    # are available.
+    saved["srg_history_attempts"]["2026-10-01"]["at"]=NOW.isoformat()
+    assert h.plan(store,saved,NOW)[-1][0]==date(2026,11,1)
+
+
+@pytest.mark.parametrize("reason,status",[("timeout",None),("http_error",502)])
+def test_single_transient_month_failure_allows_other_months(tmp_path,monkeypatch,reason,status):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[];delays=[]
+    def fetch(store,first,end,**kw):
+        calls.append(first)
+        if len(calls)==1:
+            raise entsog.SourceUnavailable("Fixture transient failure",code=reason,http_status=status)
+        return entsog.Month({}, {}, NOW,False,False,
+            valid_slots=((end-first).days+1)*len(entsog.FIELDS))
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=delays.append)
+    batch=ops.journal(store)["srg_history_batch"]
+    assert calls==[first for first,_ in work]
+    assert batch["planned_months"]==[str(first) for first in calls]
+    assert batch["transient_failures"]==1 and batch["complete"]==5
+    assert batch["failed"]==1 and batch["stop_reason"]=="planned_months_attempted"
+    assert delays[0]==h.TRANSIENT_PROBE_PAUSE
+
+
+@pytest.mark.parametrize("positions",[(1,2),(1,3)])
+def test_second_transient_failure_stops_even_after_success(tmp_path,monkeypatch,positions):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[];delays=[]
+    def fetch(store,first,end,**kw):
+        calls.append(first)
+        if len(calls) in positions:
+            raise entsog.SourceUnavailable("Fixture timeout",code="timeout")
+        return entsog.Month({}, {}, NOW,False,False,
+            valid_slots=((end-first).days+1)*len(entsog.FIELDS))
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=delays.append)
+    batch=ops.journal(store)["srg_history_batch"]
+    assert calls==[first for first,_ in work[:positions[1]]]
+    assert batch["transient_failures"]==2
+    assert batch["stop_reason"]=="transient_failure_budget"
+    assert delays.count(h.TRANSIENT_PROBE_PAUSE)==1
+
+
+def test_transient_probe_cannot_bypass_retry_after(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    calls=[]
+    def fetch(store,first,end,**kw):
+        calls.append(first)
+        return entsog.Month({}, {}, NOW-timedelta(days=1),True,True,valid_slots=3,
+                           refresh_reason_code="http_error",refresh_http_status=502,
+                           refresh_retry_after_seconds=3600)
+    monkeypatch.setattr(entsog,"load_history_month",fetch)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:pytest.fail("Unexpected probe"))
+    saved=ops.journal(store)
+    assert calls==[work[0][0]]
+    assert saved["srg_history_batch"]["stop_reason"]=="provider_pause"
+    assert h.provider_paused(saved,"entsog",NOW+timedelta(minutes=30))
