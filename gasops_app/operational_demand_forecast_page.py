@@ -161,9 +161,19 @@ def panel(store,now):
             lo,hi=risk["p80_total_gwh"]
             st.caption("Monte Carlo · 10.000 estrazioni da "+str(risk["calibration_paths"])+" percorsi storici. Totale 7 giorni, intervallo empirico 80% (supporto esatto): "+numero(lo,0)+"–"+numero(hi,0)+" GWh.")
             st.dataframe([{"Livello":level+"%","VaR (GWh)":v["var"],"CVaR (GWh)":v["cvar"],
-                "Massa storica in coda":v["historical_tail_mass"],"Massa non sovrapposta":v["nonoverlapping_tail_mass"],"Esito":"Esplorativo" if v["available"] else "Supporto insufficiente"}
+                "Massa storica in coda":v["historical_tail_mass"],"Massa non sovrapposta":v["nonoverlapping_tail_mass"],
+                "Settimane aggiuntive minime":v["additional_nonoverlapping_paths"],
+                "Esito":{"insufficient_nominal_support":"Non disponibile","insufficient_disjoint_support":"Esplorativo · settimane insufficienti",
+                         "descriptive_disjoint_support":"Descrittivo · non validato"}[v["support_status"]]}
                 for level,v in risk["tails"].items()],hide_index=True,width="stretch")
-            st.caption("Rischio di domanda: eccesso positivo rispetto al fabbisogno previsto, non deficit di mercato né costo monetario. Percorsi sovrapposti; numero non sovrapposto: "+str(risk["nonoverlapping_paths"])+". Le code sono esplorative, non probabilità calibrate.")
+            st.caption("Rischio di domanda: eccesso positivo rispetto al fabbisogno previsto, non deficit di mercato né costo monetario. Percorsi sovrapposti; numero non sovrapposto: "+str(risk["nonoverlapping_paths"])+". Le code sono esplorative, non probabilità calibrate. Anche settimane disgiunte possono essere correlate.")
+            sensitivity=[{"Livello":level+"%","Fasi con supporto":v["phase_sensitivity"]["eligible_phases"],
+                "VaR min–max (GWh)":v["phase_sensitivity"]["var_range_gwh"],
+                "CVaR min–max (GWh)":v["phase_sensitivity"]["cvar_range_gwh"]}
+                for level,v in risk["tails"].items() if v["phase_sensitivity"]["eligible_phases"]>=2]
+            if sensitivity:
+                st.caption("Sensibilità alle sette possibili fasi di calendario · non intervallo di confidenza.")
+                st.dataframe(sensitivity,hide_index=True,width="stretch")
         else:st.caption(risk["reason"])
         backtest=risk.get("backtest",{})
         if backtest:
@@ -172,10 +182,12 @@ def panel(store,now):
             st.caption("Backtest rischio · "+str(n)+" settimane non sovrapposte · copertura empirica dell’intervallo 80%: "+
                 ("N/D" if coverage is None else numero(100*coverage,1)+"%")+
                 " · "+("campione insufficiente" if backtest["interval_status"]=="insufficient_evaluation_support" else "diagnostica descrittiva")+".")
-            if any(t["windows"] for t in backtest["tails"].values()):
+            if backtest.get("tails"):
                 st.dataframe([{"Livello":level+"%","Settimane valutate":t["windows"],
                     "Superamenti VaR":t["strict_exceedances"],"Pari al VaR":t["ties_at_var"],
                     "Superamenti di riferimento":t["expected_strict_exceedances_reference"],
+                    "Settimane minime":t["required_evaluation_windows"],
+                    "Settimane mancanti":t["additional_evaluation_windows"],
                     "Residuo medio ES (GWh)":t["mean_es_identification_residual_gwh"],
                     "Esito":"Supporto insufficiente" if t["status"]=="insufficient_evaluation_support" else "Descrittivo"}
                     for level,t in backtest["tails"].items()],hide_index=True,width="stretch")

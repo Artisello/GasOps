@@ -195,15 +195,47 @@ def _support(rows,model,estimates):
     return np.maximum(0,estimates+errors)
 
 
-def _tail_summary(losses,nonoverlap):
-    """Exact finite-support tails; nominal mass is not independent evidence."""
+def _required_tail_windows(level):
+    return (100*MIN_TAIL_MASS+100-level-1)//(100-level)
+
+
+def _tail_summary(losses,nonoverlap,*,starts=None):
+    """Exact finite-support tails, with separate disjoint evidence.
+
+    Calendar phases are fixed before inspecting losses. Each phase has
+    disjoint seven-day target windows, not necessarily independent data.
+    Their ranges measure sensitivity, never confidence intervals.
+    """
     tails={}
+    phases=None
+    if starts is not None:
+        starts=tuple(starts)
+        if len(starts)!=len(losses) or len(set(starts))!=len(starts):
+            raise ValueError("Origini della calibrazione non valide.")
+        phase_ids=np.asarray([d.toordinal()%HORIZON for d in starts])
+        phases=[np.asarray(losses)[phase_ids==i] for i in range(HORIZON)]
     for level in TAIL_LEVELS:
+        required=_required_tail_windows(level)
         mass=len(losses)*(100-level)/100
-        available=mass>=MIN_TAIL_MASS
-        tails[str(level)]={"historical_tail_mass":mass,
+        available=len(losses)>=required
+        sufficient=nonoverlap>=required
+        row={"historical_tail_mass":mass,
             "available":available,"nonoverlapping_tail_mass":nonoverlap*(100-level)/100,
+            "required_nonoverlapping_paths":required,
+            "additional_nonoverlapping_paths":max(0,required-nonoverlap),
+            "support_status":"insufficient_nominal_support" if not available else
+                "insufficient_disjoint_support" if not sufficient else "descriptive_disjoint_support",
+            "independence_verified":False,"validated":False,
             **(tail_metrics(losses,level/100) if available else {"var":None,"cvar":None})}
+        if phases is not None:
+            valid=[tail_metrics(p,level/100) for p in phases if len(p)>=required]
+            row["phase_sensitivity"]={"method":"fixed_calendar_week_phases",
+                "phase_counts":[len(p) for p in phases],
+                "eligible_phases":len(valid),
+                "var_range_gwh":[min(t["var"] for t in valid),max(t["var"] for t in valid)] if len(valid)>=2 else None,
+                "cvar_range_gwh":[min(t["cvar"] for t in valid),max(t["cvar"] for t in valid)] if len(valid)>=2 else None,
+                "confidence_interval":False}
+        tails[str(level)]=row
     return tails
 
 
@@ -244,11 +276,14 @@ def _risk_replay(calibration,model):
     for level,entries in tails.items():
         n=len(entries)
         expected=n*(100-level)/100
+        required=max(MIN_EVALUATION_WINDOWS,_required_tail_windows(level))
         row={"windows":n,"expected_strict_exceedances_reference":expected,
+             "required_evaluation_windows":required,
+             "additional_evaluation_windows":max(0,required-n),
              "strict_exceedances":None,"ties_at_var":None,
              "strict_exceedance_rate":None,"at_or_above_var_rate":None,
              "mean_quantile_loss_gwh":None,"mean_es_identification_residual_gwh":None,
-             "status":"insufficient_evaluation_support" if n<MIN_EVALUATION_WINDOWS or expected<MIN_TAIL_MASS
+             "status":"insufficient_evaluation_support" if n<required
                       else "descriptive_only"}
         if n:
             loss,var,es=np.asarray(entries,dtype=float).T
@@ -368,7 +403,7 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
         empirical=np.maximum(0,support.sum(axis=1)-estimates.sum())
         # Discrete empirical support, not number of Monte Carlo draws.
         nonoverlap=conditioning["used_nonoverlapping_paths"]
-        tails=_tail_summary(empirical,nonoverlap)
+        tails=_tail_summary(empirical,nonoverlap,starts=[r[0] for r in pool])
         risk={"available":True,"calibration_paths":len(pool),"conditioning":conditioning,"simulations":SIMULATIONS,"seed":SEED,
               "loss_definition":risk["loss_definition"],"tails":tails,
               "p80_total_gwh":[float(x) for x in np.quantile(support.sum(axis=1),[.1,.9])],

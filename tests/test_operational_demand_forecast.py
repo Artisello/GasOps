@@ -319,3 +319,45 @@ def test_multiyear_seasonal_support_preserves_distinct_years():
     assert info["used_midpoint_years"]==[2024,2025,2026]
     assert info["used_nonoverlapping_paths"]==15
     assert not f._tail_summary(np.full(len(pool),70.),15)["99"]["available"]
+
+
+@pytest.mark.parametrize("level,required",[(90,50),(95,100),(99,500)])
+def test_tail_support_distinguishes_numeric_and_disjoint_evidence(level,required):
+    losses=np.arange(required,dtype=float)
+    row=f._tail_summary(losses,required//7)[str(level)]
+    assert row["available"] and row["support_status"]=="insufficient_disjoint_support"
+    assert row["required_nonoverlapping_paths"]==required
+    assert row["additional_nonoverlapping_paths"]==required-required//7
+    assert not row["independence_verified"] and not row["validated"]
+    full=f._tail_summary(losses,required)[str(level)]
+    assert full["support_status"]=="descriptive_disjoint_support"
+    assert full["additional_nonoverlapping_paths"]==0 and not full["validated"]
+    insufficient=f._tail_summary(losses[:-1],0)[str(level)]
+    assert not insufficient["available"] and insufficient["var"] is None
+    assert insufficient["support_status"]=="insufficient_nominal_support"
+
+
+def test_phase_sensitivity_uses_fixed_disjoint_calendar_subsets():
+    starts=pd.date_range("2025-01-01",periods=350)
+    losses=np.arange(len(starts),dtype=float)
+    row=f._tail_summary(losses,50,starts=starts)["90"]
+    phase=row["phase_sensitivity"]
+    assert phase["phase_counts"]==[50]*7 and phase["eligible_phases"]==7
+    expected=[f.tail_metrics(losses[[d.toordinal()%7==i for d in starts]],.9) for i in range(7)]
+    assert phase["var_range_gwh"]==[min(t["var"] for t in expected),max(t["var"] for t in expected)]
+    assert phase["cvar_range_gwh"]==[min(t["cvar"] for t in expected),max(t["cvar"] for t in expected)]
+    assert not phase["confidence_interval"]
+    assert f._tail_summary(losses,50,starts=starts)["95"]["phase_sensitivity"]["var_range_gwh"] is None
+    with pytest.raises(ValueError,match="Origini"):
+        f._tail_summary(losses,50,starts=[starts[0]]*350)
+
+
+def test_backtest_reports_missing_weeks_for_every_confidence_level():
+    back=f._risk_replay([],f.BASELINE)
+    for level,required in ((90,50),(95,100),(99,500)):
+        row=back["tails"][str(level)]
+        assert row["required_evaluation_windows"]==required
+        assert row["additional_evaluation_windows"]==required
+        assert row["strict_exceedances"] is None
+        assert row["status"]=="insufficient_evaluation_support"
+    json.dumps(back,allow_nan=False)
