@@ -420,12 +420,12 @@ def test_history_plan_prioritizes_unattempted_months_and_reserves_retry_slot(tmp
         "2026-10-01":{"at":(old-timedelta(hours=1)).isoformat(),"outcome":"failed","reason_code":"timeout","failure_streak":2}}}
     work=h.plan(store,saved,NOW)
     assert len(work)==h.BATCH
-    assert [a for a,_ in work]==[date(2026,m,1) for m in (9,8,7,6,5,10)]
+    assert [a for a,_ in work]==[date(2026,m,1) for m in (9,10,8,7,6,5)]
     assert date(2026,11,1) not in [a for a,_ in work]
     # A failed month still obeys its cooldown even when all other months
     # are available.
     saved["srg_history_attempts"]["2026-10-01"]["at"]=NOW.isoformat()
-    assert h.plan(store,saved,NOW)[-1][0]==date(2026,11,1)
+    assert h.plan(store,saved,NOW)[1][0]==date(2026,11,1)
 
 
 @pytest.mark.parametrize("reason,status",[("timeout",None),("http_error",502)])
@@ -801,3 +801,30 @@ def test_cached_public_editions_reuse_parsing_but_not_mutable_results(tmp_path,m
         assert entsog.cached_month(store,first,last,NOW-timedelta(seconds=1)) is None
     finally:
         entsog._parsed_cached_edition.cache_clear()
+
+def test_reserved_slice_is_attempted_before_second_fresh_timeout(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    old=NOW-timedelta(hours=3)
+    saved={"srg_history_attempts":{
+        "2026-11-01":{"at":old.isoformat(),"outcome":"failed",
+                       "reason_code":"http_error","http_status":502,"failure_streak":1}}}
+    ops.checkpoint(store,old.isoformat(),replace=saved)
+    work=h.plan(store,ops.journal(store),NOW)
+    assert len(work)==h.BATCH
+    assert work[0]==(date(2026,10,1),date(2026,10,31))
+    assert work[1]==(date(2026,11,1),date(2026,11,7))
+    calls=[]
+    def monthly(store,a,b,**kw):
+        calls.append((a,b))
+        raise entsog.SourceUnavailable("Fixture timeout",code="timeout")
+    def slice_loader(store,a,b,**kw):
+        calls.append((a,b))
+        return entsog.Month({}, {}, NOW,False,False,
+                            valid_slots=((b-a).days+1)*len(entsog.FIELDS))
+    monkeypatch.setattr(entsog,"load_history_month",monthly)
+    monkeypatch.setattr(entsog,"load_history_slice",slice_loader)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    assert calls==list(work[:3])
+    batch=ops.journal(store)["srg_history_batch"]
+    assert batch["complete"]==1 and batch["transient_failures"]==2
+    assert batch["stop_reason"]=="transient_failure_budget"
