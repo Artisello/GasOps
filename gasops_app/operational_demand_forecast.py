@@ -3,7 +3,6 @@
 No network, no national balance or price/settlement implication.
 """
 from datetime import date,timedelta
-from calendar import monthrange
 import numpy as np
 import pandas as pd
 
@@ -48,16 +47,7 @@ def cached_bundle(store,now):
     """
     last=closed_gas_day(now)
     first=last-timedelta(days=WINDOW-1)
-    months=[m for _,_,m in entsog.cached_ranges(store,last-timedelta(days=89),last,now,stratified=True)]
-    for left,right in entsog.month_windows(last,entsog.FORECAST_MONTHS):
-        if right<first:break
-        month=entsog.cached_month(store,left,right,now)
-        if month is not None:months.append(month)
-        # Exact fixed repair slices retain their original vintages. A
-        # complete monthly copy supersedes the need for partial repair.
-        if right.day==monthrange(right.year,right.month)[1] and (
-            month is None or month.valid_slots<((right-left).days+1)*len(entsog.FIELDS)):
-            months.extend(m for _,_,m in entsog.cached_history_slices(store,left,right,now))
+    months=[m for _,_,m in entsog.cached_windows(store,first,last,now)]
     try:return entsog.combine(months,first,last)
     except SourceUnavailable:return None
 
@@ -478,11 +468,37 @@ def _risk_replay(calibration,model):
             "limitation":"Retrospective replay on revised labels. Disjoint targets are not necessarily independent. No formal coverage or ES acceptance test."}
 
 
+def _forecast_points(dates,estimates,closed):
+    return [{"day":d.date().isoformat(),"estimate":float(v),"lower_80":None,"upper_80":None,
+             "period_state":"closed_unobserved" if d.date()<=closed else "forecast"}
+            for d,v in zip(dates,estimates,strict=True)]
+
+
+def _history_rows(series,flags):
+    return [{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
+             "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
+            for d,v in series.tail(28).items()]
+
+
+def _reference(series,flags,last,closed):
+    """A seven-day reference from validated observations while evaluation is pending."""
+    if last is None or series.count()<MIN_TRAIN or (closed-last.date()).days>2:
+        return None
+    available=series.loc[series.first_valid_index():last].tail(28)
+    dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
+    estimates=seasonal_reference(available,dates,True,allow_older=False)
+    if not np.isfinite(estimates).all():return None
+    return {"model":BASELINE,"last_observed":last.date().isoformat(),
+            "training_first":(last-timedelta(days=HORIZON-1)).date().isoformat(),
+            "points":_forecast_points(dates,estimates,closed),"history":_history_rows(available,flags)}
+
+
 def build(bundle,now,*,require_annual=False,history_in_progress=False):
     data=history(bundle,now)
     if data is None:return {"available":False,"reason":"Fonte SRG giornaliera non disponibile."}
     series,flags=data
     last=series.last_valid_index()
+    closed=closed_gas_day(now)
     observed=series.dropna()
     report={"available":False,"expected_days":WINDOW,"observed_days":len(observed),
             "history_first":observed.index[0].date().isoformat() if len(observed) else None,
@@ -501,12 +517,13 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
         history_in_progress=history_in_progress)
     if require_annual and (history_in_progress or not ready):
         return {**report,"publication_state":"acquiring" if history_in_progress else "insufficient_history",
-                "reason":("Lotto storico SRG in corso: previsione e rischio sospesi fino alla fine del lotto."
-                    if history_in_progress else "Storico biennale insufficiente: previsione e rischio non ancora pubblicabili."),
+                "reference":_reference(series,flags,last,closed),
+                "reason":("Lotto storico SRG in corso. Modello stagionale e rischio in attesa."
+                    if history_in_progress else "Servono più dati storici per il modello stagionale e il rischio."),
                 "risk":{"available":False,"reason":"Pubblicazione sospesa; nessuna simulazione eseguita."}}
     if last is None or len(observed)<MIN_TRAIN:
         return {**report,"reason":"Servono almeno 14 giornate complete con tutti e tre i settori SRG."}
-    if (pd.Timestamp(closed_gas_day(now))-last).days>2:
+    if (closed-last.date()).days>2:
         return {**report,"reason":"Ultima osservazione SRG troppo distante dal giorno gas chiuso."}
     series=series.loc[series.first_valid_index():last]
     dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
@@ -552,7 +569,9 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     estimates=candidates[selected]
     if require_annual and len(selection)<MIN_SELECTION:
         return {**report,"selection_decision":decision,"selection_scores":scores,"selection_n":len(selection),
-                "publication_state":"insufficient_selection","reason":"Storico presente, ma confronto cronologico insufficiente: previsione e rischio sospesi.","risk":{"available":False,"reason":"Selezione insufficiente."}}
+                "publication_state":"insufficient_selection","reference":_reference(series,flags,last,closed),
+                "reason":"Servono più confronti cronologici per il modello stagionale e il rischio.",
+                "risk":{"available":False,"reason":"Selezione insufficiente."}}
     train=series if selected in (ANNUAL,ADAPTIVE,AUTOREGRESSIVE) else series.iloc[-7 if selected==BASELINE else -28:]
     used=train.dropna()
     # Actual input span of the published point model, separate from the
@@ -570,9 +589,7 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
                       model_training_last=ridge_evidence["training_last"],
                       model_training_days=ridge_evidence["training_days"])
     pool,conditioning=_calibration_pool(calibration,dates)
-    points=[{"day":d.date().isoformat(),"estimate":float(v),"lower_80":None,"upper_80":None,
-             "period_state":"closed_unobserved" if d.date()<=closed_gas_day(now) else "forecast"}
-            for d,v in zip(dates,estimates,strict=True)]
+    points=_forecast_points(dates,estimates,closed)
     risk={"available":False,"calibration_paths":len(pool),"conditioning":conditioning,"reason":"Campione insufficiente per simulare percorsi.",
           "loss_definition":"max(sum(SRG simulated)-sum(SRG point forecast),0) GWh over 7 gas days"}
     if len(pool)>=MIN_PATHS:
@@ -601,9 +618,6 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
               "overlapping_paths":True,"nonoverlapping_paths":nonoverlap,"calibrated_probability":False,
               "limitation":"Retrospective empirical scenario frequencies; calendar conditioning is not validated weather conditioning; revised labels and overlapping paths; not market shortfall or monetary VaR."}
     risk["backtest"]=_risk_replay(calibration,selected)
-    history_rows=[{"day":d.date().isoformat(),"value":float(v) if np.isfinite(v) else None,
-                   "publication":"confirmed" if "publication_confirmed" in flags.get(d.date().isoformat(),[]) else "review"}
-                  for d,v in series.tail(28).items()]
     return {**report,"available":True,"publication_state":"evaluated_reference" if selected==BASELINE else "evaluated_challenger","model":selected,"last_observed":last.date().isoformat(),
             "selection_scores":scores,"selection_n":len(selection),"selection_decision":decision,
             "calibration_scores":{m:_score(calibration,m) for m in models},
@@ -617,6 +631,6 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
                 "calibration_nonoverlapping_paths":_nonoverlap(calibration),
                 "calibration_years":sorted({r[0].year for r in calibration}),
                 "selection_policy":"calendar_year_with_reserved_calibration_purged_v2" if ANNUAL in models else "existing_recent_split"},
-            "points":points,"history":history_rows,"risk":risk,
+            "points":points,"history":_history_rows(series,flags),"risk":risk,
             "provisional_inputs":sum("publication_confirmed" not in flags.get(d.date().isoformat(),[]) for d in observed.index),
             "limitation":"Retrospective latest observed SRG series, not verified historical vintages or national demand."}

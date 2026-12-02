@@ -544,6 +544,7 @@ def overview_panel():
     target = chosen if chosen is not None else (None if archive else overview_default_day(now))
     anchor = min(target or max(s.last for s in bundled),completed)
     job = None
+    retry = {}
     if archive:
         st.caption("Snapshot storico incluso · dati statici.")
     if not archive:
@@ -562,13 +563,7 @@ def overview_panel():
         snapshots = context["snapshots"]
         state = _status_state(context,data,now,target,all_srg=not archive)
         status = build_status(network,snapshots,state,now,gas_day=target,
-                              interruptions=context["interruptions"],policy=policy,health_store=view if chosen is not None else None)
-        if chosen is None and not archive:
-            from .gas_data import event_context_for_day
-            context=event_context_for_day(context,view,network,status.gas_day,now)
-            state = _status_state(context,data,now,status.gas_day,all_srg=True)
-            status = build_status(network,snapshots,state,now,gas_day=status.gas_day,
-                                  interruptions=context["interruptions"],policy=policy,health_store=view)
+                              interruptions=context["interruptions"],policy=policy,health_store=view)
         status=freeze(status,now,"bundled_archive" if archive else "live_cache",policy)
         if not archive and st.session_state.get("system_show_operational_details",False):
             from .deployment_acceptance import capture
@@ -589,8 +584,9 @@ def overview_panel():
         from .weather_source import enabled as weather_enabled
         job = acquisition.schedule(store,network,now,api_key=api_key,force=refresh,events=True,
                                    event_day=status.gas_day,include_current_iip=True,monthly=True,
-                                   secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,forecast_history=chosen is None,**requested)
-    watch(store,job,connections)
+                                   secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,
+                                   forecast_history=True,retry=retry,**requested)
+    watch(store,job,connections,retry_at=retry.get("at"),flow_attempts=info.get("bulk_flow_attempts",{}))
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
     observations = index.observations

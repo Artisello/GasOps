@@ -178,7 +178,7 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     needed.append(day)
                     if inventory_gap:inventory_gaps.append(day)
                     if source in ("srg","network") and (not ok or not observed):coverage_pending=True
-                    if source in ("srg","network") and not ok and request.get("at")==status[0] and (request.get("reason_code") in ("timeout","connection") or request.get("http_status") in (502,504)):
+                    if source in ("srg","network") and not ok and request.get("at")==status[0] and (request.get("reason_code") in ("timeout","connection") or request.get("http_status") in (502,503,504)):
                         previous_size=request.get("window_days")
                         if type(previous_size) is not int:
                             try:previous_size=(date.fromisoformat(request["last"])-date.fromisoformat(request["first"])).days+1
@@ -189,14 +189,12 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                     if day not in needed and (key,day) not in excluded:work.append((source,key,binding,day,day,True))
             if not needed:
                 continue
-            if automatic and source=="network":
+            if automatic and source in ("srg","network"):
                 # On a cold/partial cache, acquire the visible horizon first.
                 # Existing observations outside the normal revision tail are
                 # still not refreshed; only due days enter these windows.
                 groups=([d for d in needed if d>=priority_cutoff],
                         [d for d in needed if d<priority_cutoff])
-            elif automatic and source=="srg":
-                groups = ([d for d in needed if d>=cutoff],[d for d in needed if d<cutoff])
             else:
                 groups = (needed,)
             size = HISTORY_DAYS if source in ("agsi","alsi") else 28
@@ -276,22 +274,6 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
     from .event_recovery import execute,provider_paused,throttle
-    # A cold/replaced store must not wait behind the entire visible network
-    # queue for its first forecast history. Move the already planned bounded
-    # batch forward only when there is no readable SRG bundle and no due
-    # visible-network bootstrap. Give live flows the first chance. No extra
-    # requests, parallel ENTSOG traffic or bypass of provider embargoes.
-    if history_work and bulk_day is None and not provider_paused(saved,"entsog",clock()):
-        from .operational_demand_forecast import cached_bundle
-        from .operational_snapshot import read_view
-        with read_view(store) as view:
-            cold=cached_bundle(view,now) is None
-        if cold:
-            from .srg_history import recover as recover_history
-            recover_history(store,history_work,clock=clock)
-            history_work=()
-            # Recovery checkpoints may include a fresh provider pause.
-            saved=journal(store)
     attempts = saved.setdefault("attempts", {})
     publication_attempts=saved.setdefault("publication_attempts",{})
     from .entsog_confirmation import sector_state,point_state
@@ -330,17 +312,6 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
             except FAILURES as error:
                 if throttle(store,saved,"entsog",clock(),acquisition_diagnostic_fields(error)):
                     throttled.add("entsog")
-    # Secondary documentary request never precedes the fast physical-flow bootstrap.
-    if quantity_day is not None and "entsog" not in throttled:
-        from .piombino_quantities import recover
-        try:
-            if recover(store,network,quantity_day,clock(),clock=clock):
-                throttled.add("entsog")
-            attempt=journal(store).get("piombino_quantity_attempts",{}).get(str(quantity_day),{})
-            if attempt.get("at") and attempt["at"]>=now.isoformat():
-                checkpoint(store,clock().isoformat(),tally=("entsog",attempt.get("outcome")=="failed"))
-        except FAILURES:
-            pass
     latest=work[0][4] if work else None
     priority_cutoff=closed_gas_day(now)-timedelta(days=NETWORK_PRIORITY_DAYS-1)
     # After the visible-horizon work, give bounded SRG history recovery
@@ -529,6 +500,16 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     if event_tasks:
         throttled.update(execute(store,event_tasks,journal(store),api_key=api_key,clock=clock,
                                  verify=lambda b:_verified(b,network.sources["opd"]),pause=pause))
+    if quantity_day is not None and "entsog" not in throttled:
+        from .piombino_quantities import recover
+        try:
+            if recover(store,network,quantity_day,clock(),clock=clock):
+                throttled.add("entsog")
+            attempt=journal(store).get("piombino_quantity_attempts",{}).get(str(quantity_day),{})
+            if attempt.get("at") and attempt["at"]>=now.isoformat():
+                checkpoint(store,clock().isoformat(),tally=("entsog",attempt.get("outcome")=="failed"))
+        except FAILURES:
+            pass
     if detail and family_name not in throttled:
         return _map_detail(store,network,detail,catalog or network.sources["opd"],api_key,now,family_name)
 
@@ -611,7 +592,7 @@ def _submit_lanes(store, now, lanes, scope):
 
 def schedule(store, network, now, *, api_key=None, first=None, last=None, force=False, sources=tuple(TTL), detail=None, events=False,
              event_day=None, include_current_iip=False, monthly=False, secondary=False, weather=False,
-             maintain_current=False, forecast_history=False):
+             maintain_current=False, forecast_history=False, retry=None):
     if not network_allowed():
         return None
     key = store.path.resolve()
@@ -660,9 +641,10 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
         quantity_day=next((d for d in (event_day or min(last or closed,closed),closed)
                            if quantity_due(saved,d,now)),None) if events and maintain_current and network is not None else None
         history_work=()
+        history_diagnostics={} if retry is not None else None
         if forecast_history and maintain_current:
             from .srg_history import plan as history_plan
-            history_work=history_plan(store,saved,now)
+            history_work=history_plan(store,saved,now,diagnostics=history_diagnostics)
         lanes={}
         for name in ("entsog","gie"):
             requests=tuple(task for task in work if (task[0] in ("srg","network"))==(name=="entsog"))
@@ -685,6 +667,14 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
                 lanes["secondary"]=(len(tasks),partial(secondary_recovery.recover,store,tasks,force=force))
         if not lanes:
             _RUNNING.pop(key,None)
+            if retry is not None:
+                from .event_recovery import provider_paused,provider_retry_at
+                deadlines=[timestamp((history_diagnostics or {}).get("next_eligible_at"))]
+                if events or any(s in ("srg","network") for s in sources):
+                    if provider_paused(saved,"entsog",now):deadlines.append(provider_retry_at(saved,"entsog"))
+                if api_key and (events or any(s in ("agsi","alsi") for s in sources)):
+                    if provider_paused(saved,"gie",now):deadlines.append(provider_retry_at(saved,"gie"))
+                retry["at"]=min((at for at in deadlines if at is not None and at>now),default=None)
             return None
         scope={"first":str(first) if first else None,"last":str(last) if last else None,
                "event_days":[str(day) for day in days if closed-timedelta(days=HISTORY_DAYS-1)<=day<=closed]}

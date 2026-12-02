@@ -369,11 +369,11 @@ def source_context(network,bundled,state,now,*,store=None,first=None,last=None,i
         bindings=[b for b in network.bindings if b.provider==provider and b.external_id==eic and b.mapping_confidence=="confirmed"]
         if len(bindings)==1:
             inventory.append((provider,bindings[0].infrastructure_id,eic,result,provider+":"+eic in saved.get("failures",())))
-    from .entsog import cached_ranges
+    from .entsog import cached_windows
     from .operational_sources import cached_iip
     context={"iip":cached_iip(store,now),"snapshots":snapshots,"inventory":inventory,
              "interruptions":[*interruptions,*events,*saved.get("interruptions",{}).values()],
-             "srg":cached_ranges(store,first,last,now) if store is not None else (),
+             "srg":cached_windows(store,first,last,now) if store is not None else (),
              "notices":notices,"first":first,"last":last,"entsog_cache_audit":network_audit}
     context["revision_store"]=store
     context["revision_network"]=network

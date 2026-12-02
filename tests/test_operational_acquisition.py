@@ -844,3 +844,48 @@ def test_cold_network_bootstrap_precedes_srg_history_when_both_due(provider,monk
     ops.synchronize(store,network,(),NOW,clock=lambda:NOW,bulk_day=DAY,
                     history_work=((date(2026,1,1),date(2026,1,31)),))
     assert calls==["bulk","history"]
+
+
+def test_srg_range_refresh_keeps_valid_cache_on_omission(provider,monkeypatch):
+    from gasops_app.entsog import load_range
+
+    _,store,run=provider
+    before=load_range(store,DAY,DAY,now=NOW)
+    later=NOW+timedelta(minutes=1)
+    run["now"]=later
+    rows=[flow(p,DAY,2_000_000,NOW) for p in QUERY_POINTS[:2]]
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:Response(
+        {"operationalData":rows,"meta":{"count":2,"total":2,"offset":0}}))
+    after=load_range(store,DAY,DAY,now=later,refresh=True)
+    assert after.failed and after.cached and after.refresh_reason_code=="pagination_incomplete"
+    assert after.values==before.values and after.retrieved_at==NOW
+
+
+def test_progress_renders_bulk_flow_and_wakes_after_pause(monkeypatch,tmp_path):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from gasops_app import operational_progress as progress
+
+    store=Store(tmp_path/"state.sqlite3")
+    fragments,reruns=[],[]
+    def fragment(**kwargs):
+        def capture(func):
+            fragments.append(func)
+            return func
+        return capture
+    now=[NOW]
+    monkeypatch.setattr(progress,"utc_now",lambda:now[0])
+    monkeypatch.setattr(progress,"st",SimpleNamespace(
+        fragment=fragment,caption=lambda _:None,rerun=lambda:reruns.append(True)))
+    retry=NOW+timedelta(minutes=1)
+    progress.watch(store,None,{},retry_at=retry)
+    assert not reruns
+    now[0]=retry
+    fragments[-1]()
+    assert len(reruns)==1
+
+    progress.watch(store,Future(),{},flow_attempts={})
+    assert len(reruns)==1
+    ops.checkpoint(store,retry.isoformat(),bulk_flow_attempts={"group":{"numeric_cells":112}})
+    fragments[-1]()
+    assert len(reruns)==2

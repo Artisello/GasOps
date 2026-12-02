@@ -125,14 +125,42 @@ def recovery_control(store,now,recovery):
         st.caption("Acquisizione ENTSOG in corso; le copie disponibili restano consultabili.")
 
 
+def _plot_series(report,label):
+    history,points=report["history"],report["points"]
+    fig=go.Figure()
+    fig.add_trace(go.Scatter(x=[r["day"] for r in history],y=[r["value"] for r in history],
+        name="Prelievi osservati SRG",mode="lines+markers",connectgaps=False,line=dict(color="#64748b")))
+    x=[r["day"] for r in points]
+    if all(r["lower_80"] is not None for r in points):
+        fig.add_trace(go.Scatter(x=x,y=[r["lower_80"] for r in points],mode="lines",line=dict(width=0),
+            showlegend=False,hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=x,y=[r["upper_80"] for r in points],mode="lines",line=dict(width=0),
+            fill="tonexty",fillcolor="rgba(210,150,55,0.18)",name="Intervallo empirico 80%",hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=x,y=[r["estimate"] for r in points],mode="lines+markers",name=label,
+        line=dict(color="#D29637",dash="dash"),
+        customdata=["Stima di giorno chiuso" if r["period_state"]=="closed_unobserved" else label for r in points],
+        hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>%{customdata}</extra>"))
+    fig.update_layout(height=310,yaxis_title="GWh/d",xaxis_title=None,
+        margin=dict(l=12,r=18,t=42,b=58),legend=dict(orientation="h",x=0,y=1.03,yanchor="bottom",traceorder="normal"),
+        xaxis=dict(type="date",tickformat="%d/%m",nticks=7,automargin=True))
+    plot(chart_style(fig),"overview_srg_demand_forecast")
+
+
 def panel(store,now):
     st.subheader("Previsione fabbisogno gas · SRG")
     report=current_report(store,now)
     if recovery_control(store,now,report["history_recovery"]):
         st.caption("Aggiornamento richiesto; il report sarà rivalutato al termine del lavoro condiviso.")
-        return
     if not report["available"]:
-        st.info(report["reason"])
+        if reference:=report.get("reference"):
+            _plot_series(reference,"Stima settimanale preliminare")
+            from .freshness import timestamp
+            from .visuals import local_time
+            st.caption("Ripete i sette giorni osservati dal "+reference["training_first"]+
+                " al "+reference["last_observed"]+" · ENTSOG · acquisizione "+local_time(timestamp(report["source_acquired"]))+".")
+            st.caption(report["reason"])
+        else:
+            st.info(report["reason"])
         readiness=report.get("annual_readiness",{})
         n=readiness.get("valid_days",0)
         minimum=readiness.get("required_valid_days",650)
@@ -165,7 +193,6 @@ def panel(store,now):
             st.caption("Ultima richiesta SRG ordinaria: "+reason+(f" · HTTP {http}" if http else "")+".")
         if not recovery["storage"]["readable_srg_bundle"]:
             st.caption("Nessuna copia SRG leggibile nello store corrente. La persistenza tra reboot dipende dal volume del deployment; non è verificata.")
-        st.caption("Il recupero continua attraverso lo scheduler esistente; nessun forecast o rischio pubblicato su uno storico insufficiente.")
         with st.expander("Copertura mensile SRG"):
             attempts=recovery.get("attempts",{})
             rows=[]
@@ -186,24 +213,7 @@ def panel(store,now):
     reference=report.get("reference_only",False) or report.get("publication_state")=="evaluated_reference"
     if reference:
         st.warning("Riferimento settimanale: nessun candidato stagionale ha superato tutti i criteri di promozione. Consulta il confronto nella sezione Qualità previsione e rischio domanda.")
-    historical=report["history"];points=report["points"]
-    fig=go.Figure()
-    fig.add_trace(go.Scatter(x=[r["day"] for r in historical],y=[r["value"] for r in historical],
-        name="Prelievi osservati SRG",mode="lines+markers",connectgaps=False,line=dict(color="#64748b")))
-    x=[r["day"] for r in points]
-    if all(r["lower_80"] is not None for r in points):
-        fig.add_trace(go.Scatter(x=x,y=[r["lower_80"] for r in points],mode="lines",line=dict(width=0),
-            showlegend=False,hoverinfo="skip"))
-        fig.add_trace(go.Scatter(x=x,y=[r["upper_80"] for r in points],mode="lines",line=dict(width=0),
-            fill="tonexty",fillcolor="rgba(210,150,55,0.18)",name="Intervallo empirico 80%",hoverinfo="skip"))
-    fig.add_trace(go.Scatter(x=x,y=[r["estimate"] for r in points],mode="lines+markers",
-        name="Riferimento settimanale" if reference else "Previsione / stima",
-        line=dict(color="#D29637",dash="dash"),customdata=[r["period_state"] for r in points],
-        hovertemplate="%{x}<br>%{y:,.1f} GWh/d<extra>"+("Riferimento settimanale" if reference else "Previsione o stima")+"</extra>"))
-    fig.update_layout(height=310,yaxis_title="GWh/d",xaxis_title=None,
-        margin=dict(l=12,r=18,t=42,b=58),legend=dict(orientation="h",x=0,y=1.03,yanchor="bottom",traceorder="normal"),
-        xaxis=dict(type="date",tickformat="%d/%m",nticks=7,automargin=True))
-    plot(chart_style(fig),"overview_srg_demand_forecast")
+    _plot_series(report,"Riferimento settimanale" if reference else "Previsione SRG")
     model={ANNUAL:"Regressione stagionale annuale", ADAPTIVE:"Regressione stagionale annuale · livello recente", AUTOREGRESSIVE:"Ridge autoregressivo · percorso diretto a 7 giorni", "weekday_median":"Mediana per giorno della settimana",
            "weekly_naive":"Riferimento settimana precedente"}[report["model"]]
     st.caption(model+" · input della previsione: "+report["model_training_first"]+" — "+report["model_training_last"]+
