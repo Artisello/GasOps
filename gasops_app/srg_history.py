@@ -1,6 +1,7 @@
 """Bounded recovery of older SRG monthly observations in the existing ENTSOG lane."""
 from datetime import date,timedelta
 from calendar import monthrange
+from math import isfinite
 from time import sleep
 from . import entsog
 from .freshness import timestamp
@@ -44,8 +45,16 @@ def _missing_days(month,copies,first,end):
     except SourceUnavailable:return days
     observed=set()
     for row in bundle.rows.itertuples(index=False):
-        if (row.demand_gwh is not None and row.demand_gwh==row.demand_gwh
-                and "versioni_in_conflitto" not in row.source_flag):
+        # Bundle's CSV round-trip uses keep_default_na=False: missing
+        # totals may be empty strings rather than None or NaN.
+        flags=str(row.source_flag).split()
+        if "aggregati_incompleti" in flags or "versioni_in_conflitto" in flags:
+            continue
+        try:
+            total=float(row.demand_gwh)
+        except (ValueError,TypeError,OverflowError):
+            continue
+        if isfinite(total) and total>=0:
             observed.add(date.fromisoformat(str(row.period)[:10]))
     return days-observed
 
