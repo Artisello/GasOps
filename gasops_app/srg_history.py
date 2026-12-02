@@ -56,17 +56,21 @@ def plan(store,saved,now):
     if previous is not None and previous<=now<previous+INTERVAL:return ()
     last=closed_gas_day(now)
     cutoff=last-timedelta(days=729)
+    history_first=last-timedelta(days=entsog.FORECAST_DAYS-1)
     fresh={0:[],1:[]}
     retries={0:[],1:[]}
     slice_attempts=saved.get("srg_history_slice_attempts",{})
     for first,end in entsog.month_windows(last,entsog.FORECAST_MONTHS):
+        # The 37-month scan is only a ceiling; never query months wholly
+        # outside the exact daily horizon used by the forecast.
+        if end<history_first:break
         if end.day!=monthrange(end.year,end.month)[1]:continue
         cached=entsog.cached_month(store,first,end,now)
         expected=((end-first).days+1)*len(entsog.FIELDS)
         if cached is not None and cached.valid_slots==expected:continue
         item=saved.get("srg_history_attempts",{}).get(str(first),{})
         copies=entsog.cached_history_slices(store,first,end,now)
-        missing=_missing_days(cached,copies,first,end)
+        missing={day for day in _missing_days(cached,copies,first,end) if day>=history_first}
         if not missing:continue
         tier=0 if end>=cutoff else 1
         windows=tuple(entsog.history_slices(first,end))
