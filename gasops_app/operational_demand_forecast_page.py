@@ -1,5 +1,7 @@
 """On-demand SRG forecast and diagnostics; acquisition only on explicit request."""
 import json
+from hashlib import sha256
+from pathlib import Path
 import streamlit as st
 import plotly.graph_objects as go
 from .operational_demand_forecast import build,cached_bundle,ANNUAL,ADAPTIVE
@@ -8,11 +10,28 @@ from .italiano import numero
 from .gas_calendar import closed_gas_day
 from .operational_snapshot import read_view
 
+# Streamlit hashes the decorated function, not its imported dependencies.
+# Include their source content so an unchanged ENTSOG snapshot cannot
+# reuse an obsolete model, readiness policy or risk result after deployment.
+_ENGINE_FILES=("operational_demand_forecast.py","forecast.py","forecast_calendar.py",
+    "risk.py","quality.py","temporal_provenance.py","entsog.py","gas_calendar.py",
+    "data.py","models.py")
+
+
+def _engine_revision(root=None):
+    root=Path(__file__).parent if root is None else Path(root)
+    digest=sha256()
+    for name in _ENGINE_FILES:
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\\0")
+        digest.update(sha256((root/name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
 @st.cache_data(show_spinner=False,max_entries=8)
-def _computed(fingerprint,closed,acquired,failed,history_in_progress,_bundle,_now):
-    # Cache only the bounded derived report; fingerprint and original
-    # acquisition distinguish changed data and provenance.
-    return build(_bundle,_now,require_annual=True,history_in_progress=history_in_progress)
+def _computed(engine_revision,fingerprint,closed,acquired,failed,history_in_progress,_bundle,_now):
+    return {**build(_bundle,_now,require_annual=True,history_in_progress=history_in_progress),
+            "engine_revision":engine_revision}
 
 def current_report(store,now):
     """Same cache-only report and derived computation for forecast laboratory and assistant."""
@@ -33,8 +52,10 @@ def current_report(store,now):
     # process forever; it must belong to the current running lane.
     active=bool(batch.get("state")=="running" and lane.get("state")=="running"
                 and batch.get("started_at","")>=lane.get("queued_at","~"))
-    report=({"available":False,"reason":"Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio."}
-            if bundle is None else _computed(bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,active,bundle,now))
+    revision=_engine_revision()
+    report=({"available":False,"reason":"Storico giornaliero SRG non disponibile nella cache. Nessun dato di esempio.",
+             "engine_revision":revision}
+            if bundle is None else _computed(revision,bundle.fingerprint,closed_gas_day(now),bundle.origin.retrieved_at,bundle.origin.refresh_failed,active,bundle,now))
     # Operational diagnostics are not cached with the numerical model.
     return {**report,"report_schema":"srg_forecast_v2_repair_diagnostics",
             "history_recovery":{"eligibility":eligibility,"last_batch":saved.get("srg_history_last_batch"),

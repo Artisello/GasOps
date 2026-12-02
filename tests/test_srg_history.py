@@ -675,3 +675,41 @@ def test_recovery_plan_explains_existing_global_wait(tmp_path,state):
     assert diagnostics["state"]==state and diagnostics["windows"]==[]
     expected=NOW+(timedelta(minutes=30) if state=="provider_pause" else h.INTERVAL)
     assert diagnostics["next_eligible_at"]==expected.isoformat()
+
+
+def test_forecast_cache_recomputes_when_engine_changes_but_snapshot_does_not(tmp_path,monkeypatch):
+    from gasops_app import operational_demand_forecast_page as page
+    store=Store(tmp_path/"history.sqlite3")
+    seed_month(store,date(2026,11,1),date(2026,11,30))
+    revision=["old-engine"]
+    builds=[]
+    original=page.build
+    def counted(*args,**kwargs):
+        builds.append(revision[0])
+        return original(*args,**kwargs)
+    monkeypatch.setattr(page,"build",counted)
+    monkeypatch.setattr(page,"_engine_revision",lambda:revision[0])
+    page._computed.clear()
+    try:
+        first=page.current_report(store,NOW)
+        assert page.current_report(store,NOW)==first
+        assert first["engine_revision"]=="old-engine"
+        revision[0]="new-engine"
+        second=page.current_report(store,NOW)
+        assert second["engine_revision"]=="new-engine"
+        assert second["source_fingerprint"]==first["source_fingerprint"]
+        assert second["source_acquired"]==first["source_acquired"]
+        assert page.current_report(store,NOW)==second
+        assert builds==["old-engine","new-engine"]
+    finally:
+        page._computed.clear()
+
+
+def test_engine_revision_changes_with_imported_forecast_source(tmp_path):
+    from gasops_app import operational_demand_forecast_page as page
+    for name in page._ENGINE_FILES:
+        (tmp_path/name).write_text("# original",encoding="utf-8")
+    first=page._engine_revision(tmp_path)
+    assert len(first)==64 and page._engine_revision(tmp_path)==first
+    (tmp_path/"forecast.py").write_text("# revised",encoding="utf-8")
+    assert page._engine_revision(tmp_path)!=first
