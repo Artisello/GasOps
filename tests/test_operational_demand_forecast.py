@@ -116,11 +116,14 @@ def test_multiyear_model_uses_existing_regression_and_full_input_span():
     assert r["model_training_last"]==str(LAST)
     assert r["annual_candidate_training_days"]==f.WINDOW
     assert r["selection_n"]+r["calibration_paths"]<=f.ANNUAL_BACKTEST_DAYS
-    assert r["calibration_paths"]>365
+    assert r["calibration_paths"]>=f.RESERVED_CALIBRATION_DAYS
+    assert r["selection_decision"]["selection_calendar_days"]==365
+    assert r["selection_decision"]["seasons_represented"]==4
+    assert r["selection_decision"]["full_year_selection"]
     replay=r["replay_history"]
     assert replay["selection_last_target"]<replay["calibration_first"]
     assert replay["calibration_last_target"]==str(LAST)
-    assert replay["calibration_nonoverlapping_paths"]>=52
+    assert replay["calibration_nonoverlapping_paths"]>=50
     assert r["risk"]["conditioning"]["used_midpoint_years"]==[2025,2026]
     assert r["risk"]["conditioning"]["method"]=="seasonal_calendar"
     assert r["risk"]["backtest"]["windows"]>=20
@@ -301,9 +304,11 @@ def test_biennial_history_extends_calibration_without_using_selection_targets():
     r=f.build(seasonal_fixture(730),NOW,require_annual=True)
     assert r["available"] and r["annual_candidate_ready"]
     assert r["selection_n"]>=f.MIN_SELECTION
-    assert r["calibration_paths"]>180
+    assert r["calibration_paths"]==f.RESERVED_CALIBRATION_DAYS
+    assert not r["selection_decision"]["full_year_selection"]
+    assert 90<=r["selection_decision"]["selection_calendar_days"]<365
     replay=r["replay_history"]
-    assert replay["selection_policy"]=="first_90_calendar_days_purged"
+    assert replay["selection_policy"]=="calendar_year_with_reserved_calibration_purged_v2"
     assert replay["selection_last_target"]<replay["calibration_first"]
     assert replay["calibration_nonoverlapping_paths"]>=20
     assert all(x["calibration_last_end"]<x["start"] for x in r["risk"]["backtest"]["evaluations"])
@@ -416,3 +421,24 @@ def test_adapted_model_selection_has_no_access_to_calibration():
     selected,decision=f._select_model([None]*(f.MIN_SELECTION-1),scores,predictions,models)
     assert selected==f.BASELINE
     assert not any(d["eligible"] for d in decision["candidates"].values())
+
+
+@pytest.mark.parametrize("span,expected",[(718,365),(545,365),(352,172),(270,90),(210,90)])
+def test_annual_split_reserves_calibration_by_calendar_not_scores(span,expected):
+    starts=pd.date_range("2024-12-01",periods=span)
+    paths=[(d,np.ones(7),{f.BASELINE:np.ones(7),f.ANNUAL:np.zeros(7)}) for d in starts]
+    split,days=f._annual_split(paths,starts[-1]+timedelta(days=6))
+    assert days==expected
+    selection=[r for r in paths if r[0]+timedelta(days=6)<split]
+    calibration=[r for r in paths if r[0]>=split]
+    assert selection[-1][0]+timedelta(days=6)<calibration[0][0]
+    assert len(calibration)==span-days
+    assert len(selection)+len(calibration)==span-6
+    changed=[(d,a*999,{m:p*888 for m,p in preds.items()}) for d,a,preds in paths]
+    assert f._annual_split(changed,starts[-1]+timedelta(days=6))==(split,days)
+    seasons=f._selection_seasons(selection,(f.BASELINE,f.ANNUAL))
+    assert sum(v["paths"] for v in seasons.values())==len(selection)
+    if expected==365:assert all(v["paths"]>0 for v in seasons.values())
+    for v in seasons.values():
+        for score in v["scores"].values():
+            assert score is None if v["paths"]==0 else score["n"]==v["paths"]

@@ -193,7 +193,19 @@ def panel(store,now):
         st.caption("Confronto cronologico su date comuni; selezione e calibrazione separate. Etichette storiche revisionabili, non vintage originali. Se il candidato annuale non migliora i risultati, resta il riferimento settimanale.")
         if report["selection_n"]:
             st.dataframe([{"Modello":m,**v} for m,v in report["selection_scores"].items() if v],hide_index=True,width="stretch")
-            checks=report.get("selection_decision",{}).get("candidates",{})
+            decision=report.get("selection_decision",{})
+            seasons=decision.get("selection_seasons",{})
+            if seasons:
+                labels={"winter":"Inverno","spring":"Primavera","summer":"Estate","autumn":"Autunno"}
+                st.caption("Selezione: "+str(decision["selection_calendar_days"])+" giorni di calendario · "+
+                    str(decision["seasons_represented"])+"/4 stagioni rappresentate. "+
+                    ("Finestra annuale." if decision["full_year_selection"] else "Finestra parziale per preservare la calibrazione."))
+                st.dataframe([{"Stagione":labels[name],"Percorsi":v["paths"],
+                    "Settimane non sovrapposte":v["nonoverlapping_paths"],"Modello":model,
+                    "MAE (GWh/d)":score["mae"] if score else None,
+                    "RMSE (GWh/d)":score["rmse"] if score else None}
+                    for name,v in seasons.items() for model,score in v["scores"].items()],hide_index=True,width="stretch")
+            checks=decision.get("candidates",{})
             if checks:
                 names={"enough_paths":"Campione minimo","positive_baseline_mae":"MAE baseline positivo",
                     "finite_final_path":"Previsione finale finita","mae_gain_5pct":"MAE migliore di almeno 5%",
