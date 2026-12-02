@@ -13,17 +13,23 @@ MAX_READ_BYTES=8_000_000
 
 
 def _retention_valid(snapshot):
-    if snapshot.acquisition_mode=="bulk_flow_documentary":
+    if snapshot.acquisition_mode in ("bulk_flow_documentary","bulk_indicators_documentary"):
+        detailed=snapshot.acquisition_mode=="bulk_indicators_documentary"
         manifest=snapshot.page_manifest
-        if (not snapshot.partial or set(snapshot.partial_reasons)!={"bulk_flow_only","pagination_unverified"}
+        reasons={"pagination_unverified"} if detailed else {"bulk_flow_only","pagination_unverified"}
+        if (not snapshot.partial or set(snapshot.partial_reasons)!=reasons
             or len(manifest)!=1 or not record_vintage_valid(snapshot)):
             return False
         page=manifest[0]
         count,total=page.get("count"),page.get("total")
-        return (page.get("scope")=="multi_point_physical_flow" and page.get("count_verified") is True
+        scope="multi_point_indicators" if detailed else "multi_point_physical_flow"
+        from .entsog_network import INDICATORS
+        return (page.get("scope")==scope and page.get("count_verified") is True
             and type(count) is int and 0<count<500 and type(total) is int and total>=count
-            and bool(snapshot.records) and all(o.indicator=="Physical Flow" and o.value is not None
-                and o.value.is_finite() and o.value>=0 and o.quality_status=="valid" for o in snapshot.records))
+            and bool(snapshot.records) and all(o.indicator in (INDICATORS if detailed else ("Physical Flow",))
+                and (o.value is None and o.quality_status=="N/A" or o.value is not None
+                     and o.value.is_finite() and o.value>=0 and o.quality_status in ("valid","capacity_interval"))
+                for o in snapshot.records))
     if snapshot.partial and (not snapshot.partial_reasons or
         not set(snapshot.partial_reasons)<={"unaligned_record","conflicting_record","page_vintage_unverified"}):
         return False

@@ -916,6 +916,59 @@ def test_bulk_editions_survive_reopen_for_documentary_revision_comparison(provid
     assert report["compared"]==0 and not report["complete_revision_history"]
 
 
+def test_bulk_indicators_share_normalized_point_data_and_original_capacity_period(provider,monkeypatch):
+    from gasops_app import entsog_bulk
+    from gasops_app.entsog_network import INDICATORS
+    from gasops_app.italian_network import PointIntelligenceIndex,merge_observations
+    network,store,run=provider
+    group=entsog_bulk.groups(network)[0]
+    calls=[]
+    def get(url,params,**kw):
+        calls.append(params)
+        assert params["from"]==params["to"]==str(DAY)
+        rows=[dict(flow(p,DAY,run["value"],run["now"]-timedelta(minutes=1)),indicator=name)
+              for p in params["pointDirection"].split(",") for name in INDICATORS]
+        for row in rows:
+            if row["indicator"]=="Firm Technical":
+                row["periodFrom"]=(NOW-timedelta(days=60)).isoformat()
+                row["periodTo"]=(gas_day_bounds(DAY)[0]+timedelta(hours=8)).isoformat()
+        return Response({"operationalData":rows,"meta":{"count":len(rows),"total":len(rows)+8,"offset":0}})
+    monkeypatch.setattr(public_data.requests,"get",get)
+    result=entsog_bulk.load_group(store,group,DAY,DAY,NOW,detailed=True)
+    assert len(calls)==1 and len(result["snapshots"])==8
+    assert all(len(s.records)==7 and s.partial for s in result["snapshots"])
+    context=source_context(network,(),{},NOW,store=Store(store.path),first=DAY,last=DAY)
+    intelligence=PointIntelligenceIndex(network,merge_observations(context["snapshots"]),context["snapshots"],NOW)
+    info=intelligence.point(group[0].infrastructure_id,DAY,direction=group[0].direction)
+    assert set(info["values"])==set(INDICATORS)-{"Firm Technical"}
+    assert info["utilization_pct"] is None
+    assert info["publications"]["Firm Technical"][0].period_from==NOW-timedelta(days=60)
+    assert entsog_bulk.load_group(store,group,DAY,DAY,NOW,detailed=True)["cached"]
+    assert len(calls)==1
+
+
+def test_bulk_indicators_preserve_explicit_na_and_reject_wrong_unit(provider,monkeypatch):
+    from gasops_app import entsog_bulk
+    network,store,run=provider
+    group=entsog_bulk.groups(network)[0]
+    units=["kWh/d"]
+    value=[1_000_000]
+    def get(url,params,**kw):
+        rows=[dict(flow(p,DAY,value[0],run["now"]-timedelta(minutes=1)),unit=units[0])
+              for p in params["pointDirection"].split(",")]
+        return Response({"operationalData":rows,"meta":{"count":len(rows),"total":len(rows),"offset":0}})
+    monkeypatch.setattr(public_data.requests,"get",get)
+    entsog_bulk.load_group(store,group,DAY,DAY,NOW,detailed=True)
+    value[0]=None
+    run["now"]=NOW+timedelta(minutes=1)
+    result=entsog_bulk.load_group(store,group,DAY,DAY,run["now"],detailed=True,refresh=True)
+    assert not result["failed"] and all(r.value is None and r.quality_status=="N/A" for s in result["snapshots"] for r in s.records)
+    units[0]="m3/d"
+    result=entsog_bulk.load_group(store,group,DAY,DAY,run["now"],detailed=True,refresh=True)
+    assert result["failed"] and result["cached"]
+    assert all(r.value is None for s in result["snapshots"] for r in s.records)
+
+
 def test_cold_network_bootstrap_precedes_srg_history_when_both_due(provider,monkeypatch):
     from gasops_app import entsog_bulk,srg_history
     network,store,run=provider

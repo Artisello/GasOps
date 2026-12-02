@@ -587,6 +587,7 @@ def overview_panel():
                                    secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,
                                    forecast_history=True,retry=retry,**requested)
     watch(store,job,connections,retry_at=retry.get("at"),flow_attempts=info.get("bulk_flow_attempts",{}),
+          indicator_attempts=data.get("operational_acquisition",{}).get("bulk_indicator_attempts",{}),
           checkpoint_at=data.get("operational_acquisition",{}).get("checkpoint_at"))
     saved = state.get(STATE,{})
     index = PointIntelligenceIndex(network,merge_observations(snapshots),snapshots,now)
