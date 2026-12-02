@@ -38,7 +38,8 @@ def throttle(store,saved,family,now,fields):
     """Persist the provider embargo without blocking the other lanes."""
     delay=fields.get("retry_after_seconds")
     if fields.get("reason_code")!="rate_limit" and delay is None:return False
-    until=max(now+max(PROVIDER_PAUSE,timedelta(seconds=delay or 0)),provider_retry_at(saved,family) or now)
+    minimum=timedelta(seconds=1) if family=="entsog" and fields.get("http_status")==503 and delay is not None else PROVIDER_PAUSE
+    until=max(now+max(minimum,timedelta(seconds=delay or 0)),provider_retry_at(saved,family) or now)
     at=now.isoformat()
     saved.setdefault("provider_throttle",{})[family]=at
     saved.setdefault("provider_retry_at",{})[family]=until.isoformat()

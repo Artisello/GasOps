@@ -46,6 +46,22 @@ def test_conflicts_not_double_counted():
     assert inspect(bundle,NOW).usable["demand_gwh"].isna().sum()==1
     assert "versioni_in_conflitto" in bundle.rows.iloc[1]["source_flag"]
 
+
+def test_overlapping_partial_editions_reconcile_closed_day():
+    rows=[dict(record(p),lastUpdateDateTime=(NOW-timedelta(hours=2)).isoformat()) for p in POINTS]
+    disputed=dict(rows[0],value=2_000_000)
+    stale=parse_month({"operationalData":[*rows[:2],disputed]},DAY,DAY,NOW,allow_partial=True)
+    repair=parse_month({"operationalData":[dict(rows[0],lastUpdateDateTime=(NOW-timedelta(hours=1)).isoformat()),
+                                          rows[2]]},DAY,DAY,NOW,allow_partial=True)
+    patched=combine([stale,repair,repair],DAY,DAY)
+    assert patched.rows.iloc[0]["demand_gwh"]==3
+    flags=patched.rows.iloc[0]["source_flag"]
+    assert "copertura_parziale" not in flags and "versioni_in_conflitto" not in flags
+    tied=parse_month({"operationalData":[rows[0],rows[2]]},DAY,DAY,NOW,allow_partial=True)
+    conflict=combine([stale,tied],DAY,DAY,documentary_only=True)
+    assert conflict.rows.iloc[0]["demand_gwh"]==""
+    assert "versioni_in_conflitto" in conflict.rows.iloc[0]["source_flag"]
+
 def test_gas_day_dst_and_windows():
     assert gas_timestamp("2026-10-24T06:00:00+02:00")[1].hour==4
     assert gas_timestamp("2026-10-25T06:00:00+01:00")[1].hour==5
@@ -70,6 +86,8 @@ def test_request_uses_documented_point_keys_and_bounded_window(monkeypatch):
     assert calls[0]["params"]["pointDirection"] == (
         "IT-TSO-0001DIS-00005exit,IT-TSO-0001FNC-00006exit,IT-TSO-0001FNC-00005exit")
     assert calls[0]["params"]["to"]=="2026-11-17"
+    assert calls[0]["params"]["operatorKey"]=="IT-TSO-0001"
+    assert calls[0]["params"]["directionKey"]=="exit" and calls[0]["params"]["offset"]==0
     # Hosted live evidence: narrow ENTSOG requests took 29–36 seconds.
     assert all(call["timeout"]==(5,65) for call in calls)
     assert all(call["attempts"]==1 for call in calls)

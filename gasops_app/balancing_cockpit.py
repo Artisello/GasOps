@@ -235,19 +235,15 @@ def inventory_state(context,state,day,*,history=False):
         first = context["first"] if day is None else day
         last = context["last"] if day is None else day
         try:
-            bundle = combine([r[2] for r in selected],first,last)
+            bundle = combine([r[2] for r in selected],first,last,documentary_only=True)
         except SourceUnavailable:
-            # Preserve accepted sector observations in a separate documentary
-            # projection. Never feed an incomplete total into the models.
-            if day is not None:
-                try:
-                    combined["srg_documentary_daily"]=combine(
-                        [r[2] for r in selected],first,last,documentary_only=True)
-                except SourceUnavailable:
-                    pass
+            pass
         else:
             prior=state.get(BUNDLES,{}).get("daily")
-            if prior is None or prior.origin.retrieved_at<=bundle.origin.retrieved_at:
+            if bundle.origin.latest_period is None:
+                if day is not None or prior is None:
+                    combined["srg_documentary_daily"]=bundle
+            elif prior is None or prior.origin.retrieved_at<=bundle.origin.retrieved_at:
                 combined[BUNDLES]={**state.get(BUNDLES,{}),"daily":bundle}
                 from .temporal_provenance import srg_acquired
                 combined["srg_window_acquisitions"]={

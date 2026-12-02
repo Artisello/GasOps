@@ -48,6 +48,29 @@ def test_forecast_reads_old_months_without_network_or_demo(tmp_path,monkeypatch)
     assert s.loc["2025-01-01"]!=s.loc["2025-01-01"]
 
 
+def test_monthly_cache_feeds_overview_and_daily_cache_avoids_monthly_refetch(tmp_path):
+    from gasops_app.gas_data import source_context
+    from gasops_app.italian_network import load_network_assets
+    from gasops_app.operational_snapshot import state_for_day
+    from gasops_app.system_status import build_status
+
+    store=Store(tmp_path/"history.sqlite3")
+    network=load_network_assets()
+    first,last=date(2026,11,1),date(2026,11,30)
+    seed_month(store,first,last)
+    context=source_context(network,(),{},NOW,store=store,first=last,last=last)
+    state=state_for_day(context,{},NOW,last,all_srg=True)
+    status=build_status(network,context["snapshots"],state,NOW,gas_day=last)
+    assert status.demand_actual.value==300 and status.demand_actual.coverage.valid==3
+    assert f.cached_bundle(store,NOW).origin.latest_period==str(last)
+
+    rolling=Store(tmp_path/"daily.sqlite3")
+    end=last-timedelta(days=14)
+    for left,right in ((first,end),(end+timedelta(days=1),last)):
+        seed_month(rolling,left,right,key=f"{entsog.RANGE_CACHE}{left}:{right}")
+    assert all(a!=first for a,_ in h.plan(rolling,{},NOW))
+
+
 def test_backfill_stops_after_failure_and_preserves_journal(tmp_path,monkeypatch):
     store=Store(tmp_path/"history.sqlite3")
     work=h.plan(store,{},NOW)
@@ -715,7 +738,7 @@ def test_engine_revision_changes_with_imported_forecast_source(tmp_path):
     assert page._engine_revision(tmp_path)!=first
 
 @pytest.mark.parametrize("warm",[False,True])
-def test_cold_history_batch_precedes_ordinary_work_only_without_bundle(tmp_path,monkeypatch,warm):
+def test_recent_ordinary_work_precedes_history_even_on_cold_store(tmp_path,monkeypatch,warm):
     store=Store(tmp_path/"history.sqlite3")
     if warm:
         seed_month(store,date(2026,10,1),date(2026,10,31))
@@ -733,27 +756,47 @@ def test_cold_history_batch_precedes_ordinary_work_only_without_bundle(tmp_path,
     monkeypatch.setattr(ops,"load_range",load)
     ops.synchronize(store,None,ordinary,NOW,history_work=history_work,
                     clock=lambda:NOW,pause=0)
-    assert calls==(["ordinary","history"] if warm else ["history","ordinary"])
+    assert calls==["ordinary","history"]
 
 
-def test_cold_history_rate_limit_defers_ordinary_entsog(tmp_path,monkeypatch):
+def test_recent_rate_limit_defers_older_srg(tmp_path,monkeypatch):
     store=Store(tmp_path/"history.sqlite3")
     work=h.plan(store,{},NOW)
     day=ops.closed_gas_day(NOW)
     calls=[]
     def load(*a,**kw):
-        calls.append("history")
+        calls.append("ordinary")
         return entsog.Month({}, {}, NOW-timedelta(days=1),True,True,valid_slots=3,
                            refresh_reason_code="rate_limit",refresh_http_status=429,
                            refresh_retry_after_seconds=3600)
-    monkeypatch.setattr(entsog,"load_history_month",load)
-    monkeypatch.setattr(ops,"load_range",lambda *a,**kw:pytest.fail("Provider embargo bypass"))
+    monkeypatch.setattr(ops,"load_range",load)
+    monkeypatch.setattr(entsog,"load_history_month",lambda *a,**kw:pytest.fail("Provider embargo bypass"))
     ops.synchronize(store,None,(("srg","srg",None,day,day,True),),NOW,
                     history_work=work,clock=lambda:NOW,pause=0)
-    assert calls==["history"]
+    assert calls==["ordinary"]
     saved=ops.journal(store)
-    assert saved["srg_history_batch"]["stop_reason"]=="provider_pause"
+    assert "srg_history_batch" not in saved
     assert h.provider_paused(saved,"entsog",NOW+timedelta(minutes=30))
+
+
+def test_history_503_resumes_with_slice_after_retry_after(tmp_path,monkeypatch):
+    store=Store(tmp_path/"history.sqlite3")
+    work=h.plan(store,{},NOW)
+    def unavailable(*a,**kw):
+        raise entsog.SourceUnavailable("Provider 503",code="http_error",http_status=503,retry_after_seconds=60)
+    monkeypatch.setattr(entsog,"load_history_month",unavailable)
+    h.recover(store,work,clock=lambda:NOW,pause=lambda _:None)
+    saved=ops.journal(Store(store.path))
+    assert saved["srg_history_batch"]["attempted"]==1
+    assert saved["provider_retry_at"]["entsog"]==(NOW+timedelta(seconds=60)).isoformat()
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    retry={}
+    assert ops.schedule(store,None,NOW+timedelta(seconds=30),sources=("srg",),
+                        maintain_current=True,forecast_history=True,retry=retry) is None
+    assert retry["at"]==NOW+timedelta(seconds=60)
+    resumed=h.plan(store,saved,NOW+h.INTERVAL)
+    first,last=work[0]
+    assert (first,first+timedelta(days=6)) in resumed and (first,last) not in resumed
 
 
 def test_cold_report_exposes_safe_ordinary_errors_and_durability(tmp_path,monkeypatch):

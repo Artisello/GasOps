@@ -85,6 +85,7 @@ def plan(store,saved,now,*,diagnostics=None):
     fresh={0:[],1:[]}
     retries={0:[],1:[]}
     slice_attempts=saved.get("srg_history_slice_attempts",{})
+    recent=entsog.cached_ranges(store,last-timedelta(days=89),last,now,stratified=True)
     for first,end in entsog.month_windows(last,entsog.FORECAST_MONTHS):
         # The 37-month scan is only a ceiling; never query months wholly
         # outside the exact daily horizon used by the forecast.
@@ -92,23 +93,29 @@ def plan(store,saved,now,*,diagnostics=None):
         if end.day!=monthrange(end.year,end.month)[1]:continue
         cached=entsog.cached_month(store,first,end,now)
         expected=((end-first).days+1)*len(entsog.FIELDS)
-        if cached is not None and cached.valid_slots==expected:continue
         item=saved.get("srg_history_attempts",{}).get(str(first),{})
         copies=entsog.cached_history_slices(store,first,end,now)
-        missing={day for day in _missing_days(cached,copies,first,end) if day>=history_first}
+        overlapping=[copy for copy in recent if copy[0]<=end and copy[1]>=first]
+        if cached is not None and cached.valid_slots==expected and not copies and not overlapping:continue
+        missing={day for day in _missing_days(cached,[*copies,*overlapping],first,end) if day>=history_first}
         if not missing:continue
         tier=0 if end>=cutoff else 1
         windows=tuple(entsog.history_slices(first,end))
         repair=(bool(copies) or any(_slice_id(a,b) in slice_attempts for a,b in windows)
-                or item.get("outcome")=="failed" and _transient_month_failure(item))
+                or item.get("outcome")=="failed" and (_transient_month_failure(item)
+                    or item.get("http_status") in (503,504)))
         if repair:
-            # First transition respects the original monthly backoff. Once
-            # active, each exact slice owns its own retry clock.
+            # A shorter request can replace an unavailable month after
+            # the explicit embargo. Within a slice, keep ordinary backoff.
+            first_retry=_retry_at(item,now)
+            delay=item.get("retry_after_seconds")
+            if first_retry is not None and item.get("http_status")==503 and type(delay) is int and delay>=0:
+                first_retry=timestamp(item["at"])+timedelta(seconds=max(1,delay))
             due=[]
             for a,b in windows:
                 if not any(a<=d<=b for d in missing):continue
                 old=slice_attempts.get(_slice_id(a,b),{})
-                retry=max(_retry_at(item,now) or now,_retry_at(old,now) or now)
+                retry=max(first_retry or now,_retry_at(old,now) or now)
                 if retry<=now:
                     at=timestamp(old.get("at"))
                     due.append((at is not None,at or now,a,b))

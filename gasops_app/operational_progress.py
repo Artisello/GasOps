@@ -3,6 +3,7 @@ from time import monotonic
 import streamlit as st
 
 from .freshness import timestamp
+from .models import utc_now
 from .operational_acquisition import NAMES, journal
 from .visuals import local_time
 
@@ -10,25 +11,35 @@ from .visuals import local_time
 PARTIAL_RERUN_SECONDS=20
 
 
-def watch(store, job, connections, *, on_done=None):
-    if job is None:
+def watch(store, job, connections, *, on_done=None, retry_at=None, flow_attempts=None):
+    if job is None and retry_at is None:
         return
 
     rendered_at=monotonic()
 
-    @st.fragment(run_every=4)
+    @st.fragment(run_every=4 if job is not None else 15)
     def progress():
-        if job.done() and job.exception():
-            st.caption("Aggiornamento interrotto · ultime copie valide, se disponibili.")
-        elif job.done():
+        if job is None:
+            if utc_now()>=retry_at:
+                st.rerun()
+            st.caption("Ripresa automatica dopo le "+local_time(retry_at)+".")
+            return
+        if job.done():
+            if job.exception():
+                st.caption("Aggiornamento interrotto · ultime copie valide, se disponibili.")
+                return
             if on_done:
                 on_done(job.result())
             st.rerun()
-        elif (monotonic()-rendered_at>=PARTIAL_RERUN_SECONDS
-              and journal(store).get("connections",{}) != connections):
-            st.rerun()
-        else:
-            st.caption("Fonti in aggiornamento…")
+            return
+        connections_due=monotonic()-rendered_at>=PARTIAL_RERUN_SECONDS
+        if connections_due or flow_attempts is not None:
+            saved=journal(store)
+            if ((connections_due and saved.get("connections",{})!=connections)
+                or (flow_attempts is not None and saved.get("bulk_flow_attempts",{})!=flow_attempts)):
+                st.rerun()
+                return
+        st.caption("Fonti in aggiornamento…")
 
     progress()
 

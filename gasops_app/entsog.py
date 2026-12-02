@@ -55,6 +55,7 @@ class Month:
     refresh_reason_code: str | None = None
     refresh_http_status: int | None = None
     refresh_retry_after_seconds: int | None = None
+    conflicting_cells: set = field(default_factory=set)
 
 
 def _start(day):
@@ -171,6 +172,7 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
         if naive or end_naive:
             flag.add("timestamp_senza_offset_allineato")
     values,revisions,publications={},{},{}
+    conflicts=set()
     for key, candidates in grouped.items():
         ordered = all(stamp is not None for stamp,_,_ in candidates)
         latest = max(stamp for stamp,_,_ in candidates) if ordered else None
@@ -184,6 +186,7 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
             values[key]=next(iter(amounts))
         else:
             values[key]=None
+            conflicts.add(key)
             notes[key[0]].add("versioni_in_conflitto")
     expected={(first+timedelta(days=i),field)
               for i in range((last-first).days+1) for field in FIELDS}
@@ -198,10 +201,14 @@ def parse_month(payload: dict, first: date, last: date, retrieved_at: datetime,
         for day,field in expected:
             if values.get((day,field)) is None:
                 notes.setdefault(day,set()).add("copertura_parziale")
-    if not any(all(values.get((day,field)) is not None for field in FIELDS)
-               for day in notes):
+    if allow_partial and not complete:
+        raise SourceSchemaError("Nessuna cella SRG valida nella finestra.",
+                                code="conflicting_records" if conflicts else "no_observation")
+    if not allow_partial and not any(
+            all(values.get((day,field)) is not None for field in FIELDS) for day in notes):
         raise SourceSchemaError("Nessun giorno con i tre aggregati ENTSOG completi.")
-    return Month(values,notes,retrieved_at,cached,failed,complete,len(expected),metadata_warning,revisions,publications)
+    return Month(values,notes,retrieved_at,cached,failed,complete,len(expected),metadata_warning,
+                 revisions,publications,conflicting_cells=conflicts)
 
 
 def _last_completed(now: datetime) -> date:
@@ -241,37 +248,48 @@ def _cached_edition(raw,first,last,at):
     return deepcopy(_parsed_cached_edition(raw,first,last,at))
 
 
-def cached_month(store,first,last,now):
-    """Bounded raw monthly cache read with the original acquisition date."""
+def _cached_window(entry,first,last,now,*,clip_month=False):
     try:
-        entry=store.cached_bounded(monthly_key(first),max_bytes=1_000_000)
         if entry is None:return None
         stamp,raw=entry
         at=datetime.fromisoformat(stamp)
         if at.utcoffset() is None or at>now:return None
-        end=min(last,_last_completed(at))
-        if end<first:return None
+        closed=_last_completed(at)
+        end=min(last,closed) if clip_month else last
+        if not first<=end<=closed:return None
         return _cached_edition(raw,first,end,at)
     except (ValueError,TypeError,KeyError,SourceUnavailable):return None
 
 
+def cached_month(store,first,last,now):
+    """Bounded raw monthly cache read with the original acquisition date."""
+    return _cached_window(store.cached_bounded(monthly_key(first),max_bytes=1_000_000),
+                          first,last,now,clip_month=True)
+
+
 def monthly_parser(store,first,last,now,*,allow_partial):
+    prior=cached_month(store,first,last,now) if store is not None else None
+    return _window_parser(first,last,prior,allow_partial=allow_partial,clip_month=True)
+
+
+def _window_parser(first,last,prior,*,allow_partial=True,clip_month=False):
     """Reject silent omissions of previously valid cells in a fresh response.
 
     Explicit nulls and conflicting editions remain meaningful evidence and
     are not filled from older data. The normal retrieval fallback retains
     the original raw payload and acquisition timestamp after rejection.
     """
-    prior=cached_month(store,first,last,now) if store is not None else None
     protected={key for key,value in prior.values.items() if value is not None} if prior is not None else set()
     def parse(text,at,**kwargs):
-        # A previously partial raw response remains usable on failed refresh,
-        # even if it is now an older completed month.
         cached=kwargs.get("cached",False)
-        month=parse_month(json.loads(text),first,min(last,_last_completed(at)) if cached else last,at,
+        closed=_last_completed(at)
+        end=min(last,closed) if cached and clip_month else last
+        if not first<=end<=closed:
+            raise SourceSchemaError("Finestra SRG parzialmente aperta alla data di acquisizione.")
+        month=parse_month(json.loads(text),first,end,at,
                           allow_partial=allow_partial or cached,**kwargs)
         if not cached and protected.difference(month.values):
-            raise SourceSchemaError("Risposta mensile SRG omette valori già acquisiti; copia precedente conservata.",
+            raise SourceSchemaError("Risposta SRG omette valori già acquisiti; copia precedente conservata.",
                                     code="pagination_incomplete")
         return month
     return parse
@@ -310,13 +328,10 @@ def cached_history_slices(store,first,last,now):
     keys={history_slice_key(a,b):(a,b) for a,b in windows}
     entries=store.cached_exact_batch(keys,max_bytes=5_000_000,per_entry=1_000_000)
     copies=[]
-    for key,(stamp,raw) in entries.items():
+    for key,entry in entries.items():
         a,b=keys[key]
-        try:
-            at=datetime.fromisoformat(stamp)
-            if at.utcoffset() is None or at>now or b>_last_completed(at):continue
-            copies.append((a,b,_cached_edition(raw,a,b,at)))
-        except (ValueError,TypeError,KeyError,SourceUnavailable):continue
+        if (month:=_cached_window(entry,a,b,now)) is not None:
+            copies.append((a,b,month))
     return copies
 
 
@@ -325,19 +340,10 @@ def load_history_slice(store,first,last,*,now,refresh=False):
     month_end=first.replace(day=monthrange(first.year,first.month)[1])
     if (first,last) not in tuple(history_slices(month_start,month_end)) or last>_last_completed(now):
         raise SourceSchemaError("Finestra breve SRG non valida.")
-    prior=next((m for a,b,m in cached_history_slices(store,month_start,month_end,now)
-                if (a,b)==(first,last)),None)
-    protected={key for key,v in prior.values.items() if v is not None} if prior is not None else set()
-    def parse(text,at,**kwargs):
-        if last>_last_completed(at):
-            raise SourceSchemaError("Finestra breve SRG non ancora conclusa.")
-        result=parse_month(json.loads(text),first,last,at,allow_partial=True,**kwargs)
-        if not kwargs.get("cached",False) and protected.difference(result.values):
-            raise SourceSchemaError("Risposta breve SRG omette valori già acquisiti; copia conservata.",
-                                    code="pagination_incomplete")
-        return result
-    return retrieve(store,key=history_slice_key(first,last),name="ENTSOG · recupero breve SRG",
-        url=URL,params=query_params(first,last),parse=parse,ttl=timedelta(days=30),
+    key=history_slice_key(first,last)
+    prior=_cached_window(store.cached_bounded(key,max_bytes=1_000_000),first,last,now)
+    return retrieve(store,key=key,name="ENTSOG · recupero breve SRG",
+        url=URL,params=query_params(first,last),parse=_window_parser(first,last,prior),ttl=timedelta(days=30),
         attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh)
 
 
@@ -346,12 +352,15 @@ def combine(months: list[Month], first: date, last: date, *, documentary_only=Fa
         raise SourceUnavailable("ENTSOG non disponibile; scegli Eurostat o l’archivio locale.")
     data,notes,revisions,publications,acquisitions={},{},{},{},{}
     candidates={}
+    recomputed={"copertura_parziale","versioni_in_conflitto","aggregati_incompleti"}
     for month in months:
         for day,flags in month.flags.items():
-            notes.setdefault(day,set()).update(flags)
+            if first<=day<=last:
+                notes.setdefault(day,set()).update(set(flags)-recomputed)
         for key,value in month.values.items():
-            candidates.setdefault(key,[]).append((month.revisions.get(key),value,
-                month.publications.get(key,"unknown"),month.retrieved_at))
+            if first<=key[0]<=last:
+                candidates.setdefault(key,set()).add((month.revisions.get(key),value,
+                    month.publications.get(key,"unknown"),month.retrieved_at,key in month.conflicting_cells))
     for key,editions in candidates.items():
         # A dated provider revision outranks an undated copy. Tied revisions
         # are evaluated together, never resolved by retrieval or input order.
@@ -361,7 +370,7 @@ def combine(months: list[Month], first: date, last: date, *, documentary_only=Fa
         amounts={e[1] for e in selected}
         states={e[2] for e in selected}
         data[key]=next(iter(amounts)) if len(amounts)==1 else None
-        if len(amounts)>1:
+        if len(amounts)>1 or any(e[4] for e in selected):
             notes.setdefault(key[0],set()).add("versioni_in_conflitto")
         publications[key]=next(iter(states)) if len(states)==1 else "mixed"
         revisions[key]=revision
@@ -385,6 +394,7 @@ def combine(months: list[Month], first: date, last: date, *, documentary_only=Fa
             flags.add("srg_chronology_verified" if verified else "srg_chronology_unverified")
         if not complete:
             flags.add("aggregati_incompleti")
+            if day in notes:flags.add("copertura_parziale")
         else:
             latest=day
         rows.append({**row,"demand_gwh":sum(row.values()) if complete else None,
@@ -410,19 +420,20 @@ def combine(months: list[Month], first: date, last: date, *, documentary_only=Fa
 def query_params(first: date, last: date):
     return {"pointDirection":",".join(QUERY_POINTS),"from":first.isoformat(),
             "to":last.isoformat(),"indicator":"Physical Flow","periodType":"day",
-            "timeZone":"CET","limit":500}
+            "timeZone":"CET","limit":500,"operatorKey":"IT-TSO-0001","directionKey":"exit","offset":0}
 
 
 RANGE_CACHE = "entsog-srg-window-v1:"
 
 
 def load_range(store, first, last, *, now=None, refresh=False):
-    if not 0 <= (last-first).days < 31 or last > _last_completed(now or utc_now()):
+    now=now or utc_now()
+    if not 0 <= (last-first).days < 31 or last > _last_completed(now):
         raise SourceSchemaError("Seleziona da 1 a 31 giorni gas conclusi.")
-    def parse(text, acquired, **kwargs):
-        return parse_month(json.loads(text),first,last,acquired,allow_partial=True,**kwargs)
-    return retrieve(store,key=f"{RANGE_CACHE}{first}:{last}",name="ENTSOG · prelievi SRG",
-        url=URL,params=query_params(first,last),parse=parse,ttl=timedelta(hours=12),
+    key=f"{RANGE_CACHE}{first}:{last}"
+    prior=_cached_window(store.cached_bounded(key,max_bytes=1_000_000),first,last,now) if store is not None else None
+    return retrieve(store,key=key,name="ENTSOG · prelievi SRG",
+        url=URL,params=query_params(first,last),parse=_window_parser(first,last,prior),ttl=timedelta(hours=12),
         attempts=1,timeout=(5,READ_TIMEOUT),diagnostics=True,refresh=refresh)
 
 
@@ -453,15 +464,29 @@ def cached_ranges(store, first, last, now, *, stratified=False):
         try:
             left,right = map(date.fromisoformat,key[len(RANGE_CACHE):].split(":"))
             entry=store.cached_bounded(key,max_bytes=1_000_000,fetched_at=edition)
-            if entry is None:continue
-            at,raw=entry
-            acquired = datetime.fromisoformat(at)
-            if acquired.tzinfo is None or acquired>now:
-                continue
-            results.append((left,right,_cached_edition(raw,left,right,acquired)))
+            if (month:=_cached_window(entry,left,right,now)) is not None:
+                results.append((left,right,month))
         except (ValueError,TypeError,KeyError):
             continue
     return results
+
+
+def cached_windows(store,first,last,now):
+    """Same bounded SRG observations for the map and demand forecast."""
+    last=min(last,_last_completed(now))
+    if first>last:return []
+    windows=cached_ranges(store,max(first,last-timedelta(days=89)),last,now,stratified=True)
+    closed=_last_completed(now)
+    for left,right in month_windows(last,FORECAST_MONTHS):
+        if right<first:break
+        end=left.replace(day=monthrange(left.year,left.month)[1])
+        available_end=min(end,closed)
+        month=cached_month(store,left,available_end,now)
+        if month is not None:windows.append((left,available_end,month))
+        if end<=closed:
+            windows.extend((a,b,copy) for a,b,copy in cached_history_slices(store,left,end,now)
+                           if b>=first and a<=last)
+    return windows
 
 
 def load(store: Store, *, refresh=False, now: datetime|None=None, months=MAX_MONTHS) -> tuple[Bundle,str|None]:

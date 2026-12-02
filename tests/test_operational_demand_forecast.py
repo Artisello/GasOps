@@ -290,12 +290,29 @@ def test_publication_requires_biennial_history_before_fitting(n,monkeypatch):
     assert not r["available"] and not r["risk"]["available"]
     assert r["publication_state"]=="insufficient_history"
     assert r["observed_days"]==n and "points" not in r
+    assert len(r["reference"]["points"])==7
+    assert [p["estimate"] for p in r["reference"]["points"]]==[p["value"] for p in r["reference"]["history"][-7:]]
+    assert all(p["lower_80"] is None and p["upper_80"] is None for p in r["reference"]["points"])
+
+
+@pytest.mark.parametrize("n,gap,last",[(13,(),LAST),(30,(LAST-timedelta(days=2),),LAST),
+                                      (30,(),LAST-timedelta(days=3))])
+def test_preliminary_reference_requires_recent_complete_week(n,gap,last):
+    assert f.build(fixture(n,gap=gap,last=last),NOW,require_annual=True)["reference"] is None
+
+
+def test_preliminary_reference_marks_closed_unobserved_day():
+    report=f.build(fixture(14,last=LAST-timedelta(days=1)),NOW,require_annual=True)
+    points=report["reference"]["points"]
+    assert points[0]["day"]==str(LAST) and points[0]["period_state"]=="closed_unobserved"
+    assert all(p["period_state"]=="forecast" for p in points[1:])
 
 def test_publication_waits_for_active_batch_even_with_history(monkeypatch):
     monkeypatch.setattr(f,"_predict",lambda *a,**kw:pytest.fail("Premature model fit"))
     r=f.build(fixture(730),NOW,require_annual=True,history_in_progress=True)
     assert r["annual_candidate_ready"] and not r["available"]
     assert r["publication_state"]=="acquiring" and "points" not in r
+    assert len(r["reference"]["points"])==7
 
 def test_publication_resumes_after_complete_batch():
     r=f.build(fixture(1096),NOW,require_annual=True)
