@@ -42,10 +42,12 @@ def _missing_days(month,copies,first,end):
     if not months:return days
     try:bundle=entsog.combine(months,first,end)
     except SourceUnavailable:return days
-    return days-{date.fromisoformat(str(row.period)[:10])
-        for row in bundle.rows.itertuples(index=False)}
-        if row.demand_gwh is not None and row.demand_gwh==row.demand_gwh
-        and "versioni_in_conflitto" not in row.source_flag}
+    observed=set()
+    for row in bundle.rows.itertuples(index=False):
+        if (row.demand_gwh is not None and row.demand_gwh==row.demand_gwh
+                and "versioni_in_conflitto" not in row.source_flag):
+            observed.add(date.fromisoformat(str(row.period)[:10]))
+    return days-observed
 
 
 def plan(store,saved,now):
