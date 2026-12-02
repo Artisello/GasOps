@@ -8,7 +8,7 @@ from gasops_app.store import Store
 
 NOW=datetime(2026,12,1,18,tzinfo=timezone.utc)
 
-def seed_month(store,first,last):
+def seed_month(store,first,last,*,value_for_day=None):
     rows=[]
     for i in range((last-first).days+1):
         day=first+timedelta(days=i)
@@ -17,7 +17,7 @@ def seed_month(store,first,last):
                 "indicator":"Physical Flow","periodType":"day","unit":"kWh/d",
                 "periodFrom":datetime.combine(day,datetime.min.time().replace(hour=6),ROME).isoformat(),
                 "periodTo":datetime.combine(day+timedelta(days=1),datetime.min.time().replace(hour=6),ROME).isoformat(),
-                "flowStatus":"Provisional","value":100_000_000})
+                "flowStatus":"Provisional","value":100_000_000 if value_for_day is None else value_for_day(day)})
     store.cache(entsog.monthly_key(first),NOW.isoformat(),json.dumps({"operationalData":rows,
         "meta":{"count":len(rows),"total":len(rows),"offset":0,"limit":500}}))
 
@@ -328,3 +328,73 @@ def test_lab_masks_all_sectors_on_incomplete_day(tmp_path):
 def test_lab_has_no_synthetic_fallback_when_cache_empty(tmp_path):
     from gasops_app.predictive_page import srg_study_data
     assert srg_study_data(Store(tmp_path/"history.sqlite3"),NOW)==(None,None)
+
+
+def test_integrated_srg_acceptance_from_sqlite_to_lab_export_and_assistant(tmp_path,monkeypatch):
+    """Synthetic provider-format fixture, never evidence of live source skill."""
+    from math import cos, sin, tau, fsum
+    from streamlit.testing.v1 import AppTest
+    from gasops_app import operational_demand_forecast_page as page,assistant_srg,session,public_data
+    from gasops_app.italiano import numero
+    store=Store(tmp_path/"integrated.sqlite3")
+    monkeypatch.setattr(entsog,"retrieve",lambda *a,**kw:pytest.fail("Unexpected ENTSOG retrieval"))
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:pytest.fail("Unexpected HTTP retrieval"))
+    monkeypatch.setattr(ops,"network_allowed",lambda:False)
+    monkeypatch.setattr(session,"database",lambda:store)
+    monkeypatch.setattr(session,"utc_now",lambda:NOW)
+    seed_month(store,date(2026,11,1),date(2026,11,30))
+    partial=page.current_report(store,NOW)
+    assert partial["observed_days"]==30
+    assert partial["publication_state"]=="insufficient_history" and "points" not in partial
+    assert not partial["risk"]["available"]
+    assert assistant_srg.report(assistant_srg.QUESTION,store,NOW).assumptions[assistant_srg.KEY]==partial
+
+    # Populate every calendar month through the same parser and SQLite keys.
+    def value(day):
+        return int(100_000_000+30_000_000*cos(tau*day.toordinal()/365.2425)
+                   +5_000_000*sin(day.toordinal()/2)+2_000_000*day.weekday())
+    for first,last in entsog.month_windows(date(2026,11,30),36):
+        seed_month(store,first,last,value_for_day=value)
+    started=NOW-timedelta(minutes=1)
+    ops.checkpoint(store,NOW.isoformat(),replace={"cycle_owner":ops._OWNER,
+        "cycle":{"entsog":{"state":"running","queued_at":started.isoformat(),"started_at":started.isoformat()}},
+        "srg_history_batch":{"state":"running","started_at":started.isoformat(),"planned":6,"attempted":4}})
+    paused=page.current_report(store,NOW)
+    assert paused["annual_candidate_ready"] and paused["history_recovery"]["batch_active"]
+    assert paused["publication_state"]=="acquiring" and "points" not in paused and not paused["risk"]["available"]
+    assert assistant_srg.report(assistant_srg.QUESTION,store,NOW).assumptions[assistant_srg.KEY]==paused
+
+    # A previous process's unfinished marker must not suppress valid results.
+    ops.checkpoint(store,NOW.isoformat(),replace={"cycle_owner":"previous-process"})
+    report=page.current_report(store,NOW)
+    assert report["available"] and report["observed_days"]==1096
+    assert report["history_recovery"]["lane"]["state"]=="interrupted"
+    assert not report["history_recovery"]["batch_active"]
+    assert len(report["points"])==7 and report["risk"]["available"]
+    assert not report["risk"]["calibrated_probability"]
+    assert report["replay_history"]["selection_last_target"]<report["replay_history"]["calibration_first"]
+    for row in report["risk"]["tails"].values():
+        assert not row["validated"] and not row["independence_verified"]
+        if row["available"]:assert row["cvar"]>=row["var"]>=0
+        else:assert row["var"] is None and row["cvar"] is None
+
+    # Render the actual existing page and capture the bytes supplied to its
+    # download widget; do not mock the numerical report or the renderer.
+    exports=[]
+    original_download=page.st.download_button
+    def download(label,data,*args,**kwargs):
+        if kwargs.get("key")=="overview_srg_forecast_export":
+            exports.append(json.loads(data))
+        return original_download(label,data,*args,**kwargs)
+    monkeypatch.setattr(page.st,"download_button",download)
+    app=AppTest.from_string("from gasops_app import session,operational_demand_forecast_page as page\npage.panel(session.database(),session.utc_now())",default_timeout=45).run()
+    assert not app.exception
+    assert exports==[report]
+
+    run=assistant_srg.report(assistant_srg.QUESTION,store,NOW)
+    assert run.assumptions[assistant_srg.KEY]==exports[0]
+    assert run.input_sha256==report["source_fingerprint"] and not run.ai_usage
+    assert numero(fsum(p["estimate"] for p in report["points"]),1)+" GWh" in run.summary
+    assert "non consumi nazionali" in run.summary
+    assert "Nessuna probabilità calibrata" in run.summary
+    json.dumps(exports[0],allow_nan=False)
