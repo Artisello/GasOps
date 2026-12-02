@@ -5,6 +5,7 @@ from html import escape
 import json
 
 import streamlit as st
+from .freshness import timestamp
 
 from .italiano import data_it, numero
 from .system_status import StatusPolicy
@@ -42,6 +43,20 @@ def header(status, *, include_metrics=True, compact=False):
                 st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
             if status.acquisition_progress.get("in_progress"):
                 st.caption("Fotografia acquisita durante l’aggiornamento delle fonti.")
+            entsog_lane=status.acquisition_progress.get("lanes",{}).get("entsog",{})
+            if entsog_lane.get("state")=="deferred":
+                attempted=entsog_lane.get("attempted",0)
+                planned=entsog_lane.get("planned",0)
+                note=f"ENTSOG · {attempted}/{planned} attività contabilizzate"
+                if entsog_lane.get("stop_reason")=="provider_pause":
+                    note+=" · pausa provider"
+                    retry=timestamp(entsog_lane.get("provider_retry_at"))
+                    if retry:note+=" · ripresa eleggibile "+local_time(retry)
+                    evidence=entsog_lane.get("provider_throttle_evidence",{})
+                    if evidence.get("http_status"):note+=" · HTTP "+str(evidence["http_status"])
+                else:
+                    note+=" · attività rinviate; causa puntuale non verificata"
+                st.caption(note)
         with date_col:
             if REQUESTED_DAY not in st.session_state and DAY_KEY in st.session_state:
                 st.session_state[DAY_KEY] = status.gas_day
