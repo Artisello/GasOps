@@ -44,9 +44,11 @@ jobs:
           python - <<'PY'
           import base64, hashlib, json, os, subprocess
           from pathlib import Path
-          from gasops_app.entsog_shared_cache import BRANCH, parse
+          from tempfile import TemporaryDirectory
+          from gasops_app.entsog_shared_cache import BRANCH, parse, install, export
           from gasops_app.italian_network import load_network_assets
           from gasops_app.models import utc_now
+          from gasops_app.store import Store
           raw=Path('/tmp/entsog-cache.json').read_bytes()
           parse(raw.decode(),load_network_assets(),utc_now())
           repo=os.environ['GITHUB_REPOSITORY']
@@ -58,6 +60,15 @@ jobs:
           target='contents/data/italian-network/entsog-cache.json'
           existing=api(target,'-X','GET','-f',f'ref={BRANCH}',check=False)
           old=json.loads(existing.stdout).get('sha') if not existing.returncode else None
+          if old:
+              remote=api(f'git/blobs/{old}')
+              previous=base64.b64decode(json.loads(remote.stdout)['content']).decode()
+              with TemporaryDirectory() as folder:
+                  store=Store(Path(folder)/'publish.sqlite3')
+                  network=load_network_assets();now=utc_now()
+                  install(store,previous,network,now,source='current_data_branch')
+                  install(store,raw.decode(),network,now,source='collector')
+                  raw=export(store,network,now).encode()
           digest=hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest()
           if old!=digest:
               body={'message':'Refresh validated public ENTSOG cache','branch':BRANCH,

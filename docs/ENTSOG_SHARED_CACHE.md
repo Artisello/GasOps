@@ -23,7 +23,7 @@ python -m scripts.refresh_entsog_shared_cache --output /tmp/entsog-cache.json
 python -m scripts.refresh_entsog_shared_cache --history --output /tmp/entsog-cache.json
 ```
 
-Previous positive responses are loaded first; failed collection cannot erase them. Bundle import validates schema, size, unique allowlisted keys, timestamps, bindings, country, units, periods and native response shapes before committing. Newer local data take precedence. A newer response omitting previously numeric cells at the same cache key is not installed. Updates of raw pages are atomic. Limits: 4 MB bundle, 1 MB per native response, at most nine entries, original timestamps within ninety days.
+Previous positive responses are loaded first; failed collection cannot erase them. Before publishing, the job also merges the current GitHub branch copy through the same importer and uses the existing blob SHA for an optimistic update. A CDN outage or a stale collector cannot roll back a newer branch copy. Bundle import validates schema, size, unique allowlisted keys, timestamps, bindings, country, units, periods and native response shapes before committing. Newer local data take precedence. A newer response omitting previously numeric cells at the same cache key is not installed. Updates of raw pages are atomic. Limits: 4 MB bundle, 1 MB per native response, at most nine entries, original timestamps within ninety days.
 
 ## Verification and limits
 

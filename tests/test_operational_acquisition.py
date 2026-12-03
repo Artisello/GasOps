@@ -1235,3 +1235,37 @@ def test_shared_collector_deadline_still_exports_last_valid_copy(shared_seed):
     ticks=iter((0,151))
     assert collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None,elapsed=lambda:next(ticks))==[]
     assert shared.export(store,network,NOW)==text
+
+
+def test_publisher_does_not_roll_back_newer_branch_when_cdn_collector_is_old(shared_seed,tmp_path,monkeypatch):
+    import base64,hashlib,subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog_bulk import groups,load_group
+    network,store,run,old=shared_seed
+    run["now"]=NOW+timedelta(minutes=1);run["value"]=2_000_000
+    for group in groups(network):load_group(store,group,DAY-timedelta(days=13),DAY,run["now"],refresh=True)
+    current=shared.export(store,network,run["now"])
+    digest=hashlib.sha1(f"blob {len(current.encode())}\0".encode()+current.encode()).hexdigest()
+    local=tmp_path/"collector.json";local.write_text(old)
+    calls=[]
+    def api(args,**kw):
+        calls.append(args)
+        path=args[2]
+        if "/git/ref/" in path:value={"object":{"sha":"main"}}
+        elif "/git/blobs/" in path:value={"content":base64.b64encode(current.encode()).decode()}
+        elif "/contents/" in path:
+            assert "PUT" not in args,"Stale collector must not replace the current branch"
+            value={"sha":digest}
+        else:raise AssertionError(path)
+        return SimpleNamespace(returncode=0,stdout=json.dumps(value))
+    monkeypatch.setattr(subprocess,"run",api)
+    monkeypatch.setenv("GITHUB_REPOSITORY","fixture/GasOps")
+    monkeypatch.setenv("GITHUB_SHA","a"*40)
+    lines=(Path(__file__).parents[1]/".github/workflows/entsog-shared-cache.yml").read_text().splitlines()
+    start=next(i for i,s in enumerate(lines) if "python - <<'PY'" in s)+1
+    code="\n".join(s[10:] for s in lines[start:] if s.strip()!="PY")
+    code=code.replace("/tmp/entsog-cache.json",str(local))
+    exec(compile(code,"workflow-publisher","exec"),{})
+    assert len(calls)==3 and not any("PUT" in args for args in calls)
