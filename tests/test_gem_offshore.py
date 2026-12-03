@@ -13,17 +13,17 @@ from scripts import build_gem_offshore as builder
 def test_offshore_asset_scope_provenance_and_no_operational_mapping():
     network=load_network_assets()
     marine=[i for i in network.infrastructure if i.metadata.get("offshore")]
-    assert {i.source_id for i in marine}=={"P0439","P0724"}
+    assert {i.source_id for i in marine}=={"P0439","P0724","P6649"}
     assert all(not network.bindings_for(i.id) for i in marine)
     assert all(not {"capacity","length_km","flow","diameter_mm"}&i.metadata.keys() for i in marine)
     geography={g.infrastructure_id:g for g in network.geography}
     for item in marine:
         g=geography[item.id]
         validate_geometry(g.geometry,offshore=True)
-        assert "approssimativo" in g.geometry_accuracy and g.quality_status=="approximate_geometry"
+        assert ("approssimativo" in g.geometry_accuracy or "tre vertici" in g.geometry_accuracy) and g.quality_status=="approximate_geometry"
         assert builder.VERSION in g.dataset_version and g.license=="CC-BY-4.0"
         assert builder.VERSION in g.source_url
-    assert (ASSETS/"offshore-gem.geojson").stat().st_size<4_000
+    assert (ASSETS/"offshore-gem.geojson").stat().st_size<6_000
 
 
 def test_old_asset_directory_without_supplement_remains_compatible(tmp_path):
@@ -39,7 +39,7 @@ def test_separate_static_offshore_stroke_and_same_picking_path():
     layers={l["id"]:l for l in spec["layers"]}
     marine=layers["offshore-links"]
     assert marine["getLineColor"]==[*OFFSHORE_COLOR,255]
-    assert len(marine["data"]["features"])==2 and not marine["pickable"]
+    assert len(marine["data"]["features"])==3 and not marine["pickable"]
     hit=layers["pipeline-hit-targets"]
     feature=next(f for f in hit["data"]["features"] if f["properties"]["infra_id"]=="GEM_GGIT_P0724")
     assert hit["pickable"] and hit["lineWidthMinPixels"]==18
@@ -82,3 +82,20 @@ def test_no_unreviewed_marine_scope_or_extra_point_category():
         validate_geometry({"type":"LineString","coordinates":[[10,30],[12,37]]},offshore=True)
     with pytest.raises(ValueError):
         validate_geometry({"type":"Point","coordinates":[12,33]},offshore=True)
+
+
+def test_tmpc_documentary_override_preserves_original_route_and_metadata():
+    payload=json.loads((ASSETS/"offshore-gem.geojson").read_text())
+    feature=next(f for f in payload["features"] if f["id"]=="GEM_GGIT_P6649")
+    assert feature["geometry"]["coordinates"]==[[[11.0557619,37.0176978],
+        [12.5327313,37.6583907],[12.5407833979,37.66749579624]]]
+    metadata=feature["properties"]["metadata"]
+    assert metadata["original_properties"]=={"layer":"-5","location":"underground",
+        "man_made":"pipeline","substance":"gas","name":"Trans Mediterranean Pipeline"}
+    assert metadata["original_generator"]=="JOSM"
+    override=metadata["classification_override"]
+    assert override["original_value"]=="underground" and override["display_class"]=="offshore"
+    assert override["evidence_urls"]==["https://www.gem.wiki/Trans-Mediterranean_Gas_Pipeline",
+        "https://www.transmed-spa.it/about-us.php?lg=2"]
+    assert "tre vertici" in feature["properties"]["geometry_accuracy"]
+    assert not load_network_assets().bindings_for(feature["id"])

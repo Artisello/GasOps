@@ -861,6 +861,10 @@ def _point_provenance(network, item, observations, snapshots, binding, first, la
             st.caption("Data edizione: commit GEM, non data di rilievo. Modifiche: " + item.metadata["modifications"])
             st.link_button("Licenza GEM · CC BY 4.0", item.metadata["license_url"])
             st.link_button("Scheda GEM verificata", item.metadata["status_source_url"])
+            if correction := item.metadata.get("classification_override"):
+                st.caption("Classe originale GEM: " + correction["original_value"] + " · visualizzata offshore per evidenza documentale. " + correction["reason"])
+                st.json(item.metadata["original_properties"], expanded=False)
+                st.link_button("TMPC · evidenza del gestore", correction["evidence_urls"][1])
 
 
 def _point_events(item, info, events, attention):
