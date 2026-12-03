@@ -64,6 +64,24 @@ def _missing_days(month,copies,first,end):
     return days-observed
 
 
+def _readiness_gaps(observed):
+    """Prioritize the remaining annual gate, without changing its thresholds.
+
+    Activate only after a recent seasonal cycle is already represented;
+    the initial cold backfill keeps its normal recent-first/fair ordering.
+    These are coverage indicators, never fabricated demand observations.
+    """
+    if not observed:return None
+    import pandas as pd
+    from .operational_demand_forecast import _annual_evidence,_annual_ready,ANNUAL_MIN_DAYS
+    last=max(observed)
+    first=max(min(observed),last-timedelta(days=ANNUAL_MIN_DAYS-1))
+    coverage=pd.Series(1.,index=pd.to_datetime(sorted(observed))).reindex(pd.date_range(first,last))
+    if len(coverage)<ANNUAL_MIN_DAYS or not _annual_ready(coverage,historical=True):return None
+    evidence=_annual_evidence(coverage)
+    return None if evidence['ready'] else evidence
+
+
 def plan(store,saved,now,*,diagnostics=None):
     """Optionally explain the same read-only plan; no additional provider calls."""
     waiting=[]
@@ -86,18 +104,24 @@ def plan(store,saved,now,*,diagnostics=None):
     retries={0:[],1:[]}
     slice_attempts=saved.get("srg_history_slice_attempts",{})
     recent=entsog.cached_ranges(store,last-timedelta(days=89),last,now,stratified=True)
+    observed=set()
     for first,end in entsog.month_windows(last,entsog.FORECAST_MONTHS):
         # The 37-month scan is only a ceiling; never query months wholly
         # outside the exact daily horizon used by the forecast.
         if end<history_first:break
-        if end.day!=monthrange(end.year,end.month)[1]:continue
+        closed_month=end.day==monthrange(end.year,end.month)[1]
         cached=entsog.cached_month(store,first,end,now)
         expected=((end-first).days+1)*len(entsog.FIELDS)
         item=saved.get("srg_history_attempts",{}).get(str(first),{})
         copies=entsog.cached_history_slices(store,first,end,now)
         overlapping=[copy for copy in recent if copy[0]<=end and copy[1]>=first]
-        if cached is not None and cached.valid_slots==expected and not copies and not overlapping:continue
+        if cached is not None and cached.valid_slots==expected and not copies and not overlapping:
+            observed.update(first+timedelta(days=i) for i in range((end-first).days+1))
+            continue
         missing={day for day in _missing_days(cached,[*copies,*overlapping],first,end) if day>=history_first}
+        observed.update(first+timedelta(days=i) for i in range((end-first).days+1)
+                        if first+timedelta(days=i) not in missing)
+        if not closed_month:continue  # current month is maintained by ordinary recovery
         if not missing:continue
         tier=0 if end>=cutoff else 1
         windows=tuple(entsog.history_slices(first,end))
@@ -132,18 +156,35 @@ def plan(store,saved,now,*,diagnostics=None):
             waiting.append(_retry_at(item,now))
     # Recent biennial gaps precede older archive repair. Keep the existing
     # fair retry slot inside each priority tier, with one repair per month.
+    readiness=_readiness_gaps(observed)
+    deficits={m['month']:m['missing_days'] for m in readiness['months']} if readiness else {}
+    def gain(window):
+        if not readiness:return 0
+        a,b=window
+        left,right=date.fromisoformat(readiness['first']),date.fromisoformat(readiness['last'])
+        return min(deficits.get(a.month,0),sum(
+            left<=a+timedelta(days=i)<=right and a+timedelta(days=i) not in observed
+            for i in range((b-a).days+1)))
     selected=[]
     for tier in (0,1):
         remaining=BATCH-len(selected)
         if remaining<=0:break
         retry_work=[(a,b) for _,_,a,b in sorted(retries[tier])]
-        fresh_work=fresh[tier][:remaining-1 if retry_work else remaining]
+        # A failed noncritical month must not repeatedly precede January/
+        # February/etc. when those gaps alone block the existing annual gate.
+        critical=sorted((w for w in [*fresh[tier],*retry_work] if gain(w)),key=lambda w:-gain(w))
+        selected+=critical[:remaining]
+        remaining=BATCH-len(selected)
+        if remaining<=0:break
+        retry_work=[w for w in retry_work if w not in critical]
+        fresh_work=[w for w in fresh[tier] if w not in critical][:remaining-1 if retry_work else remaining]
         retry_work=retry_work[:remaining-len(fresh_work)]
         # Keep the same selected windows and tier priorities, but execute the
         # reserved retry immediately after the first fresh probe. A two-error
         # transient stop otherwise repeatedly prevents the last slot running.
         selected+=fresh_work[:1]+retry_work[:1]+fresh_work[1:]+retry_work[1:]
     if diagnostics is not None:
+        if readiness:diagnostics['readiness_priority']=readiness
         diagnostics.update(state="eligible" if selected else "retry_backoff" if waiting else "no_missing_closed_months",
             next_eligible_at=now.isoformat() if selected else min(waiting).isoformat() if waiting else None,
             windows=[{"first":str(a),"last":str(b),"mode":"slice" if _repair_window(a,b) else "month"} for a,b in selected])

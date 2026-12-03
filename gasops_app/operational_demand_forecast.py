@@ -511,11 +511,17 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
             "refresh_failed":bundle.origin.refresh_failed,"historical_vintages_verified":False}
     evidence=_annual_evidence(series.loc[series.first_valid_index():last] if last is not None else series.iloc[:0])
     ready=evidence["ready"]
+    # Missing observations in the older year can block annual/risk readiness
+    # despite a well-covered recent seasonal cycle. A short autoregressive
+    # path is a separate candidate, never an exemption for the annual model.
+    short_term=bool(require_annual and not ready and not history_in_progress and last is not None
+        and evidence['calendar_days']>=ANNUAL_MIN_DAYS
+        and _annual_ready(series.loc[series.first_valid_index():last],historical=True))
     report.update(annual_readiness=evidence,annual_candidate_ready=ready,annual_candidate_min_observations=ANNUAL_MIN_OBS,
         annual_candidate_min_calendar_days=ANNUAL_MIN_DAYS,
-        publication_policy="biennial_history_v1" if require_annual else "exploratory",
+        publication_policy="biennial_or_verified_short_term_v2" if require_annual else "exploratory",
         history_in_progress=history_in_progress)
-    if require_annual and (history_in_progress or not ready):
+    if require_annual and (history_in_progress or not ready and not short_term):
         return {**report,"publication_state":"acquiring" if history_in_progress else "insufficient_history",
                 "reference":_reference(series,flags,last,closed),
                 "reason":("Lotto storico SRG in corso. Modello stagionale e rischio in attesa."
@@ -527,7 +533,7 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
         return {**report,"reason":"Ultima osservazione SRG troppo distante dal giorno gas chiuso."}
     series=series.loc[series.first_valid_index():last]
     dates=pd.date_range(last+timedelta(days=1),periods=HORIZON)
-    models=_models(series)
+    models=(BASELINE,CHALLENGER,AUTOREGRESSIVE) if short_term else _models(series)
     ridge_evidence={}
     candidates=_predictions(series,dates,models,evidence=ridge_evidence)
     if not np.isfinite(candidates[BASELINE]).all():
@@ -555,6 +561,10 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     calibration=[r for r in paths if r[0]>=split]
     scores={m:_score(selection,m) for m in candidates}
     selected,decision=_select_model(selection,scores,candidates,models)
+    if short_term:
+        eligible=[m for m,d in decision['candidates'].items() if d['eligible']]
+        if eligible:selected=min(eligible,key=lambda m:(scores[m]['mae_path'],scores[m]['mae'],m))
+        decision.update(selected=selected,policy='lowest_eligible_selection_path_mae_v1')
     if ANNUAL in models:
         seasons=_selection_seasons(selection,models)
         decision.update(selection_calendar_days=selection_days,
@@ -567,6 +577,24 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
         decision["autoregressive_training"]=ridge_evidence
         decision["autoregressive_exclusion"]=ridge_exclusion
     estimates=candidates[selected]
+    verification=None
+    if short_term:
+        # Freeze the candidate on the earlier purged selection sample. A
+        # failed held-out check withholds publication; never reselect on it.
+        scores_later={m:_score(calibration,m) for m in (BASELINE,selected)}
+        verified,verification=_select_model(calibration,scores_later,candidates,(BASELINE,selected))
+        verification.update(candidate=selected,scores=scores_later,paths=len(calibration),
+            selection_last_target=(selection[-1][0]+timedelta(days=HORIZON-1)).date().isoformat() if selection else None,
+            verification_first_origin=calibration[0][0].date().isoformat() if calibration else None,
+            selection_nonoverlapping_paths=_nonoverlap(selection),nonoverlapping_paths=_nonoverlap(calibration),
+            prospective_verified=False,annual_coverage_verified=False)
+        if (selected==BASELINE or verified!=selected or len(calibration)<MIN_PATHS
+                or min(_nonoverlap(selection),_nonoverlap(calibration))<MIN_SEASON_NONOVERLAP):
+            return {**report,'publication_state':'insufficient_short_term_skill',
+                'selection_scores':scores,'selection_n':len(selection),'selection_decision':decision,
+                'short_term_validation':verification,'reference':_reference(series,flags,last,closed),
+                'reason':'Le verifiche del modello breve non superano il riferimento settimanale; nessuna previsione promossa.',
+                'risk':{'available':False,'reason':'Copertura annuale insufficiente.'}}
     if require_annual and len(selection)<MIN_SELECTION:
         return {**report,"selection_decision":decision,"selection_scores":scores,"selection_n":len(selection),
                 "publication_state":"insufficient_selection","reference":_reference(series,flags,last,closed),
@@ -590,35 +618,38 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
                       model_training_days=ridge_evidence["training_days"])
     pool,conditioning=_calibration_pool(calibration,dates)
     points=_forecast_points(dates,estimates,closed)
-    risk={"available":False,"calibration_paths":len(pool),"conditioning":conditioning,"reason":"Campione insufficiente per simulare percorsi.",
+    risk={"available":False,"calibration_paths":len(pool),"conditioning":conditioning,"reason":
+          "Copertura annuale insufficiente: rischio non pubblicato." if short_term else "Campione insufficiente per simulare percorsi.",
           "loss_definition":"max(sum(SRG simulated)-sum(SRG point forecast),0) GWh over 7 gas days"}
     if len(pool)>=MIN_PATHS:
         # Draw complete error vectors, retaining cross-horizon dependence.
         # Overlapping historical paths are not independent tail observations.
-        rng=np.random.default_rng(SEED)
         # The finite empirical distribution is already known exactly.
         # Monte Carlo scenarios remain reproducible, but display bands and
         # tail statistics do not depend on sampling noise or seed.
         support=_support(pool,selected,estimates)
-        sample=support[rng.integers(len(support),size=SIMULATIONS)]
         low,high=np.quantile(support,[.1,.9],axis=0)
         for i,p in enumerate(points):
             p.update(lower_80=float(low[i]),upper_80=float(high[i]))
-        losses=np.maximum(0,sample.sum(axis=1)-estimates.sum())
-        empirical=np.maximum(0,support.sum(axis=1)-estimates.sum())
-        # Discrete empirical support, not number of Monte Carlo draws.
-        nonoverlap=conditioning["used_nonoverlapping_paths"]
-        tails=_tail_summary(empirical,nonoverlap,starts=[r[0] for r in pool])
-        risk={"available":True,"calibration_paths":len(pool),"conditioning":conditioning,"simulations":SIMULATIONS,"seed":SEED,
-              "loss_definition":risk["loss_definition"],"tails":tails,
-              "p80_total_gwh":[float(x) for x in np.quantile(support.sum(axis=1),[.1,.9])],
-              "interval_method":"exact_empirical_support",
-              "empirical_frequency_above_point":float(np.mean(empirical>0)),
-              "scenario_frequency_above_point":float(np.mean(losses>0)),
-              "overlapping_paths":True,"nonoverlapping_paths":nonoverlap,"calibrated_probability":False,
-              "limitation":"Retrospective empirical scenario frequencies; calendar conditioning is not validated weather conditioning; revised labels and overlapping paths; not market shortfall or monetary VaR."}
-    risk["backtest"]=_risk_replay(calibration,selected)
-    return {**report,"available":True,"publication_state":"evaluated_reference" if selected==BASELINE else "evaluated_challenger","model":selected,"last_observed":last.date().isoformat(),
+        if not short_term:
+            rng=np.random.default_rng(SEED)
+            sample=support[rng.integers(len(support),size=SIMULATIONS)]
+            losses=np.maximum(0,sample.sum(axis=1)-estimates.sum())
+            empirical=np.maximum(0,support.sum(axis=1)-estimates.sum())
+            # Discrete empirical support, not number of Monte Carlo draws.
+            nonoverlap=conditioning["used_nonoverlapping_paths"]
+            tails=_tail_summary(empirical,nonoverlap,starts=[r[0] for r in pool])
+            risk={"available":True,"calibration_paths":len(pool),"conditioning":conditioning,"simulations":SIMULATIONS,"seed":SEED,
+                  "loss_definition":risk["loss_definition"],"tails":tails,
+                  "p80_total_gwh":[float(x) for x in np.quantile(support.sum(axis=1),[.1,.9])],
+                  "interval_method":"exact_empirical_support",
+                  "empirical_frequency_above_point":float(np.mean(empirical>0)),
+                  "scenario_frequency_above_point":float(np.mean(losses>0)),
+                  "overlapping_paths":True,"nonoverlapping_paths":nonoverlap,"calibrated_probability":False,
+                  "limitation":"Retrospective empirical scenario frequencies; calendar conditioning is not validated weather conditioning; revised labels and overlapping paths; not market shortfall or monetary VaR."}
+    risk["backtest"]={} if short_term else _risk_replay(calibration,selected)
+    return {**report,"available":True,'short_term_only':short_term,'short_term_validation':verification,
+            "publication_state":"evaluated_short_term" if short_term else "evaluated_reference" if selected==BASELINE else "evaluated_challenger","model":selected,"last_observed":last.date().isoformat(),
             "selection_scores":scores,"selection_n":len(selection),"selection_decision":decision,
             "calibration_scores":{m:_score(calibration,m) for m in models},
             "calibration_start":split.date().isoformat(),

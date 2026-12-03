@@ -55,6 +55,8 @@ def lines(data,*,compact=False):
         for model,decision in data.get("selection_decision",{}).get("candidates",{}).items():
             if decision["failed_checks"]:
                 output.append(model+" · criteri di promozione non superati: "+", ".join(decision["failed_checks"])+".")
+    elif data.get('short_term_only'):
+        output.append('Modello di breve periodo: candidato congelato sulla selezione e verificato sul blocco successivo. Copertura annuale insufficiente; rischio non pubblicato.')
     elif data.get("reference_only"):
         output.append("Solo riferimento settimanale non validato: ripete la settimana precedente. Storico insufficiente per selezionare un modello.")
     for p in (pts[:1] if compact else pts):
