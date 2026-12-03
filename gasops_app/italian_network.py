@@ -150,7 +150,7 @@ def load_network_assets(directory=ASSETS):
             raise ValueError("Identità o perimetro geografico non valido")
         ids.add(identifier)
         offshore = props.get("metadata", {}).get("offshore") is True
-        if offshore and (identifier not in ("GEM_GGIT_P0439", "GEM_GGIT_P0724") or
+        if offshore and (identifier not in ("GEM_GGIT_P0439", "GEM_GGIT_P0724", "GEM_GGIT_P6649") or
                 props["category"] != "pipeline" or props["license"] != "CC-BY-4.0" or
                 props["quality_status"] != "approximate_geometry"):
             raise ValueError("Geografia offshore non verificata")

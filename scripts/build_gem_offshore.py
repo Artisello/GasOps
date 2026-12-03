@@ -12,6 +12,8 @@ REVIEWED = {
     "P0439": ("Greenstream · offshore", "Sicilia", "514c58e127a00b3edb8b96752f8b059a7d9da64ca1372734d1381921b8bace34",
               "https://www.gem.wiki/Greenstream_Pipeline"),
     "P0724": ("TAP · offshore", "Puglia", "350c00cca262941943799385ba6847cd1ba2c537e18f103324731dab5e514f92", "https://www.gem.wiki/Trans-Adriatic_Gas_Pipeline"),
+    "P6649": ("TransMed · TMPC offshore", "Sicilia", "dba75926161c514b7985c7e7ec6d74db1a9f5543ac83773d3aaedcad4ade62e3",
+              "https://www.gem.wiki/Trans-Mediterranean_Gas_Pipeline"),
 }
 
 
@@ -43,7 +45,8 @@ def build(directory, existing, *, retrieved_at):
                 raise ValueError("Stato GEM non ammesso")
             if geometry["type"] != "LineString" or len(geometry["coordinates"]) < 2:
                 raise ValueError("Tracciato GEM non valido")
-            line = [[round(lon, 5), round(lat, 5)] for lon, lat in geometry["coordinates"]]
+            line = (geometry["coordinates"] if identifier == "P6649" else
+                    [[round(lon, 5), round(lat, 5)] for lon, lat in geometry["coordinates"]])
             # No interpolation, coast snapping, completion or imported capacities.
             key = line_key(line)
             if key not in used:
@@ -51,18 +54,28 @@ def build(directory, existing, *, retrieved_at):
                 used.add(key)
         if not lines:
             continue
+        documentary = {}
+        if identifier == "P6649":
+            documentary = {"original_properties":source["features"][0]["properties"],
+                "original_generator":source.get("generator"),
+                "classification_override":{"field":"location", "original_value":"underground",
+                    "display_class":"offshore", "verified_on":"2026-12-03",
+                    "evidence_urls":[status_url, "https://www.transmed-spa.it/about-us.php?lg=2"],
+                    "reason":"Estremi coerenti con Cap Bon–Mazara del Vallo; GEM Main Line operating e Transmed descrivono il sistema sottomarino TMPC. Correzione documentale della classe, non della geometria."},
+                "modifications":"Tre vertici GEM originali invariati; solo riclassificazione documentale offshore; non rappresenta separatamente le cinque condotte TMPC"}
         features.append({"type":"Feature", "id":"GEM_GGIT_" + identifier,
             "geometry":{"type":"MultiLineString", "coordinates":lines}, "properties":{
                 "name":name, "category":"pipeline", "country_code":"IT", "operator":None,
                 "regions":[region], "status":"Sola geografia · stato GEM operating verificato il 03/12/2026, non disponibilità attuale",
                 "source":"Global Energy Monitor · GGIT", "source_url":SOURCE + "/blob/" + VERSION + "/data/individual-routes/gas-pipelines/" + identifier + ".geojson",
                 "source_id":identifier, "retrieved_at":retrieved_at, "observed_at":"2026-11-19",
-                "geometry_accuracy":"Tracciato approssimativo GEM; accuratezza metrica non dichiarata, non certificato",
+                "geometry_accuracy":("Schema approssimativo GEM a tre vertici; approdi indicativi, non tracciato di posa né cinque condotte distinte" if identifier == "P6649" else
+                    "Tracciato approssimativo GEM; accuratezza metrica non dichiarata, non certificato"),
                 "license":"CC-BY-4.0", "dataset_version":"GEM routes " + VERSION,
                 "quality_status":"approximate_geometry", "metadata":{"offshore":True,
                     "schematic":True, "source_sha256":expected, "status_source_url":status_url,
                     "status_verified_on":"2026-12-03", "modifications":"Solo tratto marino TAP; arrotondamento a 5 decimali; deduplica segmenti SciGRID",
-                    "license_url":"https://globalenergymonitor.org/creative-commons-license"}}})
+                    "license_url":"https://globalenergymonitor.org/creative-commons-license", **documentary}}})
     return {"type":"FeatureCollection", "version":VERSION, "features":features}
 
 

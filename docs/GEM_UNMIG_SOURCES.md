@@ -11,17 +11,23 @@ Le geometrie provengono dal [repository ufficiale GEM](https://github.com/Global
 | --- | --- |
 | [Greenstream](https://www.gem.wiki/Greenstream_Pipeline), `P0439` | Tracciato marino disponibile; stato `Operating` nella fonte e nella scheda GEM. |
 | [TAP](https://www.gem.wiki/Trans-Adriatic_Gas_Pipeline), `P0724` | Solo la feature `location=underwater` della main line, `operating` nella scheda GEM. Tratti terrestri ed espansione proposta esclusi. La fonte marca la geometria marina come approssimativa. |
-| [Transmed](https://www.gem.wiki/Trans-Mediterranean_Gas_Pipeline) | Verificato, ma non importato. Il file `P6649` esaminato ha tre vertici ed è marcato `underground`, senza una classificazione marina verificabile nel file; gli altri segmenti esaminati sono terrestri. Non ricostruiamo la traversata da estremi, immagini o collegamenti SciGRID. Serve un estratto GEM con tratto marino identificabile senza ambiguità. |
+| [TransMed / TMPC](https://www.gem.wiki/Trans-Mediterranean_Gas_Pipeline), `P6649` | Incluso come schema a tre vertici, dopo verifica documentale: GEM identifica la Main Line operativa El Haouaria/Cap Bon–Mazara del Vallo; [Transmed](https://www.transmed-spa.it/about-us.php?lg=2) conferma gli stessi estremi e il sistema sottomarino TMPC. Gli estremi del file sono coerenti: `[11.0557619,37.0176978]` e `[12.5407833979,37.66749579624]`. |
 
-`data/italian-network/offshore-gem.geojson` contiene due geometrie approssimative WGS84. Accuratezza metrica non dichiarata: non sono tracciati certificati o rilievi. Il 19/11 indica il commit, non una data di rilevamento. Lo stato GEM è un criterio documentale di inclusione, non disponibilità attuale o telemetria. Nessuna capacità, pressione, lunghezza calcolata, flusso o binding ENTSOG aggiunto.
+`data/italian-network/offshore-gem.geojson` contiene tre geometrie approssimative WGS84. Accuratezza metrica non dichiarata: non sono tracciati certificati o rilievi. Il 19/11 indica il commit, non una data di rilevamento. Lo stato GEM è un criterio documentale di inclusione, non disponibilità attuale o telemetria. Nessuna capacità, pressione, lunghezza calcolata, flusso o binding ENTSOG aggiunto.
 
-Riproduzione offline, con i due file originali del commit indicato:
+Riproduzione offline, con i tre file originali del commit indicato:
 
 ```sh
 python -m scripts.build_gem_offshore /percorso/file-gem --retrieved-at DATA_ORIGINALE_ACQUISIZIONE
 ```
 
 L'ETL verifica gli SHA-256 dei file originali, seleziona il tratto marino TAP, arrotonda a cinque decimali e deduplica linee identiche anche inverse rispetto a SciGRID e tra asset. Non interpola, non completa parti mancanti e non sposta gli approdi. SciGRID è già ritagliato sul perimetro italiano; nessuna sua geometria viene sostituita. Il supplemento mantiene la selezione, i filtri e la scheda esistenti, con un tratto ciano e legenda terra/mare nella stessa mappa PyDeck. Le vecchie directory asset senza supplemento restano compatibili. Nessuna chiamata cartografica a runtime.
+
+### Eccezione documentale P6649 (03/12/2026)
+
+Il campo GEM `location=underground` resta immutato in `metadata.original_properties`, insieme a tutti gli altri attributi originali e al generatore `JOSM`. `classification_override` registra separatamente classe visualizzata offshore, motivo, data di verifica e i due URL documentali. Non correggiamo il dato originale né deduciamo la classe dalla sola geometria. SHA-256 originale: `dba75926161c514b7985c7e7ec6d74db1a9f5543ac83773d3aaedcad4ade62e3`.
+
+La geometria P6649 conserva **esattamente i tre vertici originali**, senza arrotondamento, densificazione, ricostruzione o spostamento degli approdi. È adeguata soltanto a una vista nazionale schematica: non certifica il tracciato di posa, la precisione degli approdi o cinque singole condotte parallele. Il sito Transmed fornisce evidenza descrittiva, non una fonte GIS; non ne vengono copiate immagini o geometrie. Nessun flusso, capacità o disponibilità attuale è attribuito al tratto. La scheda esistente espone la riclassificazione e i metadati originali.
 
 ## MASE–UNMIG: serie mensile nativa
 
