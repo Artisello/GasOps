@@ -110,7 +110,7 @@ def test_multiyear_model_uses_existing_regression_and_full_input_span():
     r=f.build(seasonal_fixture(),NOW)
     assert r["available"] and r["annual_candidate_ready"]
     assert r["observed_days"]==f.WINDOW and r["observed_days_last_730"]==730
-    assert r["model"]==f.ANNUAL
+    assert r["model"]==f.AUTOREGRESSIVE
     assert r["model_training_days"]==f.WINDOW
     assert r["model_training_first"]==str(LAST-timedelta(days=f.WINDOW-1))
     assert r["model_training_last"]==str(LAST)
@@ -444,6 +444,35 @@ def test_adapted_model_selection_has_no_access_to_calibration():
     assert not any(d["eligible"] for d in decision["candidates"].values())
 
 
+def test_annual_ready_selection_ranks_all_eligible_paths_not_first_candidate():
+    # Rounded selection metrics from the supplied December 3 export. The
+    # later calibration scores are deliberately not inputs to the selector.
+    models=(f.BASELINE,f.ANNUAL,f.ADAPTIVE,f.AUTOREGRESSIVE)
+    scores={m:dict(zip(("mae","rmse","mae_path","rmse_path"),values)) for m,values in zip(models,(
+        (210.35,286.59,210.60,286.96),(199.59,255.60,205.55,263.85),
+        (144.64,191.96,170.97,229.48),(99.44,133.32,154.41,204.57)))}
+    predictions={m:np.ones(7) for m in models}
+    selected,decision=f._select_model([None]*339,scores,predictions,models)
+    assert all(c["eligible"] for c in decision["candidates"].values())
+    assert selected==f.AUTOREGRESSIVE
+    assert decision["selected"]==selected
+    assert decision["policy"]=="lowest_eligible_selection_path_mae_v1"
+    # A lower one-step MAE cannot outrank the better full seven-day path.
+    scores[f.ADAPTIVE]["mae"]=50.
+    assert f._select_model([None]*339,scores,predictions,models)[0]==f.AUTOREGRESSIVE
+    # The best path must still pass every promotion gate.
+    scores[f.AUTOREGRESSIVE]["rmse"]=300.
+    assert f._select_model([None]*339,scores,predictions,models)[0]==f.ADAPTIVE
+
+
+def test_model_selection_exact_ties_keep_established_order():
+    models=(f.BASELINE,f.ANNUAL,f.ADAPTIVE,f.AUTOREGRESSIVE)
+    scores={m:{k:100. if m==f.BASELINE else 80.
+               for k in ("mae","rmse","mae_path","rmse_path")} for m in models}
+    predictions={m:np.ones(7) for m in models}
+    assert f._select_model([None]*f.MIN_SELECTION,scores,predictions,models)[0]==f.ANNUAL
+
+
 @pytest.mark.parametrize("span,expected",[(718,365),(545,365),(352,172),(270,90),(210,90)])
 def test_annual_split_reserves_calibration_by_calendar_not_scores(span,expected):
     starts=pd.date_range("2024-12-01",periods=span)
@@ -516,6 +545,6 @@ def test_optional_direct_ridge_unavailable_does_not_remove_existing_models(monke
     monkeypatch.setattr(f,"_ridge_path",lambda *a:(np.full(7,np.nan),
         {"training_paths":0,"minimum_paths":f.MIN_RIDGE_PATHS}))
     r=f.build(seasonal_fixture(730),NOW,require_annual=True)
-    assert r["available"] and r["model"]==f.ANNUAL
+    assert r["available"] and r["model"]==f.ADAPTIVE
     assert f.AUTOREGRESSIVE not in r["selection_scores"]
     assert r["selection_decision"]["autoregressive_exclusion"]=="insufficient_common_paths_or_final_fit"

@@ -279,8 +279,8 @@ def _selection_seasons(rows,models):
 def _select_model(selection,scores,candidates,models):
     """Keep the original promotion thresholds and expose every rejection.
 
-    Prefer the established annual regression if eligible; try its recent
-    level variant only if the established candidate fails. Never select
+    Rank eligible candidates by full-path MAE on the same purged selection
+    sample. Keep the established model order for exact ties. Never select
     using the separate calibration sample.
     """
     base=scores.get(BASELINE)
@@ -297,8 +297,9 @@ def _select_model(selection,scores,candidates,models):
         eligible=all(checks.values())
         decisions[model]={"eligible":eligible,"checks":checks,
                           "failed_checks":[k for k,v in checks.items() if not v]}
-        if selected==BASELINE and eligible:selected=model
-    return selected,{"policy":"ordered_challengers_same_purged_selection_v1",
+    eligible=[m for m in models[1:] if decisions[m]["eligible"]]
+    if eligible:selected=min(eligible,key=lambda m:(scores[m]["mae_path"],scores[m]["mae"]))
+    return selected,{"policy":"lowest_eligible_selection_path_mae_v1",
                      "selected":selected,"candidates":decisions,
                      "recent_level_days":LEVEL_DAYS if ADAPTIVE in models else None,
                      "recent_level_weight":LEVEL_WEIGHT if ADAPTIVE in models else None}
@@ -561,10 +562,6 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     calibration=[r for r in paths if r[0]>=split]
     scores={m:_score(selection,m) for m in candidates}
     selected,decision=_select_model(selection,scores,candidates,models)
-    if short_term:
-        eligible=[m for m,d in decision['candidates'].items() if d['eligible']]
-        if eligible:selected=min(eligible,key=lambda m:(scores[m]['mae_path'],scores[m]['mae'],m))
-        decision.update(selected=selected,policy='lowest_eligible_selection_path_mae_v1')
     if ANNUAL in models:
         seasons=_selection_seasons(selection,models)
         decision.update(selection_calendar_days=selection_days,

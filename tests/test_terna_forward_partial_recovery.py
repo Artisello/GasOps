@@ -17,7 +17,7 @@ def test_forward_partial_success_preserves_service_failure_and_cooldown(monkeypa
             raise TernaHTTPError(status, "Wind Production Forecast")
         return {"fixture": True}
 
-    def parse(payload, kind, first, last, acquired, *, evidence=None):
+    def parse(payload, kind, first, last, acquired, *, evidence=None, civil_preview=None):
         assert kind == "load"
         return [{"day": str(first), "metric": "load", "gwh": 12.0,
                  "slots": 96, "minutes": 15}]

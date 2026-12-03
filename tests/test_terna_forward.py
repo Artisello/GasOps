@@ -149,6 +149,49 @@ def test_civil_day_is_not_complete_gas_day():
     assert missing_next_civil_tail(evidence,DAY)
 
 
+@pytest.mark.parametrize("day,hours",[(date(2026,12,4),24),(date(2026,3,29),23),(date(2026,10,25),25)])
+def test_automatic_recovery_keeps_civil_only_response_without_extra_fetch_or_model_promotion(monkeypatch,day,hours):
+    from gasops_app import terna_recovery as recovery,terna_forward as f,terna_history
+    from gasops_app import terna_civil_availability as civil
+    from gasops_app.briefing_market_sources import CACHE
+    now=datetime.combine(day,datetime.min.time(),timezone.utc)+timedelta(hours=12)
+    monkeypatch.setattr(terna_history,"sync_private",lambda *a:([],"unavailable"))
+    monkeypatch.setattr(f,"get_token",lambda *a:"fixture")
+    calls=[]
+    def request(method,url,**kw):
+        calls.append((url,kw["params"]))
+        return civil_load(day) if url==f.LOAD else {"result":{"status":"Completed"}}
+    monkeypatch.setattr(f,"_json_request",request)
+    result=recovery.acquire("fixture","fixture",("forward",),clock=lambda:now)
+    assert [url for url,_ in calls]==[f.LOAD,f.WIND]
+    assert all(p=={"dateFrom":day.strftime("%d/%m/%Y"),
+                   "dateTo":(day+timedelta(days=2)).strftime("%d/%m/%Y"),"sessionType":"MSD1"} for _,p in calls)
+    assert not result["items"]  # A civil day cannot fill the missing 00–06 tail.
+    assert result["attempts"]["forward"]["outcome"]=="partial"
+    assert result["attempts"]["forward"]["civil_preview_available"]
+    assert result["attempts"]["forward"]["service_diagnostics"]["Wind Production Forecast"]["reason_code"]=="schema_missing_field"
+    state={}
+    recovery.apply(state,result,now)
+    rows=civil.rows(state,now)
+    load=next(r for r in rows if r["kind"]=="load" and r["civil_day"]==str(day))
+    assert load["display_state"]=="available" and load["value_gwh"]==7*hours
+    assert load["slots_per_zone"]==hours*4
+    assert not any("value_gwh" in r for r in rows if r!=load)
+    assert f.STATE not in state and "forward" not in state.get(CACHE,{})
+    # A later schema failure retains the original acquisition, without a zero.
+    later=now+timedelta(hours=1)
+    monkeypatch.setattr(f,"_json_request",lambda *a,**kw:{"result":{"status":"Completed"}})
+    failed=recovery.acquire("fixture","fixture",("forward",),clock=lambda:later)
+    assert failed["attempts"]["forward"]["outcome"]=="failed"
+    recovery.apply(state,failed,later)
+    load=next(r for r in civil.rows(state,later) if r["kind"]=="load" and r["civil_day"]==str(day))
+    assert load["display_state"]=="previous_copy" and load["acquired"]==now.isoformat()
+    assert load["value_gwh"]==7*hours
+    expired={}
+    recovery.apply(expired,result,now+timedelta(hours=25))
+    assert civil.STATE not in expired
+
+
 def test_manual_extension_requires_complete_replacement_not_splicing(monkeypatch):
     from gasops_app import terna_forward as f
     monkeypatch.setattr(f,"get_token",lambda *a:"test-token")

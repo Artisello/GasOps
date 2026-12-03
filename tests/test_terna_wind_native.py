@@ -33,6 +33,29 @@ def test_native_response_recognized_but_never_promoted():
     assert "701.234567" not in json.dumps(ev)
     assert "native_unknown_array" not in json.dumps(ev)
 
+
+def test_automatic_recovery_keeps_native_wind_civil_preview_after_gas_day_rejection(monkeypatch):
+    from gasops_app import terna_recovery as recovery,terna_history,terna_civil_availability as civil
+    monkeypatch.setattr(terna_history,"sync_private",lambda *a:([],"unavailable"))
+    monkeypatch.setattr(f,"get_token",lambda *a:"fixture")
+    calls=[]
+    def request(method,url,**kw):
+        calls.append(url)
+        rows=fixture()
+        for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
+        return {"result":{"status":"Completed"},"native_wind":rows} if url==f.WIND else {"result":{"status":"Completed"}}
+    monkeypatch.setattr(f,"_json_request",request)
+    result=recovery.acquire("fixture","fixture",("forward",),clock=lambda:NOW)
+    assert calls==[f.LOAD,f.WIND] and not result["items"]
+    assert result["attempts"]["forward"]["outcome"]=="partial"
+    state={}
+    recovery.apply(state,result,NOW)
+    row=next(r for r in civil.rows(state,NOW) if r["kind"]=="wind" and r["civil_day"]==str(DAY))
+    assert row["display_state"]=="available" and row["value_gwh"]>0
+    assert row["reference_exact_match"] is False
+    assert f.STATE not in state
+
+
 def test_national_is_separate_and_exact_comparison_not_unit_proof():
     rows=fixture()
     for r in rows:r["forecast"]="700" if r["zone"]=="Italy" else "100"
