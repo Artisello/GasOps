@@ -1049,3 +1049,223 @@ def test_idle_page_observes_shared_cache_changes(monkeypatch,tmp_path):
     ops.checkpoint(store,NOW.isoformat(),connections={"srg":{"valid":1}})
     fragments[-1]()
     assert reruns==[True]
+
+
+@pytest.fixture
+def shared_seed(provider):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog_bulk import groups,load_group
+    from gasops_app.italian_network_sources import load_catalog
+    network,store,run=provider
+    load_catalog(store)
+    for group in groups(network):load_group(store,group,DAY-timedelta(days=13),DAY,NOW)
+    return network,store,run,shared.export(store,network,NOW)
+
+
+def test_shared_seed_first_paint_is_offline_and_keeps_provider_pause(shared_seed,tmp_path,monkeypatch):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.event_recovery import provider_paused
+    from gasops_app.italian_network_page import overview_cache_day
+    network,_,_,text=shared_seed
+    store=Store(tmp_path/"new-instance.sqlite3")
+    checked=NOW+timedelta(days=3)
+    ops.checkpoint(store,checked.isoformat(),provider_throttle={"entsog":checked.isoformat()},
+                   provider_retry_at={"entsog":(checked+timedelta(minutes=1)).isoformat()})
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:pytest.fail("First paint must not query any provider"))
+    assert shared.install(store,text,network,checked,source="test_public_cache")==3
+    context=source_context(network,(),{},checked,store=Store(store.path),first=DAY-timedelta(days=13),last=DAY)
+    records=[r for s in context["snapshots"] for r in s.records]
+    assert len({(r.point_direction,r.gas_day) for r in records})==16*14
+    assert all(s.cached and s.acquired==NOW and s.partial for s in context["snapshots"])
+    assert provider_paused(ops.journal(store),"entsog",checked)
+    assert overview_cache_day(network,context["snapshots"],checked)==DAY
+    assert overview_cache_day(network,context["snapshots"],checked,DAY+timedelta(days=1))==DAY+timedelta(days=1)
+
+
+@pytest.mark.parametrize("defect",["private_key","duplicate","unit","future","schema_bool","scope","oversized"])
+def test_shared_seed_rejects_bad_bundle_atomically(shared_seed,tmp_path,defect,monkeypatch):
+    from gasops_app import entsog_shared_cache as shared
+    network,_,_,text=shared_seed
+    obj=json.loads(text)
+    if defect=="private_key":obj["entries"][1]["key"]="gme-private-cache"
+    elif defect=="duplicate":obj["entries"].append(obj["entries"][1])
+    elif defect=="future":obj["entries"][1]["acquired_at"]=(NOW+timedelta(seconds=1)).isoformat()
+    elif defect=="schema_bool":obj["schema_version"]=True
+    elif defect=="oversized":monkeypatch.setattr(shared,"MAX_BYTES",10)
+    else:
+        row=obj["entries"][1]
+        payload=json.loads(row["payload"])
+        payload["operationalData"][0]["unit" if defect=="unit" else "operatorKey"]="invalid"
+        row["payload"]=json.dumps(payload)
+    target=Store(tmp_path/"isolated.sqlite3")
+    with pytest.raises(ValueError):shared.install(target,json.dumps(obj),network,NOW,source="fixture")
+    assert not target.cached_entries("italian-map-",limit=10)
+    assert not target.cached_entries("entsog-",limit=10)
+
+
+def test_shared_seed_never_exports_private_state_or_overwrites_newer_local(shared_seed,tmp_path):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog_bulk import groups,load_group
+    network,store,run,text=shared_seed
+    store.cache("private-session","2026-11-26T10:00:00+00:00","must-never-be-shared")
+    assert "must-never-be-shared" not in shared.export(store,network,NOW)
+    target=Store(tmp_path/"newer.sqlite3")
+    shared.install(target,text,network,NOW,source="fixture")
+    run["now"]=NOW+timedelta(minutes=2);run["value"]=2_000_000
+    for group in groups(network):load_group(target,group,DAY-timedelta(days=13),DAY,run["now"],refresh=True)
+    assert shared.install(target,text,network,run["now"],source="older")==0
+    context=source_context(network,(),{},run["now"],store=target,first=DAY,last=DAY)
+    assert all(r.value==2 for s in context["snapshots"] for r in s.records if r.gas_day==DAY)
+
+
+def test_shared_seed_preserves_good_cells_when_newer_bundle_has_holes(shared_seed,tmp_path):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog_bulk import groups,load_group
+    from gasops_app.italian_network_sources import load_catalog
+    network,_,run,original=shared_seed
+    target=Store(tmp_path/"reader.sqlite3")
+    shared.install(target,original,network,NOW,source="first")
+    newer=Store(tmp_path/"publisher.sqlite3")
+    run["now"]=NOW+timedelta(minutes=2);run["fail_day"]=DAY
+    load_catalog(newer)
+    for group in groups(network):load_group(newer,group,DAY-timedelta(days=13),DAY,run["now"])
+    shared.install(target,shared.export(newer,network,run["now"]),network,run["now"],source="newer_partial")
+    context=source_context(network,(),{},run["now"],store=target,first=DAY,last=DAY)
+    assert len({r.point_direction for s in context["snapshots"] for r in s.records if r.gas_day==DAY})==16
+
+
+def test_shared_cache_sync_works_during_entsog_embargo_and_is_bounded(shared_seed,tmp_path,monkeypatch):
+    from gasops_app import entsog_shared_cache as shared
+    network,_,_,text=shared_seed
+    target=Store(tmp_path/"cdn-reader.sqlite3")
+    ops.checkpoint(target,NOW.isoformat(),provider_throttle={"entsog":NOW.isoformat()},
+        provider_retry_at={"entsog":(NOW+timedelta(minutes=1)).isoformat()})
+    calls=[]
+    class Body:
+        def __enter__(self):return self
+        def __exit__(self,*a):pass
+        def raise_for_status(self):pass
+        def iter_content(self,**kw):yield text.encode()
+    def get(url,**kw):
+        assert url==shared.URL
+        calls.append(url);return Body()
+    monkeypatch.setattr(public_data.requests,"get",get)
+    shared.sync(target,network,now=NOW)
+    shared.sync(target,network,now=NOW+timedelta(minutes=1))
+    assert calls==[shared.URL]
+    assert len(source_context(network,(),{},NOW,store=target,first=DAY,last=DAY)["snapshots"])==16
+
+
+def test_shared_collector_stops_on_503_and_retains_previous_public_copy(shared_seed,monkeypatch):
+    from scripts import refresh_entsog_shared_cache as collector
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.public_data import SourceUnavailable
+    network,store,run,text=shared_seed
+    calls=[]
+    def unavailable(*a,**kw):
+        calls.append(1)
+        raise SourceUnavailable("provider busy",code="http_error",http_status=503,retry_after_seconds=60)
+    monkeypatch.setattr(collector,"load_group",unavailable)
+    report=collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None)
+    assert calls==[1] and report[0]["http_status"]==503
+    assert shared.export(store,network,NOW)==text
+
+
+def test_shared_seed_is_installed_before_background_worker_starts(shared_seed,tmp_path,monkeypatch):
+    from gasops_app import entsog_shared_cache as shared
+    network,_,_,text=shared_seed
+    seed=tmp_path/"seed.json";seed.write_text(text)
+    monkeypatch.setattr(shared,"BUNDLED",seed)
+    monkeypatch.setattr(ops,"utc_now",lambda:NOW)
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    target=Store(tmp_path/"app.sqlite3")
+    ready=Event()
+    def check(worker):
+        assert target.cached("italian-map-opd-v1") is not None
+        ready.set()
+    monkeypatch.setattr(ops._BackgroundRefresh,"_run",check)
+    try:
+        worker=ops.start_background(target,bootstrap=True)
+        assert ready.wait(2)
+        assert len(source_context(network,(),{},NOW,store=target,first=DAY,last=DAY)["snapshots"])==16
+    finally:
+        worker.stop.set();worker.thread.join(timeout=2)
+        ops._BACKGROUND.pop(target.path.resolve(),None)
+
+
+def test_overview_waits_for_broad_coverage_before_auto_advancing_day(shared_seed):
+    from gasops_app.entsog_bulk import groups,load_group
+    from gasops_app.italian_network_page import overview_cache_day
+    network,store,run,_=shared_seed
+    run["now"]=NOW+timedelta(days=2)
+    target=DAY+timedelta(days=1)
+    latest=groups(network)
+    load_group(store,latest[0],target,target,run["now"])
+    def selected():
+        context=source_context(network,(),{},run["now"],store=store,first=DAY-timedelta(days=13),last=target)
+        return overview_cache_day(network,context["snapshots"],run["now"])
+    assert selected()==DAY
+    load_group(store,latest[1],target,target,run["now"])
+    assert selected()==target
+
+
+def test_pending_map_wakes_for_shared_copy_without_waiting_for_provider_job(shared_seed,tmp_path,monkeypatch):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from gasops_app import operational_progress as progress,entsog_shared_cache as shared
+    network,_,_,text=shared_seed
+    store=Store(tmp_path/"waiting-map.sqlite3")
+    fragments=[];reruns=[]
+    def fragment(**kw):
+        def capture(func):fragments.append(func);return func
+        return capture
+    monkeypatch.setattr(progress,"background_active",lambda _:True)
+    monkeypatch.setattr(progress,"st",SimpleNamespace(fragment=fragment,caption=lambda _:None,rerun=lambda:reruns.append(True)))
+    progress.watch(store,Future(),{},flow_attempts={},shared_cache={})
+    assert not reruns
+    shared.install(store,text,network,NOW,source="public_cdn")
+    fragments[-1]()
+    assert reruns==[True]
+
+
+def test_shared_collector_deadline_still_exports_last_valid_copy(shared_seed):
+    from scripts import refresh_entsog_shared_cache as collector
+    from gasops_app import entsog_shared_cache as shared
+    network,store,_,text=shared_seed
+    ticks=iter((0,151))
+    assert collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None,elapsed=lambda:next(ticks))==[]
+    assert shared.export(store,network,NOW)==text
+
+
+def test_publisher_does_not_roll_back_newer_branch_when_cdn_collector_is_old(shared_seed,tmp_path,monkeypatch):
+    import base64,hashlib,subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog_bulk import groups,load_group
+    network,store,run,old=shared_seed
+    run["now"]=NOW+timedelta(minutes=1);run["value"]=2_000_000
+    for group in groups(network):load_group(store,group,DAY-timedelta(days=13),DAY,run["now"],refresh=True)
+    current=shared.export(store,network,run["now"])
+    digest=hashlib.sha1(f"blob {len(current.encode())}\0".encode()+current.encode()).hexdigest()
+    local=tmp_path/"collector.json";local.write_text(old)
+    calls=[]
+    def api(args,**kw):
+        calls.append(args)
+        path=args[2]
+        if "/git/ref/" in path:value={"object":{"sha":"main"}}
+        elif "/git/blobs/" in path:value={"content":base64.b64encode(current.encode()).decode()}
+        elif "/contents/" in path:
+            assert "PUT" not in args,"Stale collector must not replace the current branch"
+            value={"sha":digest}
+        else:raise AssertionError(path)
+        return SimpleNamespace(returncode=0,stdout=json.dumps(value))
+    monkeypatch.setattr(subprocess,"run",api)
+    monkeypatch.setenv("GITHUB_REPOSITORY","fixture/GasOps")
+    monkeypatch.setenv("GITHUB_SHA","a"*40)
+    lines=(Path(__file__).parents[1]/".github/workflows/entsog-shared-cache.yml").read_text().splitlines()
+    start=next(i for i,s in enumerate(lines) if "python - <<'PY'" in s)+1
+    code="\n".join(s[10:] for s in lines[start:] if s.strip()!="PY")
+    code=code.replace("/tmp/entsog-cache.json",str(local))
+    exec(compile(code,"workflow-publisher","exec"),{})
+    assert len(calls)==3 and not any("PUT" in args for args in calls)

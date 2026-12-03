@@ -84,7 +84,7 @@ def application(demo=True):
             api_key=gie_key(st.secrets)
         except (FileNotFoundError,KeyError):
             api_key=gie_key()
-        acquisition.start_background(Store(),api_key=api_key,weather=enabled(st.session_state))
+        acquisition.start_background(Store(),api_key=api_key,weather=enabled(st.session_state),bootstrap=True)
     current.run()
 
 

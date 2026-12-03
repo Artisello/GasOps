@@ -1,0 +1,83 @@
+name: ENTSOG shared public cache
+
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: entsog-shared-public-cache
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Acquire bounded public ENTSOG observations
+        env:
+          HISTORY: ${{ github.event.schedule == '43 4 * * *' }}
+        run: |
+          if [ "$HISTORY" = true ]; then
+            python -m scripts.refresh_entsog_shared_cache --history --output /tmp/entsog-cache.json
+          else
+            python -m scripts.refresh_entsog_shared_cache --output /tmp/entsog-cache.json
+          fi
+      - name: Publish only validated public cache on the data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import base64, hashlib, json, os, subprocess
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from gasops_app.entsog_shared_cache import BRANCH, parse, install, export
+          from gasops_app.italian_network import load_network_assets
+          from gasops_app.models import utc_now
+          from gasops_app.store import Store
+          raw=Path('/tmp/entsog-cache.json').read_bytes()
+          parse(raw.decode(),load_network_assets(),utc_now())
+          repo=os.environ['GITHUB_REPOSITORY']
+          def api(path,*args,check=True):
+              return subprocess.run(['gh','api',f'repos/{repo}/{path}',*args],capture_output=True,text=True,check=check)
+          ref=api(f'git/ref/heads/{BRANCH}',check=False)
+          if ref.returncode:
+              api('git/refs','-X','POST','-f',f'ref=refs/heads/{BRANCH}','-f',f'sha={os.environ["GITHUB_SHA"]}')
+          target='contents/data/italian-network/entsog-cache.json'
+          existing=api(target,'-X','GET','-f',f'ref={BRANCH}',check=False)
+          old=json.loads(existing.stdout).get('sha') if not existing.returncode else None
+          if old:
+              remote=api(f'git/blobs/{old}')
+              previous=base64.b64decode(json.loads(remote.stdout)['content']).decode()
+              with TemporaryDirectory() as folder:
+                  store=Store(Path(folder)/'publish.sqlite3')
+                  network=load_network_assets();now=utc_now()
+                  install(store,previous,network,now,source='current_data_branch')
+                  install(store,raw.decode(),network,now,source='collector')
+                  raw=export(store,network,now).encode()
+          digest=hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest()
+          if old!=digest:
+              body={'message':'Refresh validated public ENTSOG cache','branch':BRANCH,
+                    'content':base64.b64encode(raw).decode()}
+              if old:body['sha']=old
+              request=Path('/tmp/entsog-publish.json')
+              request.write_text(json.dumps(body))
+              api(target,'-X','PUT','--input',str(request))
+              print('Shared public cache updated.')
+          else:
+              print('Previous valid cache retained; no new edition.')
+          PY

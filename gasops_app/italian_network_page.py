@@ -501,6 +501,21 @@ def overview_default_day(now):
     return briefing_gas_day(now)
 
 
+def overview_cache_day(network,snapshots,now,requested=None):
+    """Keep explicit dates; on cold start use recent real data during outages."""
+    if requested is not None:return requested
+    target=overview_default_day(now)
+    records=validated_observations(network,merge_observations(snapshots),now,nonnegative=True)
+    days={}
+    for r in records:
+        if (r.indicator=="Physical Flow" and r.value is not None and r.quality_status=="valid"
+                and r.gas_day is not None and target-timedelta(days=7)<=r.gas_day<=target):
+            days.setdefault(r.gas_day,set()).add(r.point_direction)
+    best=max(map(len,days.values()),default=0)
+    # Same 80% coverage rule as the shared system-status day selection.
+    return max((day for day,points in days.items() if 5*len(points)>=4*best),default=target)
+
+
 def _automatic_day():
     from .system_status_page import REQUESTED_DAY
     st.session_state.pop(REQUESTED_DAY,None)
@@ -561,6 +576,8 @@ def overview_panel():
         context = _window_context(network,bundled,st.session_state,now,view,anchor-timedelta(days=34),anchor,archive)
         data = {} if archive else dict(st.session_state,operational_acquisition=acquisition.journal(view))
         snapshots = context["snapshots"]
+        if not archive:
+            target=overview_cache_day(network,snapshots,now,chosen)
         state = _status_state(context,data,now,target,all_srg=not archive)
         status = build_status(network,snapshots,state,now,gas_day=target,
                               interruptions=context["interruptions"],policy=policy,health_store=view)
@@ -586,7 +603,7 @@ def overview_panel():
                                    event_day=status.gas_day,include_current_iip=True,monthly=True,
                                    secondary=True,weather=weather_enabled(st.session_state),maintain_current=True,
                                    forecast_history=True,retry=retry,**requested)
-    watch(store,job,connections,retry_at=retry.get("at"),flow_attempts=info.get("bulk_flow_attempts",{}),
+    watch(store,job,connections,retry_at=retry.get("at"),flow_attempts=info.get("bulk_flow_attempts",{}),shared_cache=info.get("shared_cache",{}),
           indicator_attempts=data.get("operational_acquisition",{}).get("bulk_indicator_attempts",{}),
           checkpoint_at=data.get("operational_acquisition",{}).get("checkpoint_at"))
     saved = state.get(STATE,{})
@@ -600,6 +617,12 @@ def overview_panel():
     direction = st.session_state.get("net_overview_direction")
     with map_slot, st.container(key="network_overview"):
         system.header(status,include_metrics=False,compact=True)
+        if not archive and chosen is None and day!=overview_default_day(now):
+            st.caption("Ultimo giorno ENTSOG disponibile in cache: "+data_it(day)+" · aggiornamento in background.")
+        if not archive:
+            points={r.point_direction for r in observations if r.indicator=="Physical Flow" and r.gas_day==day
+                    and r.value is not None and r.quality_status=="valid"}
+            st.caption(f"Flussi ENTSOG disponibili: {len(points)}/{len(verified_bindings(network))} punti e direzioni · "+data_it(day))
         system.metrics(status,include_gme=False)
         reading = _mode_selector("overview")
         flow_lens = _flow_lens("overview",reading)
