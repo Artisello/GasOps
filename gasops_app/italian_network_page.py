@@ -322,11 +322,13 @@ def render_map(network, boundary, visible, identifier, *, mode, observations, da
                       help="Ripristina l’inquadratura italiana, mantenendo l’infrastruttura selezionata.")
 
 
-def render_legend(categories, reading_mode="SYSTEM", *, event_overlay=False, flow_lens="volume"):
+def render_legend(categories, reading_mode="SYSTEM", *, event_overlay=False, flow_lens="volume", offshore=False):
     categories = tuple(categories)
     neutral = reading_mode=="FLOW" and flow_lens!="volume"
-    labels = "".join(f'<span><img src="{legend_symbol(c,neutral=neutral)}" width="14" height="14" alt="" aria-hidden="true">{escape(CATEGORIES[c])}</span>'
+    labels = "".join(f'<span><img src="{legend_symbol(c,neutral=neutral)}" width="14" height="14" alt="" aria-hidden="true">{escape("Gasdotti · terra" if c=="pipeline" and offshore else CATEGORIES[c])}</span>'
                      for c in categories if c!="entry" or reading_mode=="ATTENTION")
+    if offshore and "pipeline" in categories:
+        labels += '<span><img src="'+legend_symbol("offshore")+'" width="14" height="14" alt="" aria-hidden="true">Gasdotti · mare (GEM)</span>'
     if "entry" in categories and reading_mode!="ATTENTION":
         labels += "".join(f'<span><img src="{legend_symbol(icon,neutral=neutral)}" alt="" aria-hidden="true">{label}</span>'
                           for icon,label in (("entry-in","Solo ingresso"),("entry-out","Solo uscita"),("entry-both","Bidirezionale")))
@@ -637,10 +639,11 @@ def overview_panel():
         with map_col:
             render_map(network,boundary,visible,identifier,mode="overview",observations=observations,day=day,direction=direction,
                 reading_mode=reading,intelligence=intelligence,events=event_ids if reading == "ATTENTION" else (),findings=finding_ids,flow_lens=flow_lens)
-            render_legend((c for c in CATEGORIES if any(i.category == c for i in visible)),reading,flow_lens=flow_lens)
+            render_legend((c for c in CATEGORIES if any(i.category == c for i in visible)),reading,flow_lens=flow_lens,offshore=any(i.metadata.get("offshore") for i in visible))
             if reading=="FLOW":
                 _flow_coverage(visible,intelligence,flow_lens)
             st.caption("SciGRID 2021 · collegamenti storici schematici · CC BY 4.0 · Natural Earth, pubblico dominio")
+            st.caption("Offshore: Global Gas Infrastructure Tracker, Global Energy Monitor · routes 7c8c404 (19/11/2026) · CC BY 4.0 · estratto approssimativo, non certificato")
         with detail.container(key="network_home_detail"):
             with st.popover("Cerca infrastruttura",icon=":material/search:",width="stretch"):
                 st.session_state["net_overview_infrastructure"] = identifier
@@ -854,6 +857,10 @@ def _point_provenance(network, item, observations, snapshots, binding, first, la
             st.caption(item.metadata["length_note"])
         st.caption(geo.license)
         st.link_button("Fonte geografica", geo.source_url)
+        if item.metadata.get("offshore"):
+            st.caption("Data edizione: commit GEM, non data di rilievo. Modifiche: " + item.metadata["modifications"])
+            st.link_button("Licenza GEM · CC BY 4.0", item.metadata["license_url"])
+            st.link_button("Scheda GEM verificata", item.metadata["status_source_url"])
 
 
 def _point_events(item, info, events, attention):
@@ -1209,12 +1216,13 @@ def panel(mode="full"):
         render_map(network,boundary,displayed,identifier,mode="full",observations=observations,day=last,
                    direction=direction,events=active_event_ids if reading == "ATTENTION" else event_ids if show_events else (),
                    show_labels=show_labels,reading_mode=reading,intelligence=intelligence,findings=finding_ids,flow_lens=flow_lens)
-        render_legend((c for c in CATEGORIES if any(i.category == c for i in displayed)),reading,event_overlay=show_events,flow_lens=flow_lens)
+        render_legend((c for c in CATEGORIES if any(i.category == c for i in displayed)),reading,event_overlay=show_events,flow_lens=flow_lens,offshore=any(i.metadata.get("offshore") for i in displayed))
         if reading=="FLOW":
             _flow_coverage(displayed,intelligence,flow_lens)
         st.caption(f"{len(displayed)} elementi in questa lettura · {len(visible)} nel perimetro dei filtri. I gasdotti restano contesto geografico.")
         st.caption("Collegamenti schematici SciGRID 2021: non tracciati certificati né flussi sui gasdotti. Posizioni storiche indicative, salvo fonte del gestore.")
         st.caption("© SciGRID_gas / DLR-VE · CC BY 4.0 · INET_Raw 1.4 · confini Natural Earth, pubblico dominio")
+        st.caption("Offshore: Global Gas Infrastructure Tracker, Global Energy Monitor · routes 7c8c404 (19/11/2026) · CC BY 4.0 · estratto approssimativo, non certificato")
         if not options:
             st.info("Nessuna infrastruttura nei filtri. Modifica i livelli o usa Reset filtri.")
         if "production" in st.session_state.net_layers:

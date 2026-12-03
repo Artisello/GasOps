@@ -170,7 +170,8 @@ def test_modes_do_not_duplicate_points_or_animate_pipeline_flows(assets):
         layers = {l["id"]:l for l in spec["layers"]}
         points = layers["infrastructure-points"]["data"]
         assert len({r["infra_id"] for r in points}) == len(points)
-        assert layers["historical-links"]["data"] == layers["pipeline-hit-targets"]["data"]
+        strokes = layers["historical-links"]["data"]["features"] + layers.get("offshore-links", {"data":{"features":[]}})["data"]["features"]
+        assert strokes == layers["pipeline-hit-targets"]["data"]["features"]
         assert not any(l["@@type"] in ("TripsLayer","ArcLayer","FlowLayer") for l in spec["layers"])
         assert not spec.get("mapProvider") and all(not isinstance(l.get("data"),str) for l in spec["layers"])
         if mode == "ATTENTION":

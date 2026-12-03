@@ -37,7 +37,7 @@ def _requested_period(item, day):
             }
 
 
-def mase_context(question, day=None):
+def mase_context(question, day=None, *, store=None):
     """Read the validated public UNMIG archive; never present it as live."""
     from .mase_archive import observations, MASE_SOURCE, REGIONS
     from .italiano import MESI
@@ -57,7 +57,7 @@ def mase_context(question, day=None):
     if len(regions)>1:
         return {**missing,"reason":"Indica una sola regione."}
     geos=("region:"+regions[0],) if regions else ("IT","IT:onshore","IT:offshore")
-    rows=[row for row in observations() if row["geography"] in geos]
+    rows=[row for row in observations(store) if row["geography"] in geos]
     if period is None:
         grain="month" if re.search(r"mensil|ultimo mese",text) else "year"
         period=max((row["period"] for row in rows if row["grain"]==grain),default=None)
@@ -66,12 +66,23 @@ def mase_context(question, day=None):
         return {**missing,"period":period,"reason":"Nessuna osservazione nell’archivio UNMIG per il periodo e l’area richiesti."}
     labels={"IT":"Produzione nazionale","IT:onshore":"Terraferma","IT:offshore":"Mare"}
     row=selected[0]
+    native=row.get("source_flag")=="aggregated_native_csv"
+    failed=False
+    if native and store is not None:
+        from .monthly_recovery import journal
+        failed=journal(store).get("unmig",{}).get("outcome")=="failed"
     return {"source":MASE,"source_url":row["source_url"],"scope":regions[0] if regions else "Italia",
             "period":period,"grain":"mese" if row["grain"]=="month" else "anno",
-            "kind":"historical archive","status":"available",
+            "kind":"historical archive","status":"available", "acquired":row.get("retrieved_at"),
+            "publication_date":row.get("publication_date"),"source_id":row["source_id"],
+            "refresh_failed":failed,
+            "revisions":{item["geography"]:item.get("revisions",[]) for item in selected},
             "values":{labels.get(item["geography"],item["geography"].removeprefix("region:")):
                       {"value":float(item["value"]),"unit":item["unit"],"period":period} for item in selected},
-            "limitation":row["edition"]+" · trascrizione di report pubblico, non API live. bcm = miliardi di metri cubi; Sm3 = metri cubi standard."}
+            "limitation":row["edition"]+(" · aggregazione del CSV ufficiale; mesi civili, nessuna conversione giornaliera o energetica. " if native else
+                " · trascrizione di report pubblico, non API live. ")+
+                ("Aggiornamento non riuscito: ultima copia valida. " if failed else "")+
+                "bcm = miliardi di metri cubi; Sm3 = metri cubi standard."}
 
 
 def _collect_context_uncached(
@@ -91,7 +102,7 @@ def _collect_context_uncached(
         public.update(collect_market_sources(store,selected,now,state,terna=terna,clock=clock,
                                              only=None if full else only,day=None if full else day,**({"operational_day":day} if full and day else {})))
     if MASE in only:
-        public[MASE]=mase_context(question,day)
+        public[MASE]=mase_context(question,day,store=store)
     if NETWORK in only:
         from .assistant_network import collect_network
         public[NETWORK]=collect_network(store,state,now,question,day=day)

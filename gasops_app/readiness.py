@@ -43,7 +43,7 @@ def verify():
         network=load_network_assets()
         manifest=json.loads((ASSETS/"manifest.json").read_text())
         snapshots=json.loads((ASSETS/"operational.json").read_text())["snapshots"]
-        return (len(network.infrastructure)==456 and len(network.bindings)==22 and len(snapshots)==11
+        return (len(network.infrastructure)==458 and len(network.bindings)==22 and len(snapshots)==11
                 and all(decode_snapshot(s).records for s in snapshots)
                 and all(sha256((ASSETS/name).read_bytes()).hexdigest()==digest
                         for name,digest in manifest["files"].items()))

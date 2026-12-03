@@ -102,7 +102,8 @@ def focus_camera(camera, geometry):
     return {**camera, "longitude":lon, "latitude":lat,
             "zoom":min(MAX_ZOOM, max(camera["zoom"]+1.6, 6.4))}
 
-MARK_COLORS = {"ring":[246,146,157],"finding":[242,190,114],"quality":[180,194,211],"assumption":[255,202,110]}
+OFFSHORE_COLOR = [94,187,209]
+MARK_COLORS = {"ring":[246,146,157],"finding":[242,190,114],"quality":[180,194,211],"assumption":[255,202,110],"offshore":OFFSHORE_COLOR}
 
 
 def legend_symbol(category, *, outlined=False, neutral=False):
@@ -313,8 +314,12 @@ def deck(network, boundary, visible, selected=None, event_ids=(), *, observation
                 if info.get("stale"):
                     tooltip["safe_summary"] += "\nCopia da aggiornare (direzione attiva)"
         if geometry["type"] != "Point":
+            offshore = item.metadata.get("offshore") is True
+            if offshore:
+                tooltip["safe_status"] = "Sola geografia · offshore"
+                tooltip["safe_summary"] = "GEM · tracciato approssimativo, non certificato. Nessuna misura di flusso o capacità."
             feature = {"type":"Feature", "geometry":geometry, **tooltip,
-                       "properties":{**tooltip, "color":COLORS[item.category]}}
+                       "properties":{**tooltip, "color":OFFSHORE_COLOR if offshore else COLORS[item.category], "offshore":offshore}}
             lines.append(feature)
             if item.id == selected:
                 highlight.append(feature)
@@ -379,10 +384,16 @@ def deck(network, boundary, visible, selected=None, event_ids=(), *, observation
             filled=False, get_line_color=[91,139,181,1], get_line_width=18,
             line_width_units=pdk.types.String("pixels"), line_width_min_pixels=18, line_width_max_pixels=18,
             _sub_layer_props={"linestrings":{"getColor":[91,139,181,1]}}))
-        layers.append(pdk.Layer("GeoJsonLayer", {"type":"FeatureCollection", "features":lines},
+        layers.append(pdk.Layer("GeoJsonLayer", {"type":"FeatureCollection", "features":[f for f in lines if not f["properties"]["offshore"]]},
             id="historical-links", pickable=False, filled=False,
             get_line_color="properties.color", line_width_min_pixels=.8 if reading_mode != "INFRASTRUCTURE" else 1.1,
             _sub_layer_props={"linestrings":{"getColor":[*(COLORS["pipeline"] if reading_mode == "INFRASTRUCTURE" else [60,103,140]),255]}}))
+        marine = [f for f in lines if f["properties"]["offshore"]]
+        if marine:
+            layers.append(pdk.Layer("GeoJsonLayer", {"type":"FeatureCollection", "features":marine},
+                id="offshore-links", pickable=False, filled=False, get_line_color=[*OFFSHORE_COLOR,255],
+                line_width_min_pixels=1.6,
+                _sub_layer_props={"linestrings":{"getColor":[*OFFSHORE_COLOR,255]}}))
     if highlight:
         layers.append(pdk.Layer("GeoJsonLayer", {"type":"FeatureCollection", "features":highlight},
             id="selected-link-halo", pickable=False, filled=False, get_line_color=[101,223,191,100],

@@ -28,18 +28,24 @@ def valid_position(value):
             and 6.4 <= value[0] <= 19.0 and 35.3 <= value[1] <= 47.3)
 
 
-def validate_geometry(geometry):
+def validate_geometry(geometry, *, offshore=False):
     if not isinstance(geometry, dict):
         raise ValueError("Geometria italiana WGS84 non valida")
     kind = geometry.get("type")
     coords = geometry.get("coordinates")
+    position = valid_position
+    if offshore:
+        # Only the reviewed marine corridor may extend beyond Italy's box.
+        position = lambda p: (isinstance(p, (list, tuple)) and len(p) == 2 and
+            all(type(v) in (float, int) and math.isfinite(v) for v in p) and
+            11 <= p[0] <= 20 and 32 <= p[1] <= 42)
     if kind == "Point":
         good = valid_position(coords)
     elif kind == "LineString":
-        good = isinstance(coords, list) and len(coords) >= 2 and all(map(valid_position, coords))
+        good = isinstance(coords, list) and len(coords) >= 2 and all(map(position, coords))
     elif kind == "MultiLineString":
         good = isinstance(coords, list) and bool(coords) and all(
-            isinstance(line, list) and len(line) >= 2 and all(map(valid_position, line)) for line in coords)
+            isinstance(line, list) and len(line) >= 2 and all(map(position, line)) for line in coords)
     else:
         good = False
     if not good:
@@ -133,6 +139,9 @@ class Network:
 
 def load_network_assets(directory=ASSETS):
     features = json.loads((Path(directory) / "infrastructure.geojson").read_text())["features"]
+    offshore_file = Path(directory) / "offshore-gem.geojson"
+    if offshore_file.exists():
+        features += json.loads(offshore_file.read_text())["features"]
     infrastructure, geography, ids = [], [], set()
     for feature in features:
         props = feature["properties"]
@@ -140,7 +149,12 @@ def load_network_assets(directory=ASSETS):
         if identifier in ids or props["country_code"] != "IT" or props["category"] not in CATEGORIES:
             raise ValueError("Identità o perimetro geografico non valido")
         ids.add(identifier)
-        validate_geometry(feature["geometry"])
+        offshore = props.get("metadata", {}).get("offshore") is True
+        if offshore and (identifier not in ("GEM_GGIT_P0439", "GEM_GGIT_P0724") or
+                props["category"] != "pipeline" or props["license"] != "CC-BY-4.0" or
+                props["quality_status"] != "approximate_geometry"):
+            raise ValueError("Geografia offshore non verificata")
+        validate_geometry(feature["geometry"], offshore=offshore)
         infrastructure.append(Infrastructure(identifier, props["name"], props["category"], props.get("operator"),
             tuple(props.get("regions", [])), props["status"], props["source_id"], props.get("metadata", {})))
         geography.append(Geography(identifier, feature["geometry"], **{key: props[key] for key in (

@@ -113,12 +113,12 @@ def test_point_summary_uses_latest_valid_flow_day_and_only_comparable_capacity(b
 
 def test_public_assets_have_real_ids_provenance_and_italy_only(network):
     counts = Counter(i.category for i in network.infrastructure)
-    assert counts == dict(pipeline=163,node=177,entry=7,lng=5,storage=20,compressor=15,power=69)
-    assert len({i.id for i in network.infrastructure}) == 456
+    assert counts == dict(pipeline=165,node=177,entry=7,lng=5,storage=20,compressor=15,power=69)
+    assert len({i.id for i in network.infrastructure}) == 458
     assert all(g.source and g.source_url.startswith("https://") and g.source_id and g.observed_at
                and g.retrieved_at and g.license and g.dataset_version and g.geometry_accuracy and g.quality_status for g in network.geography)
     for g in network.geography:
-        validate_geometry(g.geometry)
+        validate_geometry(g.geometry, offshore=g.source == "Global Energy Monitor · GGIT")
     assert "Creative Commons" in (ASSETS/"LICENSE-SciGRID.txt").read_text()
     assert any("Sardegna" in i.regions for i in network.infrastructure)
     assert any("Sicilia" in i.regions for i in network.infrastructure)
@@ -186,7 +186,7 @@ def test_filters_are_intersections_and_do_not_mutate_assets(network):
     assert not filter_infrastructure(network,["production"])
     assert not filter_infrastructure(network,[])
     assert [i.id for i in filter_infrastructure(network,CATEGORIES,event_ids={"INET_LG_6"})] == ["INET_LG_6"]
-    assert len(network.infrastructure) == 456
+    assert len(network.infrastructure) == 458
 
 
 def test_native_selection_accepts_points_and_geojson_only_when_visible():

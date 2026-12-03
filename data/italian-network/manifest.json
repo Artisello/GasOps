@@ -7,6 +7,7 @@
     "curated.json": "c3601f7478ce514d9f53b6f60a78a76691b68a29698f1d8a4b07e11bfb58cc81",
     "operational.json": "3d4cd7ae545091276257aa6d1d4dc0c150a45f23fb958a8e6585105a41424e00",
     "interruptions.json": "0ecd2b524efe5c84504142e3d7b41f17edd88864ca36df79903bef37edf68fe6",
-    "LICENSE-SciGRID.txt": "9e5f1b3c610b9c2da5c313bf81d577a7d1acec686bdb0384edefa6df0f90cd94"
+    "LICENSE-SciGRID.txt": "9e5f1b3c610b9c2da5c313bf81d577a7d1acec686bdb0384edefa6df0f90cd94",
+    "offshore-gem.geojson": "c96a2dd0cd8b63af18fe59257242e0b7a054d9bd5f84550cd2ab8f1baae6e7bb"
   }
 }

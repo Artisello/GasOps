@@ -102,7 +102,8 @@ def test_pipeline_mouse_targets_are_wider_without_changing_source_geometry():
     assert target["pickable"] and target["lineWidthUnits"] == "pixels"
     assert target["lineWidthMinPixels"] == target["lineWidthMaxPixels"] == 18
     assert target["getLineColor"][3] == 1
-    assert target["data"] == layers["historical-links"]["data"]
+    strokes = layers["historical-links"]["data"]["features"] + layers.get("offshore-links", {"data":{"features":[]}})["data"]["features"]
+    assert target["data"]["features"] == strokes
     assert not layers["historical-links"]["pickable"]
     assert layers["selected-link"]["data"]["features"][0]["properties"]["infra_id"] == "INET_PL_5"
 
