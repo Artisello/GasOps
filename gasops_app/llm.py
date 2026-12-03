@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 import json
 from hashlib import sha256
 import os
@@ -14,7 +15,7 @@ from .models import Agent, Result, Run, Citation
 from . import provider_resilience as resilience
 from . import ai_attribution as attribution
 from .market import demand_trend_question, demand_readout
-from .assistant_sources import citation_requirements, missing_citations, query_day
+from .assistant_sources import citation_requirements, missing_citations, query_day, query_months
 from .supervisor import Call, Tool, ModelUnavailable
 from .ai_response import (model_context, parse_sections, SECTION_TITLES, reference_index,
                           normalize_references, verify_measurements, InvalidSynthesis, briefing_schema,
@@ -598,6 +599,24 @@ class CompatibleReasoner:
                 points=[point for point in points if point.get("period")==day.isoformat()]
                 projection["summary"]=("Proiezione del modello per il giorno richiesto."
                                        if points else "Nessuna previsione per il giorno richiesto.")
+            if executive and essential:
+                # The local forecast result also contains historical residuals
+                # and accounting gaps. A forecast-only citation cannot support
+                # those observations; expose only its typed projection here.
+                projection["summary"]="Previsione del modello, non un consuntivo."
+                if not day and not query_months(question) and operational_day and source_grain in ("daily","monthly"):
+                    try:target=date.fromisoformat(operational_day)
+                    except (ValueError,TypeError):points=[]
+                    else:
+                        if source_grain=="monthly":target=target.replace(day=1)
+                        current=[]
+                        for point in points:
+                            try:period=date.fromisoformat(point.get("period"))
+                            except (ValueError,TypeError):continue
+                            if period>=target:current.append(point)
+                        points=current
+                if not points:
+                    projection["summary"]="Nessuna previsione del modello disponibile per il periodo richiesto o operativo."
             projection["projection"]={
                 "kind":"forecast","model":series.get("model"),"unit":
                 {"daily":"GWh/giorno gas","monthly":"GWh/mese"}.get(source_grain,"GWh"),
@@ -817,9 +836,9 @@ class CompatibleReasoner:
             if self.fallback_index<len(self.fallbacks) and not self.fallback_failed:
                 self.fallback_index+=1
                 self.validation_switches+=1
-            elif args["executive"] and args["essential"] and not self.config.local and code!="observation":
-                # Retain the normal no-repeat rule; only an explicit observation
-                # rejection allows one scoped semantic repair under the quota.
+            elif args["executive"] and args["essential"] and not self.config.local:
+                # The validated local briefing remains available. Do not spend
+                # another remote request on a rejected essential synthesis.
                 self.same_provider_repair_skipped+=1
                 raise InvalidSynthesis(f"Sintesi respinta dai controlli ({code}); nessun altro provider AI autorizzato disponibile. Seconda richiesta allo stesso provider evitata.") from None
             self.format_retries+=1

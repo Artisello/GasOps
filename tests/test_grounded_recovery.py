@@ -192,13 +192,14 @@ OBS_BAD=json.dumps({"sections":[{"id":"summary","text":"Valore osservato: 700 GW
 OBS_GOOD=json.dumps({"sections":[{"id":"summary","text":"Stima: 700 GWh/d.","references":["S1"]}]})
 
 
-def test_essential_observation_rejection_repairs_once_with_scoped_references(monkeypatch):
+def test_full_observation_rejection_repairs_once_with_scoped_references(monkeypatch):
     calls=[]
     def post(url,**kwargs):
         calls.append(kwargs["json"])
         return Response(OBS_BAD if len(calls)==1 else OBS_GOOD)
     monkeypatch.setattr(llm.requests,"post",post)
     report=observation_report()
+    report.assumptions['essential_briefing']=False
     model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
     report.interpretation,report.interpretation_sources=model.summarize(report)
     report.mode="LLM-assisted"
@@ -220,7 +221,8 @@ def test_observation_repair_cannot_repeat_or_flatten_invalid_briefing(monkeypatc
     calls=[]
     monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:calls.append(1) or Response(OBS_BAD if len(calls)==1 else second))
     model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
-    with pytest.raises(InvalidSynthesis):model.summarize(observation_report())
+    report=observation_report();report.assumptions['essential_briefing']=False
+    with pytest.raises(InvalidSynthesis):model.summarize(report)
     assert len(calls)==2 and model.last_sections==[]
 
 
@@ -229,5 +231,115 @@ def test_observation_repair_respects_internal_budget(monkeypatch):
     budget=iter((True,False))
     monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:calls.append(1) or Response(OBS_BAD))
     model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:next(budget))
-    with pytest.raises(ModelUnavailable,match="Quota interna"):model.summarize(observation_report())
+    report=observation_report();report.assumptions['essential_briefing']=False
+    with pytest.raises(ModelUnavailable,match="Quota interna"):model.summarize(report)
     assert len(calls)==1
+
+
+def test_essential_observation_rejection_never_repeats_remote_request(monkeypatch):
+    calls=[]
+    def post(*args,**kw):
+        calls.append(kw['json'])
+        if len(calls)>1:pytest.fail('A repair would consume quota and reproduce the reported 429')
+        return Response(OBS_BAD)
+    monkeypatch.setattr(llm.requests,'post',post)
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    report=observation_report()
+    with pytest.raises(InvalidSynthesis,match='Seconda richiesta'):
+        model.summarize(report)
+    record_run(report,model)
+    assert len(calls)==1 and model.last_sections==[]
+    assert model.usage_summary()['same_provider_repair_skipped']==1
+    assert report.assumptions[KEY]['attempts'][0]['validation_code']=='observation'
+    assert report.assumptions[KEY]['accepted'] is None
+
+
+def forecast_report(period,grain='monthly'):
+    report=run()
+    report.source=report.source.model_copy(update={'grain':grain})
+    report.assumptions.update(full_briefing=True,essential_briefing=True,briefing_gas_day='2026-12-01')
+    report.results[Agent.FORECAST]=Result(agent=Agent.FORECAST,
+        summary='Previsione 69.470,9 GWh. Scarto tra disponibilità contabile e consumo osservato: 0 GWh. Residuo osservato: -2.560,3 GWh.',
+        values={'forecast':{'model':'Seasonal naive','points':[{'period':period,'estimate':69470.8625,
+                'lower_80':66668.9935,'upper_80':75666.6887}]}},
+        evidence=[Citation(document='Fonte osservata di partenza',evidence='Serie storica del modello.')])
+    return report
+
+
+def synthesis_input(body):
+    return json.loads('{'+body['messages'][-1]['content'].split('\n{',1)[1])
+
+
+@pytest.mark.parametrize('period,grain',[('2026-11-01','monthly'),('2026-11-30','daily')])
+def test_essential_briefing_excludes_past_forecast_and_mixed_observed_diagnostics(monkeypatch,period,grain):
+    calls=[];report=forecast_report(period,grain)
+    original=report.results[Agent.FORECAST].model_dump()
+    def post(url,**kw):
+        body=kw['json'];calls.append(body);data=synthesis_input(body)
+        item=data['verified_tool_results'][Agent.FORECAST.value]
+        assert item['projection']['points']==[]
+        assert 'consumo osservato' not in item['summary'] and '0 GWh' not in item['summary']
+        assert item['projection']['kind']=='forecast'
+        code=next(k for k,v in data['reference_ids'].items() if v==Agent.FORECAST.value)
+        return Response(json.dumps({'sections':[{'id':'balancing','text':'Previsione del periodo operativo non disponibile.','references':[code]}]}))
+    monkeypatch.setattr(llm.requests,'post',post)
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    answer,_=model.summarize(report)
+    assert 'non disponibile' in answer and len(calls)==1
+    assert report.results[Agent.FORECAST].model_dump()==original
+    assert model.usage_summary().get('validation_rejections',0)==0
+
+
+@pytest.mark.parametrize('period,grain',[('2026-12-01','monthly'),('2026-12-02','daily')])
+def test_essential_current_forecast_retains_numbers_units_and_projection_kind(monkeypatch,period,grain):
+    report=forecast_report(period,grain)
+    unit='GWh/mese' if grain=='monthly' else 'GWh/giorno gas'
+    def post(url,**kw):
+        data=synthesis_input(kw['json']);item=data['verified_tool_results'][Agent.FORECAST.value]
+        assert item['projection']['points'][0]['period']==period
+        assert item['projection']['unit']==unit
+        code=next(k for k,v in data['reference_ids'].items() if v==Agent.FORECAST.value)
+        return Response(json.dumps({'sections':[{'id':'balancing','text':f'Previsione per {period}: 69.470,9 {unit}.','references':[code]}]}))
+    monkeypatch.setattr(llm.requests,'post',post)
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    answer,_=model.summarize(report)
+    assert 'Previsione' in answer and model.calls==1
+
+
+def test_essential_current_forecast_still_cannot_be_promoted_to_observed(monkeypatch):
+    report=forecast_report('2026-12-01')
+    def post(url,**kw):
+        data=synthesis_input(kw['json'])
+        code=next(k for k,v in data['reference_ids'].items() if v==Agent.FORECAST.value)
+        return Response(json.dumps({'sections':[{'id':'balancing','text':'Consumo osservato: 69.470,9 GWh/mese.','references':[code]}]}))
+    monkeypatch.setattr(llm.requests,'post',post)
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True)
+    with pytest.raises(InvalidSynthesis):model.summarize(report)
+    assert model.calls==1 and model.last_sections==[]
+
+
+def test_essential_observation_rejection_can_use_already_authorized_alternate(monkeypatch):
+    calls=[]
+    def post(url,**kw):
+        calls.append(url)
+        return Response(OBS_BAD if url==PRIMARY.endpoint else OBS_GOOD)
+    monkeypatch.setattr(llm.requests,'post',post)
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:True,fallback=ROUTER,free_only=True)
+    answer,_=model.summarize(observation_report())
+    assert 'Stima' in answer and calls==[PRIMARY.endpoint,ROUTER.endpoint]
+    assert model.usage_summary().get('same_provider_repair_skipped',0)==0
+
+
+@pytest.mark.parametrize('period,grain,question',[
+    ('2026-11-21','daily','Previsione per il 21/11/2026'),
+    ('2026-11-01','monthly','Bollettino per novembre 2026'),
+])
+def test_essential_explicit_historical_period_keeps_requested_projection(monkeypatch,period,grain,question):
+    report=forecast_report(period,grain);report.question=question
+    def post(url,**kw):
+        data=synthesis_input(kw['json'])
+        assert data['verified_tool_results'][Agent.FORECAST.value]['projection']['points'][0]['period']==period
+        code=next(k for k,v in data['reference_ids'].items() if v==Agent.FORECAST.value)
+        return Response(json.dumps({'sections':[{'id':'balancing','text':'Previsione del periodo richiesto, non un consuntivo.','references':[code]}]}))
+    monkeypatch.setattr(llm.requests,'post',post)
+    assert llm.CompatibleReasoner(PRIMARY,reserve=lambda:True).summarize(report)[0]
