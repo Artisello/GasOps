@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
+import math
 
 import pandas as pd
 import pymupdf
@@ -85,6 +86,50 @@ def test_eurostat_sparse_periods_units_and_provisional_status():
         eurostat.parse(invalid, publication)
 
 
+def test_eurostat_dense_cells_array_categories_and_global_status():
+    raw=_payload()
+    expected=eurostat.parse(raw,utc_now())
+    size=math.prod(raw["size"])
+    raw["value"]=[raw["value"].get(str(i)) for i in range(size)]
+    raw["status"]="p"
+    for dim in raw["dimension"].values():
+        dim["category"]["index"]=[k for k,v in sorted(dim["category"]["index"].items(),key=lambda x:x[1])]
+    result=eurostat.parse(raw,utc_now())
+    assert result.rows.demand_gwh.tolist()==expected.rows.demand_gwh.tolist()
+    assert result.rows.source_flag.eq("p").all()
+    assert result.origin.latest_period=="2026-10-01"
+    assert result.origin.published_at==expected.origin.published_at
+
+
+@pytest.mark.parametrize("defect",["bool_size","duplicate_index","outside_cell","short_values","bad_status","wrong_root"])
+def test_eurostat_rejects_malformed_cube_before_caching(defect):
+    raw=_payload()
+    if defect=="bool_size":raw["size"][1]=True
+    elif defect=="duplicate_index":raw["dimension"]["time"]["category"]["index"]=["2026-08"]*3
+    elif defect=="outside_cell":raw["value"]["9999"]=1
+    elif defect=="short_values":raw["value"]=[1]
+    elif defect=="bad_status":raw["status"]={"0":123}
+    else:raw=[]
+    with pytest.raises(ValueError):eurostat.parse(raw,utc_now())
+
+
+def test_eurostat_latest_period_ignores_trailing_missing_demand():
+    raw=_payload()
+    index=raw["dimension"]["nrg_bal"]["category"]["index"]["IC_OBS"]
+    raw["value"].pop(str(2*len(eurostat.SERIES)+index))
+    assert eurostat.parse(raw,utc_now()).origin.latest_period=="2026-08-01"
+
+
+def test_eurostat_async_response_is_deferred_and_fractional_timestamp_preserved():
+    with pytest.raises(ValueError) as error:
+        eurostat.parse({"warning":{"status":413,"label":"ASYNCHRONOUS_RESPONSE. Try later."}},utc_now())
+    assert error.value.diagnostic_code=="deferred"
+    raw=_payload();raw["updated"]="2026-11-12T22:00:00.123Z"
+    assert eurostat.parse(raw,utc_now()).origin.published_at.microsecond==123000
+    raw["updated"]="2026-11-12T22:00:00"
+    with pytest.raises(ValueError):eurostat.parse(raw,utc_now())
+
+
 def test_eurostat_unavailable_keeps_verified_cache_and_never_substitutes(monkeypatch, tmp_path):
     def fail(*args, **kwargs):
         raise requests.Timeout()
@@ -127,6 +172,22 @@ def test_arera_reads_the_published_unit_and_joins_exact_months():
     assert len(joined.rows) == 3
     with pytest.raises(ValueError, match="EUR/MWh"):
         parse_arera(_arera_html().replace("Euro/MWh", "Euro/Smc"), fetched)
+
+
+def test_arera_repeated_tables_are_idempotent_but_conflicts_rejected():
+    html=_arera_html()
+    assert parse_arera(html+html,utc_now()).rows==parse_arera(html,utc_now()).rows
+    with pytest.raises(ValueError,match="duplicato"):
+        parse_arera(html+html.replace("88,3585","88,3586"),utc_now())
+
+
+def test_arera_unit_column_order_and_separate_year_header():
+    html='''<table><tr><th>Anno</th><th>Euro/GJ</th><th>Euro/Smc*</th><th>EUR / MWh</th></tr>
+    <tr><td>2026</td><td></td><td></td><td></td></tr>
+    <tr><td>novembre</td><td>25,0342</td><td>0,9643</td><td>90,1233</td></tr></table>'''
+    result=parse_arera(html,utc_now())
+    assert result.rows=={"2026-11-01":Decimal("90.1233")}
+    assert result.source.published_at is None
 
 
 def test_price_failure_preserves_actual_eurostat_without_filling(monkeypatch, tmp_path):

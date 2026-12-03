@@ -81,3 +81,34 @@ def test_public_scheduler_can_run_only_secondary_sources(tmp_path,monkeypatch):
     job=ops.schedule(store,None,NOW,sources=(),secondary=True,weather=False)
     job.result(timeout=5)
     assert called==[("acer",)]
+
+
+def test_acer_background_recognizes_new_release_after_weekend_cache(tmp_path):
+    import json
+    store=Store(tmp_path/"db.sqlite3")
+    friday=datetime(2026,11,27,18,tzinfo=timezone.utc)
+    sunday=datetime(2026,11,29,12,tzinfo=timezone.utc)
+    row={"at":sunday.isoformat(),"acquired":friday.isoformat(),"outcome":"cached","latest_eu":"2026-11-27"}
+    store.cache(r.JOURNAL,sunday.isoformat(),json.dumps({"acer":row}))
+    assert not r.plan(store,datetime(2026,11,30,17,29,tzinfo=timezone.utc))
+    assert r.plan(store,datetime(2026,11,30,17,30,tzinfo=timezone.utc))==("acer",)
+
+
+def test_acer_cached_attempt_does_not_restart_revision_clock(tmp_path):
+    import json
+    store=Store(tmp_path/"db.sqlite3")
+    acquired=datetime(2026,11,27,12,tzinfo=timezone.utc)
+    at=acquired+timedelta(hours=70)
+    row={"at":at.isoformat(),"acquired":acquired.isoformat(),"outcome":"cached","latest_eu":"2026-11-27"}
+    store.cache(r.JOURNAL,at.isoformat(),json.dumps({"acer":row}))
+    assert not r.plan(store,acquired+timedelta(hours=71))
+    assert r.plan(store,acquired+timedelta(hours=72))==("acer",)
+
+
+def test_secondary_respects_server_retry_after_even_on_force(tmp_path):
+    import json
+    store=Store(tmp_path/"db.sqlite3")
+    row={"at":NOW.isoformat(),"outcome":"failed","http_status":429,"retry_after_seconds":43200}
+    store.cache(r.JOURNAL,NOW.isoformat(),json.dumps({"acer":row}))
+    assert not r.plan(store,NOW+timedelta(hours=7),force=True)
+    assert r.plan(store,NOW+timedelta(hours=12),force=True)==("acer",)

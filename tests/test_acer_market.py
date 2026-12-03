@@ -37,6 +37,11 @@ def test_invalid_csv(text):
         parse_lng(text,NOW)
 
 
+def test_acer_rejects_mixed_date_separators_and_naive_acquisition():
+    with pytest.raises(ValueError):parse_lng(HEAD+"2026.11-17,1,2,3,4\n",NOW)
+    with pytest.raises(ValueError):parse_lng(HEAD+"2026-11-17,1,2,3,4\n",NOW.replace(tzinfo=None))
+
+
 def test_acer_health_recovers_persistent_csv_but_not_future_or_corrupt_data(tmp_path,monkeypatch):
     from gasops_app.acer_market import CACHE_KEY
     from gasops_app.source_health import session_health
