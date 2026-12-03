@@ -677,7 +677,8 @@ def test_export_explains_actual_1033_day_history_and_retry_eligibility(tmp_path)
         {"month":7,"valid_days":31,"required_days":40,"missing_days":9}]
     recovery=report["history_recovery"]
     assert recovery["slice_attempts"]=={}
-    assert recovery["eligibility"]=={"state":"retry_backoff",
+    assert recovery['eligibility']['readiness_priority']==evidence
+    assert {k:v for k,v in recovery["eligibility"].items() if k!='readiness_priority'}=={"state":"retry_backoff",
         "next_eligible_at":(now+timedelta(hours=1)).isoformat(),"windows":[]}
     later=now+timedelta(hours=1)
     eligibility={}
@@ -871,3 +872,157 @@ def test_reserved_slice_is_attempted_before_second_fresh_timeout(tmp_path,monkey
     batch=ops.journal(store)["srg_history_batch"]
     assert batch["complete"]==1 and batch["transient_failures"]==2
     assert batch["stop_reason"]=="transient_failure_budget"
+
+
+def readiness_export_store(tmp_path):
+    """Synthetic provider-format values, matching the operator's monthly counts."""
+    import numpy as np
+    now=datetime(2026,12,3,20,tzinfo=timezone.utc)
+    store=Store(tmp_path/'readiness.sqlite3')
+    counts={(2025,1):0,(2025,2):7,(2025,6):7,(2025,7):21,(2025,9):23,(2025,10):24,(2026,7):28}
+    first_day=date(2024,12,1)
+    def amount(day):
+        if day.day>counts.get((day.year,day.month),31):return None
+        t=(day-first_day).days
+        return (1500+250*np.sin(2*np.pi*t/365.2425)+25*day.weekday()+.4*t)*1_000_000/3
+    for a,b in entsog.month_windows(date(2026,12,2),25):
+        seed_month(store,a,b,value_for_day=amount,acquired=now)
+        # A missing acquisition is absence of rows, not an explicit provider null.
+        key=entsog.monthly_key(a)
+        payload=json.loads(store.cached(key)[1])
+        payload['operationalData']=[r for r in payload['operationalData'] if r['value'] is not None]
+        payload['meta']['count']=payload['meta']['total']=len(payload['operationalData'])
+        store.cache(key,now.isoformat(),json.dumps(payload))
+    # Make the noncritical retries older, as in the actual diagnostics.
+    old=now-timedelta(hours=3)
+    failed=[date(2025,m,1) for m in (10,9,7,6,2,1)]+[date(2026,7,1)]
+    saved={'srg_history_attempts':{str(a):{'outcome':'failed','at':(old+timedelta(minutes=i)).isoformat(),
+        'reason_code':'http_error','http_status':503,'retry_after_seconds':60,'failure_streak':1}
+        for i,a in enumerate(failed)}}
+    ops.checkpoint(store,old.isoformat(),replace=saved)
+    return store,now,amount
+
+
+def test_readiness_recovery_prioritizes_actual_blocking_seasons(tmp_path,monkeypatch):
+    store,now,_=readiness_export_store(tmp_path)
+    monkeypatch.setattr(entsog,'retrieve',lambda *a,**kw:pytest.fail('Planning is offline'))
+    series,_=f.history(f.cached_bundle(store,now),now)
+    evidence=f._annual_evidence(series.loc[series.first_valid_index():series.last_valid_index()])
+    assert series.count()==630 and evidence['valid_days']==628
+    assert {m['month']:m['missing_days'] for m in evidence['months'] if m['missing_days']}=={1:9,2:5,6:3}
+    diagnostics={}
+    work=h.plan(store,ops.journal(store),now,diagnostics=diagnostics)
+    assert work[:3]==((date(2025,1,1),date(2025,1,7)),
+                      (date(2025,2,8),date(2025,2,14)),(date(2025,6,8),date(2025,6,14)))
+    assert len(work)<=h.BATCH and len({a.replace(day=1) for a,b in work})==len(work)
+    assert diagnostics['readiness_priority']==evidence
+    assert all((b-a).days<7 for a,b in work if a.year>=2025)
+
+
+def test_coverage_repairs_unlock_existing_models_without_lowering_any_gate(tmp_path,monkeypatch):
+    store,now,amount=readiness_export_store(tmp_path)
+    calls=[]
+    def fetch(store,a,b,*,now,refresh):
+        calls.append((a,b))
+        # Simulate the same upstream pause, after receiving the important cells.
+        if a.month not in (1,2,6):
+            raise entsog.SourceUnavailable('busy',code='http_error',http_status=503,retry_after_seconds=60)
+        def recovered(day):
+            value=amount(day)
+            if value is not None:return value
+            import numpy as np
+            t=(day-date(2024,12,1)).days
+            return (1500+250*np.sin(2*np.pi*t/365.2425)+25*day.weekday()+.4*t)*1_000_000/3
+        seed_month(store,a,b,key=entsog.history_slice_key(a,b),value_for_day=recovered,acquired=now)
+        return entsog.parse_month(json.loads(store.cached(entsog.history_slice_key(a,b))[1]),a,b,now,allow_partial=True)
+    monkeypatch.setattr(entsog,'load_history_slice',fetch)
+    work=h.plan(store,ops.journal(store),now)
+    h.recover(store,work,clock=lambda:now,pause=lambda _:None)
+    series,_=f.history(f.cached_bundle(store,now),now)
+    assert series.count()==651 and not f._annual_ready(series)
+    later=now+timedelta(minutes=3)
+    work=h.plan(store,ops.journal(store),later)
+    assert work[0]==(date(2025,1,8),date(2025,1,14))
+    h.recover(store,work[:1],clock=lambda:later,pause=lambda _:None)
+    bundle=f.cached_bundle(store,later)
+    series,_=f.history(bundle,later)
+    assert series.count()==658 and f._annual_ready(series)
+    report=f.build(bundle,later,require_annual=True)
+    assert report['available'] and report['annual_candidate_ready']
+    assert set(report['selection_scores'])>={f.BASELINE,f.ANNUAL,f.ADAPTIVE}
+    # A varying model must earn promotion against the unchanged weekly baseline.
+    assert report['model']!=f.BASELINE
+    assert report['selection_decision']['candidates'][report['model']]['eligible']
+    from gasops_app.forecast_calendar import seasonal_reference
+    import pandas as pd
+    baseline=seasonal_reference(series,pd.to_datetime([p['day'] for p in report['points']]),True)
+    assert any(abs(p['estimate']-b)>1 for p,b in zip(report['points'],baseline))
+
+
+def test_readiness_priority_never_overrides_provider_or_slice_backoff(tmp_path):
+    store,now,_=readiness_export_store(tmp_path)
+    saved=ops.journal(store)
+    saved['provider_retry_at']={'entsog':(now+timedelta(minutes=10)).isoformat()}
+    saved['provider_throttle']={'entsog':now.isoformat()}
+    assert h.plan(store,saved,now)==()
+    saved=ops.journal(store)
+    saved['srg_history_slice_attempts']={'2025-01-01:2025-01-07':{
+        'outcome':'failed','at':now.isoformat(),'reason_code':'rate_limit','http_status':429,
+        'retry_after_seconds':3600}}
+    assert (date(2025,1,1),date(2025,1,7)) not in h.plan(store,saved,now)
+
+
+def test_well_covered_recent_cycle_can_publish_verified_short_path_without_annual_risk(tmp_path,monkeypatch):
+    import numpy as np
+    store,now,_=readiness_export_store(tmp_path)
+    bundle=f.cached_bundle(store,now)
+    monkeypatch.setattr(f,'_risk_replay',lambda *a,**kw:pytest.fail('Annual risk gate must remain closed'))
+    monkeypatch.setattr(np.random,'default_rng',lambda *a,**kw:pytest.fail('No Monte Carlo for short-term-only report'))
+    report=f.build(bundle,now,require_annual=True)
+    assert report['available'] and report['short_term_only']
+    assert report['publication_state']=='evaluated_short_term'
+    assert not report['annual_candidate_ready'] and not report['risk']['available']
+    assert 'simulations' not in report['risk'] and 'tails' not in report['risk']
+    assert f.ANNUAL not in report['selection_scores'] and f.ADAPTIVE not in report['selection_scores']
+    assert report['model']==f.AUTOREGRESSIVE
+    decision=report['short_term_validation']
+    assert decision['candidate']==report['model'] and decision['candidates'][report['model']]['eligible']
+    assert decision['selection_last_target']<decision['verification_first_origin']
+    assert not decision['annual_coverage_verified'] and not decision['prospective_verified']
+    assert decision['scores'][report['model']]['mae']<.95*decision['scores'][f.BASELINE]['mae']
+    assert all(p['estimate']>=0 for p in report['points'])
+    assert any(abs(p['estimate']-old['value'])>1 for p,old in zip(report['points'],report['history'][-7:]))
+    from gasops_app.assistant_srg import lines
+    text=' '.join(lines(report))
+    assert 'Copertura annuale insufficiente' in text and 'rischio non pubblicato' in text
+
+
+def test_short_term_candidate_failing_later_block_is_not_reselected_or_published(tmp_path,monkeypatch):
+    store,now,_=readiness_export_store(tmp_path)
+    bundle=f.cached_bundle(store,now)
+    real=f._predictions
+    last=f.history(bundle,now)[0].last_valid_index()
+    split=last-timedelta(days=218)
+    def fail_late(train,dates,models,**kw):
+        predictions=real(train,dates,models,**kw)
+        if train.index[-1]>=split and f.AUTOREGRESSIVE in predictions:
+            predictions[f.AUTOREGRESSIVE]=predictions[f.AUTOREGRESSIVE]+10000
+        return predictions
+    monkeypatch.setattr(f,'_predictions',fail_late)
+    report=f.build(bundle,now,require_annual=True)
+    assert not report['available'] and not report['risk']['available']
+    assert report['publication_state']=='insufficient_short_term_skill'
+    assert report['selection_decision']['selected']==f.AUTOREGRESSIVE
+    assert report['short_term_validation']['candidate']==f.AUTOREGRESSIVE
+    assert report['reference']['model']==f.BASELINE
+    assert 'points' not in report
+
+
+def test_short_term_requires_recent_seasonal_support_and_still_waits_for_active_batch(tmp_path,monkeypatch):
+    store,now,_=readiness_export_store(tmp_path)
+    bundle=f.cached_bundle(store,now)
+    monkeypatch.setattr(f,'_predictions',lambda *a,**kw:pytest.fail('Premature fit'))
+    assert f.build(bundle,now,require_annual=True,history_in_progress=True)['publication_state']=='acquiring'
+    seed_month(store,date(2026,1,1),date(2026,1,31),value_for_day=lambda _:None,acquired=now)
+    report=f.build(f.cached_bundle(store,now),now,require_annual=True)
+    assert not report['available'] and report['publication_state']=='insufficient_history'
