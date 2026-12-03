@@ -492,26 +492,31 @@ def outlook(state,now):
         "limitation":"Carico meno eolico previsto, non residual load completo; niente fotovoltaico, import o altre fonti. Metriche disponibili anche separatamente; proxy soltanto su coppie complete. Dati zonali completi, timestamp assunti inizio intervallo; versioni all'acquisizione."}
 
 
-def join_forward(samples,batches,asof):
+def join_forward(samples,batches,asof,*,metrics=("load","wind")):
     """Only captured versions at or before each Snam origin 15:00 cutoff."""
+    if not metrics or len(set(metrics))!=len(metrics) or not set(metrics)<=set(DOCS):
+        raise ValueError("Seleziona previsioni elettriche valide.")
     rows=[]
     grouped={}
     for b in batches:
         validate(b)
         at=datetime.fromisoformat(b["acquired"]).astimezone(ROME).replace(tzinfo=None)
         if at>asof:continue
-        for r in paired(b):
-            grouped.setdefault(r["day"],[]).append((at,digest(b),r))
+        by={}
+        for r in b["rows"]:
+            if r["metric"] in metrics:by.setdefault(r["day"],{})[r["metric"]]=r["gwh"]
+        for day,values in by.items():
+            if set(values)==set(metrics):grouped.setdefault(day,[]).append((at,digest(b),values))
     for target,r in samples.iterrows():
         cutoff=r.origin+pd.Timedelta(15, unit="h")
         eligible=[x for x in grouped.get(target.date().isoformat(),[]) if x[0]<=cutoff]
         if not eligible:continue
         newest=max(x[0] for x in eligible)
         same=[x for x in eligible if x[0]==newest]
-        if len({(x[2]["load"],x[2]["wind"]) for x in same})!=1:continue
-        at,key,v=same[0]
+        if len({tuple(x[2][m] for m in metrics) for x in same})!=1:continue
+        at,key,v=sorted(same,key=lambda x:x[1])[0]
         rows.append({"target":target,"power_day":target.date().isoformat(),"power_acquired":at.isoformat(),"power_sha256":key,
-                     "forward_load":v["load"],"forward_wind":v["wind"]})
-    cols=["forward_load","forward_wind"]
+                     **{"forward_"+m:v[m] for m in metrics}})
+    cols=["forward_"+m for m in metrics]
     if not rows:return samples.assign(**{k:float("nan") for k in cols}),cols
     return samples.join(pd.DataFrame(rows).set_index("target")),cols

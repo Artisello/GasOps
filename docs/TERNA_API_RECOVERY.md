@@ -1,5 +1,7 @@
 # Terna API recovery (P4.7)
 
+Current import behavior (December 2026): private credential-scoped RAM reuse accepts validated partial windows as well as complete ones. A typical 13/14 gas-day response is reused for ten minutes and remains readable for twelve hours, with original gaps, timestamps, per-service diagnostics and partial status. Invalid duplicates, incompatible quantities, mismatched slot counts and failed/denied service editions do not enter this shared cache. An optional missing historical load forecast does not invalidate complete observed Total Load. Same-account sessions follow the same in-flight worker; different accounts never receive that worker result. Existing quota ledger, rate limits, timeout and retry rules still govern all HTTP calls. Normalized observed history is now also saved privately for forecasting, as documented in [TERNA_HISTORY_FORECAST.md](TERNA_HISTORY_FORECAST.md). The sections below describe the earlier diagnostic rollout rather than new retry/refresh behavior.
+
 Official references:
 - https://developer.terna.it/docs/read/Access_Token
 - https://developer.terna.it/docs/read/How_to_register_an_application

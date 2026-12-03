@@ -1,4 +1,4 @@
-"""Authenticated Terna retrieval with scoped reuse of complete observations."""
+"""Authenticated Terna retrieval with scoped reuse of validated observations."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Lock
@@ -21,6 +21,7 @@ _LOCK=Lock()
 _POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix="gasops-terna-session")
 _BUSY=False
 _LAST=None
+_ACTIVE=None
 
 
 def plan(state,now,*,force=False):
@@ -78,7 +79,10 @@ def acquire(client,secret,work,*,clock=utc_now,reuse=True):
                 row["at"]=item["acquired"]
                 row["cache_reused"]=True
             records[kind]=row
-    return {"items":items,"attempts":records,"services":service_records}
+    from .terna_history import sync_private
+    history,history_status=sync_private(client,secret,clock(),items.get("power"))
+    return {"items":items,"attempts":records,"services":service_records,
+            "history":history,"history_status":history_status}
 
 
 def _run(client,secret,work,reuse=True):
@@ -89,14 +93,23 @@ def _run(client,secret,work,reuse=True):
 
 
 def submit(client,secret,work,*,reuse=True):
-    # Global concurrency guard; only complete scoped observations may be reused.
-    global _BUSY,_LAST
+    # Sessions using the same account can follow the same in-flight acquisition.
+    # Neither a different account nor a larger work set may receive its result.
+    from .terna_manager import credential_key
+    global _BUSY,_LAST,_ACTIVE
     with _LOCK:
         now=monotonic()
+        scope=credential_key(client,secret)
+        if _ACTIVE is not None:
+            key,pending,job=_ACTIVE
+            if not job.done() and key==scope and set(work)<=pending:return job
         if _BUSY or (_LAST is not None and now-_LAST<60):return None
         _LAST=now
         _BUSY=True
-        try:return _POOL.submit(_run,client,secret,work,reuse)
+        try:
+            job=_POOL.submit(_run,client,secret,work,reuse)
+            _ACTIVE=(scope,frozenset(work),job)
+            return job
         except RuntimeError:
             _BUSY=False
             return None
@@ -106,12 +119,13 @@ def restore_current(state,client,secret,now):
     """Caller is the authorized UI. No HTTP, no new acquisition timestamp."""
     from .briefing_market_sources import CACHE
     from .terna_cache import complete
+    from .terna_history import remember_observation
     item=OBSERVED.current(client,secret,now=now)
     if item is None:return False
     last=terna_power.latest_day(now);first=last-timedelta(days=13)
     cache=dict(state.get(CACHE,{}))
     prior=cache.get("power")
-    if prior and complete(prior,first,last):
+    if prior and str(prior.get("first"))==str(first) and str(prior.get("last"))==str(last):
         at=timestamp(prior.get("acquired"))
         if at is not None and timestamp(item["acquired"])<=at<=now:return False
     # Retain the best coherent per-metric previous snapshots and never
@@ -120,11 +134,12 @@ def restore_current(state,client,secret,now):
         terna_power.remember_previous_power(state,candidate,now)
     cache["power"]=item
     state[CACHE]=cache
+    remember_observation(state,item,now)
     state["terna_restored_observed_v1"]={"acquired":item["acquired"],"first":str(first),"last":str(last)}
     attempts=dict(state.get(ATTEMPTS,{}))
     at=timestamp(attempts.get("power",{}).get("at"))
     if at is None or at<timestamp(item["acquired"]):
-        attempts["power"]={"at":item["acquired"],"outcome":"acquired","reason_code":None,
+        attempts["power"]={"at":item["acquired"],"outcome":"acquired" if complete(item,first,last) else "partial","reason_code":None,
                            "http_status":None,"cache_reused":True}
         state[ATTEMPTS]=attempts
     return True
@@ -132,12 +147,21 @@ def restore_current(state,client,secret,now):
 
 def apply(state,result,now):
     from .briefing_market_sources import CACHE
+    from .terna_history import remember_observation,merge,STATE as HISTORY
     cache=dict(state.get(CACHE,{}))
+    if result.get("history"):
+        try:state[HISTORY]=merge(state.get(HISTORY,[]),result["history"])
+        except (ValueError,TypeError,KeyError):
+            state["terna_history_status_v1"]="unavailable"
+        else:state["terna_history_status_v1"]=result.get("history_status","available")
+    elif "history_status" in result:
+        state["terna_history_status_v1"]=result["history_status"]
     state[ATTEMPTS]={**state.get(ATTEMPTS,{}),**result["attempts"]}
     if result["services"]:
         state[terna_power.POWER_DIAGNOSTICS]=result["services"]
     power=result["items"].get("power")
     if power is not None:
+        remember_observation(state,power,now)
         for prior in (state.get("terna_power_v1",{}).get("power"),cache.get("power"),power):
             terna_power.remember_previous_power(state,prior,now)
         prior=cache.get("power")
@@ -145,6 +169,8 @@ def apply(state,result,now):
             cache["power"]=power
     forward=result["items"].get("forward")
     if forward is not None:
+        try:state[terna_forward.STATE]=terna_forward.merge(state.get(terna_forward.STATE,[]),[forward],now)
+        except (ValueError,TypeError,KeyError):pass
         prior=cache.get("forward")
         if prior is None or timestamp(prior.get("acquired")) is None or timestamp(forward["acquired"])>=timestamp(prior["acquired"]):
             cache["forward"]=forward

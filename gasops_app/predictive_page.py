@@ -70,7 +70,7 @@ def panel():
         agsi = cached_national_inventory(database(),"AGSI+",now)
         if agsi is not None:
             state["AGSI+_IT"] = {"result":agsi}
-        available = session_features(state)
+        available = session_features(state,now)
     options=list(available)
     # Suggest only sufficiently long historical series, never select by test error.
     eligible=[k for k in ("terna_residual_wind_solar","terna_Thermal","storage","entsog_Physical Flow","flow") if k in available and available[k].values.dropna().shape[0]>=MIN_TRAIN+28+7]

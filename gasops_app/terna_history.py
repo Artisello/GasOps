@@ -72,14 +72,68 @@ def batch_id(batch):
     return sha256(canonical(batch).encode()).hexdigest()
 
 
-def merge(existing,incoming):
+def merge(existing,incoming,*,limit=MAX_BATCHES):
     combined={}
     for b in [*existing,*incoming]:
         validate(b)
         combined[batch_id(b)]=b
-    if len(combined)>MAX_BATCHES:
+    if len(combined)>limit:
         raise ValueError("Limite archivio: esporta e conserva le versioni su host privato.")
     return sorted(combined.values(),key=lambda b:(stamp(b["acquired_at"]),batch_id(b)))
+
+
+def observation_batch(power,now):
+    """Normalize an observed edition without re-dating a cached acquisition."""
+    acquired=stamp(power["acquired"])
+    if acquired>now:raise ValueError("Acquisizione futura")
+    return make_batch(power,acquired)
+
+
+def remember_observation(state,power,now):
+    """Keep automatic acquisitions usable by the existing forecast archive."""
+    try:
+        batch=observation_batch(power,now)
+        archive=merge([],state.get(STATE,[]))
+        previous=[b for b in archive if (b["first"],b["last"])==(batch["first"],batch["last"])]
+        # Reusing a cache or polling an unchanged edition is not a revision.
+        if previous and previous[-1]["rows"]==batch["rows"]:return False
+        state[STATE]=merge(archive,[batch])
+        return True
+    except (ValueError,TypeError,KeyError,ArithmeticError):
+        # Invalid/empty editions and a full archive never discard older vintages.
+        return False
+
+
+def observed_batches(state,now):
+    """One read path for history and both automatic/manual current editions."""
+    from .briefing_market_sources import CACHE
+    batches=list(state.get(STATE,[]))
+    for power in (state.get("terna_power_v1",{}).get("power"),state.get(CACHE,{}).get("power")):
+        if power is None:continue
+        try:batch=observation_batch(power,now)
+        except (ValueError,TypeError,KeyError,ArithmeticError):continue
+        batches.append(batch)
+    return merge([],batches,limit=MAX_BATCHES+2)
+
+
+def sync_private(client,secret,now,power=None):
+    """Worker-only normalized history, isolated by account on the private host."""
+    from .terna_cache import enabled
+    from .terna_manager import credential_key
+    if not enabled() or not client or not secret:return [],"disabled"
+    path=Path(os.getenv("GASOPS_STATE_DIR") or ROOT/".gasops")/"terna-history"/(credential_key(client,secret).hex()+".sqlite3")
+    try:
+        if power is not None:
+            try:batch=observation_batch(power,now)
+            except (ValueError,TypeError,KeyError,ArithmeticError):batch=None
+            if batch is not None:
+                store_batch(path,batch,skip_unchanged=True)
+        history=read_db(path) if path.exists() else []
+        return history,"available" if history else "empty"
+    except (OSError,sqlite3.Error,ValueError,TypeError,KeyError):
+        try:history=read_db(path) if path.exists() else []
+        except (OSError,sqlite3.Error,ValueError,TypeError,KeyError):history=[]
+        return history,"unavailable"
 
 
 def export(batches):
@@ -106,7 +160,7 @@ def summary(batches):
     return [{"metric":m,"days":len(ds),"first":min(ds) if ds else None,"last":max(ds) if ds else None} for m,ds in days.items()]
 
 
-def store_batch(path,batch):
+def store_batch(path,batch,*,skip_unchanged=False):
     """Private operator-controlled database; no credentials or raw responses."""
     validate(batch)
     path=Path(path)
@@ -114,6 +168,11 @@ def store_batch(path,batch):
     with closing(sqlite3.connect(path,timeout=10)) as db,db:
         db.execute("CREATE TABLE IF NOT EXISTS terna_batches (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         db.execute("BEGIN IMMEDIATE")
+        if skip_unchanged:
+            previous=[json.loads(r[0]) for r in db.execute("SELECT payload FROM terna_batches LIMIT ?",(MAX_BATCHES+1,))]
+            same=[b for b in previous if (b["first"],b["last"])==(batch["first"],batch["last"])]
+            if same and max(same,key=lambda b:(stamp(b["acquired_at"]),batch_id(b)))["rows"]==batch["rows"]:
+                return
         count=db.execute("SELECT count(*) FROM terna_batches").fetchone()[0]
         key=batch_id(batch)
         if count>=MAX_BATCHES and db.execute("SELECT 1 FROM terna_batches WHERE id=?",(key,)).fetchone() is None:
