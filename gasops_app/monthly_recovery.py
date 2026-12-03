@@ -8,14 +8,14 @@ from math import isfinite
 import json
 from time import monotonic
 
-from . import eurostat,mensile
+from . import eurostat,mensile,mase_archive
 from .freshness import timestamp
 from .publication_refresh import monthly_cache_ttl
 from .models import utc_now
 from .public_data import acquisition_diagnostic_fields,SourceNoObservation
 
 JOURNAL="monthly-recovery-v1"
-TTL={"eurostat":timedelta(hours=8),"arera":timedelta(hours=12)}
+TTL={"eurostat":timedelta(hours=8),"arera":timedelta(hours=12),"unmig":mase_archive.NATIVE_TTL}
 MANUAL=timedelta(minutes=1)
 FAILURE=timedelta(hours=1)
 DENIED=timedelta(hours=6)
@@ -62,13 +62,20 @@ def plan(store,now,*,force=False):
 def recover(store,work,*,force=False,clock=utc_now):
     """One bounded existing-loader invocation per due provider; retain cache."""
     saved=journal(store)
-    loaders={"eurostat":eurostat.load,"arera":mensile.load_arera}
+    loaders={"eurostat":eurostat.load,"arera":mensile.load_arera,"unmig":mase_archive.load_native}
     for name in dict.fromkeys(work):
         if name not in loaders:continue
         started=monotonic()
         entry={"outcome":"failed","reason_code":None,"http_status":None}
         try:
             result=loaders[name](store,refresh=force)
+            if name=="unmig":
+                entry.update(outcome="failed" if result["failed"] else "cached" if result["cached"] else "acquired",
+                    acquired=result["acquired"],latest=result["latest"],records=len(result["rows"]),
+                    publication_date=result["publication_date"],coverage_to=result["coverage_to"],
+                    reason_code=result.get("refresh_reason_code"),http_status=result.get("refresh_http_status"),
+                    retry_after_seconds=result.get("refresh_retry_after_seconds"))
+                continue
             origin=result.origin if name=="eurostat" else result.source
             now=clock()
             if timestamp(origin.retrieved_at) is None or origin.retrieved_at>now:
@@ -86,8 +93,9 @@ def recover(store,work,*,force=False,clock=utc_now):
         except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError) as error:
             entry.update(acquisition_diagnostic_fields(error),
                          outcome="no_observation" if isinstance(error,SourceNoObservation) else "failed")
-        at=clock().isoformat()
-        entry.update(at=at,duration_seconds=round(monotonic()-started,2))
-        saved[name]=entry
-        store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
+        finally:
+            at=clock().isoformat()
+            entry.update(at=at,duration_seconds=round(monotonic()-started,2))
+            saved[name]=entry
+            store.cache(JOURNAL,at,json.dumps(saved,separators=(",",":")))
     return saved

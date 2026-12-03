@@ -4,13 +4,16 @@ import streamlit as st
 
 from .mase_archive import MASE_SOURCE, LICENSE_URL, observations, as_bcm, NATIONAL
 from .warehouse import MASE_CSV
+from .session import database
+from .monthly_recovery import journal
 
 
 def panel():
     st.subheader("Produzione nazionale di gas")
-    st.caption("Italia · MASE–UNMIG · archivio storico, non aggiornato in tempo reale")
+    st.caption("Italia · MASE–UNMIG · produzione mensile in volumi standard, separata dal bilancio giornaliero")
+    store = database()
     try:
-        frame = pd.DataFrame(observations())
+        frame = pd.DataFrame(observations(store))
     except (ValueError, OSError):
         st.error("Archivio UNMIG non disponibile o non valido.")
         return
@@ -33,7 +36,15 @@ def panel():
     st.subheader("Produzione mensile")
     monthly = month.pivot(index="period", columns="geography", values="bcm").rename(columns=labels)
     st.line_chart(monthly[["Italia","Terra","Mare"]] * 1000, y_label="milioni Sm³")
-    st.caption("2025 completo; gennaio–marzo 2026 (edizione 13/07/2026 verificata). Mesi successivi assenti dall’archivio, non zero. L’edizione precedente resta conservata.")
+    native = month[month.source_flag == "aggregated_native_csv"]
+    if not native.empty:
+        newest = native.sort_values(["publication_date", "retrieved_at"]).iloc[-1]
+        st.caption(f"CSV ufficiale · dati fino a {national_month.iloc[-1].period} · pubblicato {newest.publication_date} · acquisito {newest.retrieved_at}")
+        if journal(store).get("unmig", {}).get("outcome") == "failed":
+            st.caption("Aggiornamento UNMIG non riuscito: ultima copia valida conservata.")
+    else:
+        st.caption("Archivio di report fino a marzo 2026; il CSV ufficiale viene verificato in background.")
+    st.caption("Terra + mare = totale. Scala del grafico: milioni di Sm³ per mese civile. Mesi non pubblicati assenti, non zero; nessuna ripartizione giornaliera o conversione energetica.")
     st.subheader("Ripartizione 2025")
     kind = st.radio("Area", ["Regioni", "Zone marine"], horizontal=True, key="mase_area_kind")
     prefix = "region:" if kind == "Regioni" else "zone:"
@@ -46,7 +57,7 @@ def panel():
         st.markdown(f"[UNMIG: produzione nazionale]({MASE_SOURCE}) · [CSV nativo 2004–2026]({MASE_CSV}) · [Licenza CC BY 4.0]({LICENSE_URL})")
         for edition, url in frame[["edition","source_url"]].drop_duplicates().itertuples(index=False, name=None):
             st.markdown(f"[{edition}]({url})")
-        st.caption("Trascrizioni delle tabelle ufficiali, non file CSV originali. Differenze di arrotondamento e incongruenze nei totali non corrette. Nessun uso per settlement o previsione.")
+        st.caption("Storico annuale/regionale: trascrizioni attribuite dei report. Serie mensile: CSV nativo quando validato, con versioni precedenti conservate. Le revisioni sono indicate nell’estratto. Acquisizione e pubblicazione sono date distinte; nessun uso come misura energetica giornaliera.")
         st.dataframe(frame.drop(columns="bcm"), hide_index=True, width="stretch")
         st.download_button("Scarica estratto con provenienza", frame.drop(columns="bcm").to_csv(index=False), "igor-unmig.csv", "text/csv")
         st.markdown("[Bilancio gas (Excel)](https://sisen.mase.gov.it/dgsaie/bilancio-gas-naturale) · [Consumi regionali](https://sisen.mase.gov.it/dgsaie/consumi-regionali-gas-naturale) · [Consumi provinciali](https://sisen.mase.gov.it/dgsaie/consumi-provinciali-gas-naturale)")

@@ -10,8 +10,16 @@ from gasops_app.public_data import SourceUnavailable
 from gasops_app.store import Store
 from gasops_app.source_health import session_health
 from gasops_app.quality import inspect
+import pytest
 
 NOW=datetime(2026,11,30,12,tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def existing_monthly_provider_scope(monkeypatch):
+    # These pre-existing cases exercise Eurostat/ARERA in isolation. UNMIG has
+    # independent integration/TTL/recovery cases in test_mase_native.py.
+    monkeypatch.setattr(r, "TTL", {k:v for k,v in r.TTL.items() if k != "unmig"})
 
 def balance():
     dates=pd.date_range("2026-05-01",periods=6,freq="MS")
