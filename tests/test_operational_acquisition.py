@@ -1269,3 +1269,120 @@ def test_publisher_does_not_roll_back_newer_branch_when_cdn_collector_is_old(sha
     code=code.replace("/tmp/entsog-cache.json",str(local))
     exec(compile(code,"workflow-publisher","exec"),{})
     assert len(calls)==3 and not any("PUT" in args for args in calls)
+
+
+def test_recent_daily_flows_and_srg_arrive_before_wide_503(provider,monkeypatch):
+    from gasops_app import entsog_bulk,event_recovery
+    network,store,run=provider
+    real=entsog_bulk.load_group
+    order=[]
+    def bulk(s,group,first,last,now,**kw):
+        order.append(("bulk",first,last))
+        if first!=last:
+            raise public_data.SourceUnavailable("fixture",code="http_error",http_status=503,retry_after_seconds=60)
+        return real(s,group,first,last,now,**kw)
+    monkeypatch.setattr(entsog_bulk,"load_group",bulk)
+    real_srg=ops.load_range
+    def srg(s,first,last,**kw):
+        order.append(("srg",first,last))
+        return real_srg(s,first,last,**kw)
+    monkeypatch.setattr(ops,"load_range",srg)
+    ops.synchronize(store,network,(("srg","srg",None,DAY,DAY,False),),NOW,
+        clock=lambda:NOW,pause=0,bulk_day=DAY,recent_days=(DAY-timedelta(days=1),DAY))
+    assert order[:4]==[("bulk",d,d) for d in (DAY-timedelta(days=1),DAY) for _ in range(2)]
+    assert order[4]==("srg",DAY,DAY) and order[5]==("bulk",DAY-timedelta(days=13),DAY)
+    saved=ops.journal(store)
+    assert event_recovery.provider_paused(saved,"entsog",NOW)
+    assert saved["attempts"]["srg"][str(DAY)][1:]==[True,True]
+    context=source_context(network,(),{},NOW,store=Store(store.path),first=DAY-timedelta(days=1),last=DAY)
+    rows=[r for s in context["snapshots"] for r in s.records]
+    assert len({(r.point_direction,r.gas_day) for r in rows})==32
+    assert all(s.partial for s in context["snapshots"])  # no qualification promotion
+
+
+def test_recent_retry_skips_failed_window_and_accounts_only_due_groups(provider,monkeypatch):
+    from concurrent.futures import Future
+    from gasops_app import entsog_bulk,event_recovery
+    network,store,run=provider
+    previous=DAY-timedelta(days=1)
+    groups=entsog_bulk.groups(network)
+    attempts={entsog_bulk.attempt_key(groups[0],previous,1):{
+        "at":NOW.isoformat(),"outcome":"complete"},
+        entsog_bulk.attempt_key(groups[1],previous,1):{
+        "at":NOW.isoformat(),"outcome":"failed","http_status":503,"reason_code":"http_error"}}
+    ops.checkpoint(store,NOW.isoformat(),bulk_flow_attempts=attempts)
+    event_recovery.throttle(store,ops.journal(store),"entsog",NOW,
+        {"reason_code":"http_error","http_status":503,"retry_after_seconds":60})
+    assert not entsog_bulk.recent_days_due(network,ops.journal(store),NOW)
+    later=NOW+timedelta(seconds=61)
+    assert entsog_bulk.recent_days_due(network,ops.journal(store),later)==(DAY,)
+    # The failed previous day waits 15 minutes; the newest day can progress
+    # after Retry-After, rather than repeating the same failed wide request.
+    monkeypatch.setattr(ops,"network_allowed",lambda:True)
+    monkeypatch.setattr(ops,"plan",lambda *a,**kw:())
+    monkeypatch.setattr(entsog_bulk,"indicators_due",lambda *a,**kw:False)
+    captured=[]
+    def submit(s,now,lanes,scope):
+        captured.append(lanes["entsog"][0]);f=Future();f.set_result(None);return f
+    monkeypatch.setattr(ops,"_submit_lanes",submit)
+    ops.schedule(store,network,later,sources=("network",),maintain_current=True)
+    assert captured==[2]
+
+
+def test_current_srg_plan_uses_single_days_before_history(provider):
+    network,_,_=provider
+    work=ops.plan(network,{},NOW,sources=("srg",))
+    assert [(a,b) for _,_,_,a,b,_ in work[:2]]==[(DAY,DAY),(DAY-timedelta(days=1),DAY-timedelta(days=1))]
+    assert all(b<DAY-timedelta(days=1) for _,_,_,_,b,_ in work[2:])
+
+
+def test_srg_query_uses_exact_direction_keys_without_redundant_filters():
+    from gasops_app.entsog import query_params
+    params=query_params(DAY,DAY)
+    assert set(params["pointDirection"].split(","))==set(QUERY_POINTS)
+    assert "operatorKey" not in params and "directionKey" not in params
+    assert params["periodType"]=="day" and params["timeZone"]=="CET"
+
+
+def test_fresh_recent_cache_does_not_restore_wide_request_priority(provider,monkeypatch):
+    from gasops_app import entsog_bulk
+    network,store,_=provider
+    order=[]
+    monkeypatch.setattr(entsog_bulk,"recover",lambda *a,**kw:(order.append("wide") or False))
+    real=ops.load_range
+    def srg(*a,**kw):order.append("srg");return real(*a,**kw)
+    monkeypatch.setattr(ops,"load_range",srg)
+    ops.synchronize(store,network,(("srg","srg",None,DAY,DAY,False),),NOW,
+        clock=lambda:NOW,pause=0,bulk_day=DAY,recent_days=())
+    assert order==["srg","wide"]
+
+
+def test_shared_daily_cache_preserves_history_in_same_v1_bundle(shared_seed,tmp_path,monkeypatch):
+    from gasops_app import entsog_bulk,entsog_shared_cache as shared
+    network,store,run,_=shared_seed
+    later=NOW+timedelta(minutes=1);run["now"]=later
+    for group in entsog_bulk.groups(network):
+        for day in (DAY-timedelta(days=1),DAY):entsog_bulk.load_group(store,group,day,day,later)
+        entsog_bulk.load_group(store,group,DAY,DAY,later,detailed=True)
+    text=shared.export(store,network,later)
+    assert len(json.loads(text)["entries"])==9
+    target=Store(tmp_path/"cold.sqlite3")
+    monkeypatch.setattr(public_data.requests,"get",lambda *a,**kw:pytest.fail("offline read"))
+    shared.install(target,text,network,later,source="public")
+    context=source_context(network,(),{},later,store=target,first=DAY-timedelta(days=13),last=DAY)
+    rows=[r for s in context["snapshots"] for r in s.records if r.indicator=="Physical Flow"]
+    assert len({(r.point_direction,r.gas_day) for r in rows})==224
+
+
+def test_shared_collector_recent_days_are_separate_native_requests(provider,monkeypatch):
+    from scripts import refresh_entsog_shared_cache as collector
+    network,store,_=provider
+    calls=[];real=collector.load_group
+    def load(s,group,first,last,now,**kw):
+        calls.append((first,last,kw.get("detailed")))
+        return real(s,group,first,last,now,**kw)
+    monkeypatch.setattr(collector,"load_group",load)
+    collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None)
+    assert len(calls)==6 and all(a==b for a,b,_ in calls)
+    assert calls[:2]==[(DAY-timedelta(days=1),DAY-timedelta(days=1),False)]*2
+    assert calls[2:4]==[(DAY,DAY,False)]*2

@@ -26,7 +26,9 @@ def collect(store,network,now,*,history=False,clock=utc_now,pause=sleep,elapsed=
         return []
     day=closed_gas_day(now)
     # First serve D-1 and the briefing's D-2, then optional history/details.
-    windows=[(day-timedelta(days=1),day,False)]
+    # A two-day LNG query returned 503 while the same group/day succeeded.
+    # Publish the briefing day before attempting the newest day/history.
+    windows=[(day-timedelta(days=1),day-timedelta(days=1),False),(day,day,False)]
     if history:windows.append((day-timedelta(days=13),day,False))
     windows.append((day-timedelta(days=1),day-timedelta(days=1),True))
     attempts=[]

@@ -420,7 +420,7 @@ def combine(months: list[Month], first: date, last: date, *, documentary_only=Fa
 def query_params(first: date, last: date):
     return {"pointDirection":",".join(QUERY_POINTS),"from":first.isoformat(),
             "to":last.isoformat(),"indicator":"Physical Flow","periodType":"day",
-            "timeZone":"CET","limit":500,"operatorKey":"IT-TSO-0001","directionKey":"exit","offset":0}
+            "timeZone":"CET","limit":500,"offset":0}
 
 
 RANGE_CACHE = "entsog-srg-window-v1:"

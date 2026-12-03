@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 
 from .data import ROOT
-from .entsog_bulk import groups,prefix,parse as parse_bulk,MAX_BYTES as PAGE_BYTES
+from .entsog_bulk import groups,prefix,parse as parse_bulk,MAX_BYTES as PAGE_BYTES,INDICATOR_PREFIX
 from .freshness import timestamp
 from .gas_calendar import closed_gas_day
 from .italian_network_sources import parse_catalog
@@ -77,7 +77,9 @@ def export(store,network,now):
     if catalog is None:raise ValueError("Catalogo ENTSOG assente")
     items.append({"key":CATALOG,"acquired_at":catalog[0],"payload":catalog[1]})
     for start in _scopes(network):
-        for key,at,size in store.cached_entries(start,limit=2):
+        # Two recent gas days plus the wider historical flow copy. Keep
+        # the latest detail edition so the portable v1 bundle still has <=9 entries.
+        for key,at,size in store.cached_entries(start,limit=1 if start.startswith(INDICATOR_PREFIX) else 3):
             raw=store.cached_bounded(key,max_bytes=PAGE_BYTES,fetched_at=at)
             if raw is not None:items.append({"key":key,"acquired_at":at,"payload":raw[1]})
     if len(items)<2:raise ValueError("Nessun dato ENTSOG condivisibile")

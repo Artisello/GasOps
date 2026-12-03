@@ -46,7 +46,7 @@ def header(status, *, include_metrics=True, compact=False):
             if entsog_lane.get("state")=="deferred":
                 attempted=entsog_lane.get("attempted",0)
                 planned=entsog_lane.get("planned",0)
-                note=f"ENTSOG · dettagli e storico: {attempted}/{planned} attività contabilizzate"
+                note=f"ENTSOG · acquisizione e storico: {attempted}/{planned} attività contabilizzate"
                 if entsog_lane.get("stop_reason")=="provider_pause":
                     note+=" · pausa provider"
                     retry=timestamp(entsog_lane.get("provider_retry_at"))

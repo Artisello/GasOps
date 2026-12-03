@@ -200,6 +200,10 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                 # still not refreshed; only due days enter these windows.
                 groups=([d for d in needed if d>=priority_cutoff],
                         [d for d in needed if d<priority_cutoff])
+                if source=="srg":
+                    recent=closed-timedelta(days=1)
+                    groups=([d for d in needed if d>=recent],
+                            [d for d in needed if priority_cutoff<=d<recent],groups[1])
             else:
                 groups = (needed,)
             size = HISTORY_DAYS if source in ("agsi","alsi") else 28
@@ -223,7 +227,8 @@ def plan(network, saved, now, *, api_key=None, first=None, last=None, force=Fals
                 # windows. Oldest attempted dates win within each horizon,
                 # so repeatedly empty replies cannot starve the other gaps.
                 missing=set(inventory_gaps)
-                windows=[(a,b) for group in groups for a,b in _windows([d for d in group if d not in recovery_days and d not in missing],size)]
+                windows=[(a,b) for group in groups for a,b in _windows([d for d in group if d not in recovery_days and d not in missing],
+                    1 if automatic and source=="srg" and group and max(group)>=closed-timedelta(days=1) else size)]
                 if missing:
                     selected=sorted(missing,key=lambda d:(d<priority_cutoff,timestamp(history[str(d)][0]),-d.toordinal()))[:AGSI_RECOVERY_REQUESTS]
                     windows.extend((d,d) for d in selected)
@@ -275,7 +280,7 @@ def inventory_error_code(reason):
     return acquisition_error_code(reason)
 
 
-def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None, bulk_day=None, indicator_day=None, quantity_day=None, history_work=()):
+def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause=.4, detail=None, event_tasks=(), family_name=None, bulk_day=None, indicator_day=None, quantity_day=None, history_work=(), recent_days=None):
     """No Streamlit state in the worker. Source loaders own validation and data persistence."""
     saved = journal(store)
     from .event_recovery import execute,provider_paused,throttle
@@ -287,10 +292,11 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
     next_request = 0.
     throttled={family for family in ("entsog","gie") if provider_paused(saved,family,clock())}
     deferred_inventory=set()
-    if (bulk_day is not None or indicator_day is not None) and "entsog" not in throttled:
-        from .entsog_bulk import recover
+    deferred_bulk=()
+    if (bulk_day is not None or indicator_day is not None or recent_days) and "entsog" not in throttled:
+        from .entsog_bulk import recover as bulk_recover
         catalog_started=monotonic()
-        catalog_record={"last":str(bulk_day or indicator_day),"outcome":"failed","verified_directions":0}
+        catalog_record={"last":str(recent_days[0] if recent_days else bulk_day or indicator_day),"outcome":"failed","verified_directions":0}
         try:
             catalog=load_catalog(store)
             catalog_record.update(cached=bool(catalog.get("cached")),
@@ -310,16 +316,23 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
         at=clock()
         catalog_record.update(at=at.isoformat(),duration_seconds=round(monotonic()-catalog_started,3))
         checkpoint(store,at.isoformat(),replace={"bulk_flow_catalog":catalog_record})
-        if catalog_record["outcome"]=="received":
-            for day,detailed in ((bulk_day,False),(indicator_day,True)):
+        def run_bulk(targets):
+            if catalog_record["outcome"]!="received":return
+            for day,detailed,width,account in targets:
                 if day is None or "entsog" in throttled:continue
                 try:
                     options={"detailed":True} if detailed else {}
-                    if recover(store,network,catalog,day,now,clock=clock,pause=sleep,**options):
+                    if width==1:options.update(window_days=1,account=account)
+                    if bulk_recover(store,network,catalog,day,now,clock=clock,pause=sleep,**options):
                         throttled.add("entsog")
                 except FAILURES as error:
                     if throttle(store,saved,"entsog",clock(),acquisition_diagnostic_fields(error)):
                         throttled.add("entsog")
+        optional=((bulk_day,False,14,False),(indicator_day,True,14,False))
+        if recent_days is not None:
+            run_bulk(tuple((d,False,1,True) for d in recent_days))
+            deferred_bulk=optional
+        else:run_bulk(optional)
     latest=work[0][4] if work else None
     priority_cutoff=closed_gas_day(now)-timedelta(days=NETWORK_PRIORITY_DAYS-1)
     # After the visible-horizon work, give bounded SRG history recovery
@@ -501,6 +514,7 @@ def synchronize(store, network, work, now, *, api_key=None, clock=utc_now, pause
                        daily_request_failures={key:daily_failures},
                        publication_attempts={key:publication_attempts[key]} if key in publication_attempts else {},
                        connections={source:health[source]},tally=(family,not ok))
+    if deferred_bulk and "entsog" not in throttled:run_bulk(deferred_bulk)
     if history_work and "entsog" not in throttled:
         from .srg_history import recover as recover_history
         recover_history(store,history_work,clock=clock)
@@ -645,7 +659,8 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
                     history[key][str(d)][1:]!=[True,True])
                 for d in _days(a,b))
             for source,key,_,a,b,_ in work) else None
-        from .entsog_bulk import indicators_due
+        from .entsog_bulk import indicators_due,recent_days_due
+        recent_days=recent_days_due(network,saved,now) if maintain_current and "network" in sources else ()
         indicator_day=next((d for d in (event_day or min(last or closed,closed),closed)
                             if indicators_due(network,saved,d,now)),None) if maintain_current and network is not None and "network" in sources else None
         from .piombino_quantities import due as quantity_due
@@ -663,13 +678,17 @@ def schedule(store, network, now, *, api_key=None, first=None, last=None, force=
             quantitative=quantity_day if name=="entsog" else None
             historical=history_work if name=="entsog" else ()
             indicators=indicator_day if name=="entsog" else None
-            if requests or notices or quantitative is not None or historical or indicators is not None or (detail and name=="gie" and api_key):
-                from .entsog_bulk import groups
+            recent=recent_days if name=="entsog" else ()
+            if requests or notices or quantitative is not None or historical or indicators is not None or recent or (detail and name=="gie" and api_key):
+                from .entsog_bulk import groups,attempt_due,attempt_key
                 size=len(requests)+len(notices)+int(quantitative is not None)+len(historical)
                 if indicators is not None:size+=len(groups(network))
+                size+=sum(attempt_due(saved.get("bulk_flow_attempts",{}).get(attempt_key(group,d,1),{}),now)
+                          for d in recent for group in groups(network))
                 lanes[name]=(size,partial(synchronize,store,network,requests,now,
                     api_key=api_key,detail=detail,event_tasks=notices,family_name=name,
                     **({"bulk_day":bulk_day} if name=="entsog" and bulk_day is not None else {}),
+                    **({"recent_days":recent} if name=="entsog" and maintain_current else {}),
                     **({"indicator_day":indicators} if indicators is not None else {}),
                     **({"quantity_day":quantitative} if quantitative is not None else {}),
                     **({"history_work":historical} if historical else {})))
