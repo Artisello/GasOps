@@ -32,8 +32,8 @@ HEADERS = {
     "lng benchmark (eur/mwh)":"benchmark",
     "pdf report":"report",
 }
-# These are the labels observed in the public HTML table. Native CSV headers
-# still need a live smoke test. Unknown schemas fail closed, not guessed.
+# Header labels verified against the official historical CSV (December 2026).
+# Unknown schemas fail closed; no implicit change of currency or energy unit.
 UTC = timezone.utc
 
 
@@ -59,7 +59,7 @@ def _decimal(value):
 def _day(value):
     raw=value.strip()
     # The visible TERMINAL date convention is yyyy.mm.dd; also accept ISO.
-    if not re.fullmatch(r"\d{4}[-.]\d{2}[-.]\d{2}",raw):
+    if not re.fullmatch(r"\d{4}(?:-\d{2}-\d{2}|\.\d{2}\.\d{2})",raw):
         raise SourceSchemaError("Formato data ACER non riconosciuto.")
     try:
         return date.fromisoformat(raw.replace(".","-"))
@@ -68,6 +68,7 @@ def _day(value):
 
 
 def parse_lng(text, acquired, *, cached=False, failed=False, provenance="download ufficiale"):
+    if acquired.utcoffset() is None:raise SourceSchemaError("Acquisizione ACER senza timezone.")
     if not text or len(text.encode()) > MAX_BYTES or text.lstrip().startswith("<"):
         raise SourceSchemaError("CSV ACER vuoto, troppo grande o non CSV.")
     try:

@@ -73,14 +73,18 @@ def parse_arera(html: str, retrieved_at: datetime, *, cached: bool = False, fail
     found_table = False
     month_index = {name: i for i, name in enumerate(MESI, 1)}
     for table in parser.tables:
-        if not table or len(table[0]) != 4 or table[0][1].lower() != "euro/mwh":
+        if not table or len(table[0]) != 4:
             continue
+        units=[i for i,v in enumerate(table[0]) if v.lower().replace(" ","") in ("euro/mwh","eur/mwh","€/mwh")]
+        if len(units)!=1 or units[0]==0:continue
+        value_index=units[0]
         found_table = True
-        year = None
-        for row in table:
+        first_label=table[0][0].lower()
+        year=int(first_label) if re.fullmatch(r"20\d{2}",first_label) else None
+        for row in table[1:]:
             if len(row) != 4:
                 raise ValueError("Tabella ARERA non riconosciuta")
-            label, value = row[0].lower(), row[1]
+            label, value = row[0].lower(), row[value_index]
             if re.fullmatch(r"20\d{2}", label):
                 year = int(label)
                 continue
@@ -91,9 +95,10 @@ def parse_arera(html: str, retrieved_at: datetime, *, cached: bool = False, fail
             if not re.fullmatch(r"[+-]?\d+(?:,\d+)?", value):
                 raise ValueError("Valore ARERA in EUR/MWh non valido")
             period = f"{year:04d}-{month_index[label]:02d}-01"
-            if period in prices:
+            parsed=Decimal(value.replace(",", "."))
+            if period in prices and prices[period]!=parsed:
                 raise ValueError("Mese duplicato nella tabella ARERA")
-            prices[period] = Decimal(value.replace(",", "."))
+            prices[period] = parsed
     if not found_table or not prices:
         raise ValueError("Tabella C MEM,m in EUR/MWh non trovata")
     return Prices(prices, Provider(

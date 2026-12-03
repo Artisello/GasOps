@@ -112,3 +112,18 @@ def test_monthly_cache_policy_changes_at_month_boundary(tmp_path):
     assert not r.plan(store,datetime(2026,12,1,8,27,tzinfo=timezone.utc))
     assert r.plan(store,acquired+timedelta(hours=24))==("eurostat",)
     assert r.plan(store,at+timedelta(hours=24))==("eurostat","arera")
+
+
+def test_monthly_rate_limits_and_server_retry_after_survive_restart(tmp_path):
+    import json
+    store=Store(tmp_path/"db.sqlite3")
+    saved={name:{"at":NOW.isoformat(),"outcome":"failed","http_status":429,"retry_after_seconds":43200}
+           for name in ("eurostat","arera")}
+    store.cache(r.JOURNAL,NOW.isoformat(),json.dumps(saved))
+    restored=Store(store.path)
+    assert not r.plan(restored,NOW+timedelta(hours=7),force=True)
+    assert r.plan(restored,NOW+timedelta(hours=12),force=True)==("eurostat","arera")
+    for row in saved.values():row.pop("retry_after_seconds")
+    store.cache(r.JOURNAL,NOW.isoformat(),json.dumps(saved))
+    assert not r.plan(restored,NOW+timedelta(hours=1))
+    assert r.plan(restored,NOW+timedelta(hours=6))==("eurostat","arera")

@@ -39,6 +39,12 @@ def monthly_cache_ttl(source,now,ttl,latest=None):
     return ttl
 
 
+def acer_cache_ttl(now,ttl,latest_eu=None):
+    slot=acer_publication_check(now)
+    if latest_eu==slot.date().isoformat():return 72*HOUR
+    return min(ttl,2*HOUR) if now-slot<6*HOUR else ttl
+
+
 def reusable(source, result, at, now, ttl):
     """Only valid parsed cache can be reused; all extensions are bounded."""
     age = now - at
@@ -55,15 +61,12 @@ def reusable(source, result, at, now, ttl):
     if source == "acer":
         slot = acer_publication_check(now)
         expected = slot.date().isoformat()
-        present = any(row.get("date") == expected and row.get("eu") is not None
-                      for row in result.rows)
-        if present:
-            # No new scheduled weekday edition yet. Still bound revision checks.
-            return age < 72 * HOUR
+        latest=max((row["date"] for row in result.rows if row.get("eu") is not None),default=None)
+        if latest==expected:
+            return age < acer_cache_ttl(now,ttl,latest)
         if at < slot <= now:
             return False
         # Retry promptly only shortly after the expected release. A missing
         # Friday edition must not cause two-hour polling throughout the weekend.
-        retry = min(ttl, 2 * HOUR) if now - slot < 6 * HOUR else ttl
-        return age < retry
+        return age < acer_cache_ttl(now,ttl,latest)
     return age < ttl

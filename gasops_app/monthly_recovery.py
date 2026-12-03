@@ -4,6 +4,7 @@ No synthetic fallback, no session objects in worker and no new cache format
 for source data. The separate journal contains safe diagnostics only.
 """
 from datetime import timedelta
+from math import isfinite
 import json
 from time import monotonic
 
@@ -38,9 +39,12 @@ def plan(store,now,*,force=False):
         at=timestamp(item.get("at"))
         if at is None or at>now:
             work.append(name);continue
+        delay=item.get("retry_after_seconds")
+        if type(delay) in (int,float) and isfinite(delay) and (now-at).total_seconds()<delay:
+            continue
         outcome=item.get("outcome")
         ttl=monthly_cache_ttl(name,now,ttl,item.get("latest"))
-        wait=(DENIED if item.get("http_status") in (400,401,403,404,405,410,422) else
+        wait=(DENIED if item.get("http_status") in (400,401,403,404,405,410,422,429) else
               FAILURE if outcome in ("failed","no_observation") else
               MANUAL if force else ttl)
         # A cache hit is not a new acquisition. Keep the loader's freshness
