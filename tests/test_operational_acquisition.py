@@ -1565,3 +1565,16 @@ def test_shared_srg_new_daily_editions_do_not_evict_history(shared_srg_seed):
     keys={r['key'] for r in obj['entries'] if r['key'].startswith(RANGE_CACHE)}
     assert keys=={f'{RANGE_CACHE}{DAY-timedelta(days=13)}:{DAY}',
                   *(f'{RANGE_CACHE}{DAY+timedelta(days=i)}:{DAY+timedelta(days=i)}' for i in (2,3))}
+
+
+def test_shared_srg_catalogue_timeout_cannot_start_work_after_deadline(provider,monkeypatch):
+    from scripts import refresh_entsog_shared_cache as collector
+    network,store,_=provider
+    tick=[0];real=collector.load_catalog
+    def catalogue(*args,**kw):
+        value=real(*args,**kw);tick[0]=151
+        return value
+    monkeypatch.setattr(collector,'load_catalog',catalogue)
+    monkeypatch.setattr(collector,'load_group',lambda *a,**kw:pytest.fail('No request after deadline'))
+    report=collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None,elapsed=lambda:tick[0])
+    assert len(report)==2 and all(r['source']=='srg' and r['outcome']=='received' for r in report)

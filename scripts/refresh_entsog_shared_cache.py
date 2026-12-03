@@ -45,6 +45,7 @@ def collect(store,network,now,*,history=False,clock=utc_now,pause=sleep,elapsed=
             if catalog.get("failed"):
                 throttle(store,journal(store),"entsog",clock(),refresh_diagnostic_fields(catalog))
                 return attempts
+            if elapsed()-started>=150:return attempts
         fields={"reason_code":None,"http_status":None}
         try:
             if source=="srg":
