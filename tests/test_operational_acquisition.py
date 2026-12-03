@@ -1167,8 +1167,11 @@ def test_shared_collector_stops_on_503_and_retains_previous_public_copy(shared_s
         raise SourceUnavailable("provider busy",code="http_error",http_status=503,retry_after_seconds=60)
     monkeypatch.setattr(collector,"load_group",unavailable)
     report=collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None)
-    assert calls==[1] and report[0]["http_status"]==503
-    assert shared.export(store,network,NOW)==text
+    assert calls==[1] and report[2]["http_status"]==503
+    assert [r["source"] for r in report]==["srg","srg","network"]
+    current=json.loads(shared.export(store,network,NOW))["entries"]
+    assert all(entry in current for entry in json.loads(text)["entries"])
+    assert len(current)==5  # two SRG days survived the map request failure
 
 
 def test_shared_seed_is_installed_before_background_worker_starts(shared_seed,tmp_path,monkeypatch):
@@ -1386,3 +1389,192 @@ def test_shared_collector_recent_days_are_separate_native_requests(provider,monk
     assert len(calls)==6 and all(a==b for a,b,_ in calls)
     assert calls[:2]==[(DAY-timedelta(days=1),DAY-timedelta(days=1),False)]*2
     assert calls[2:4]==[(DAY,DAY,False)]*2
+
+
+@pytest.fixture
+def shared_srg_seed(shared_seed):
+    from gasops_app import entsog_shared_cache as shared
+    network,store,run,_=shared_seed
+    for first,last in ((DAY-timedelta(days=1),DAY-timedelta(days=1)),(DAY,DAY),(DAY-timedelta(days=13),DAY)):
+        ops.load_range(store,first,last,now=NOW)
+    return network,store,run,shared.export(store,network,NOW)
+
+
+def test_shared_srg_first_paint_and_reboot_use_native_cache_without_http(shared_srg_seed,tmp_path,monkeypatch):
+    from gasops_app import entsog_shared_cache as shared
+    network,_,_,text=shared_srg_seed
+    seed=tmp_path/'seed.json';seed.write_text(text)
+    monkeypatch.setattr(shared,'BUNDLED',seed)
+    monkeypatch.setattr(ops,'utc_now',lambda:NOW)
+    monkeypatch.setattr(ops,'network_allowed',lambda:True)
+    monkeypatch.setattr(public_data.requests,'get',lambda *a,**kw:pytest.fail('Cold KPI must not fetch'))
+    ready=Event()
+    def run(worker):
+        assert observed(network,worker.store,NOW,DAY).demand_actual.value==3
+        ready.set()
+    monkeypatch.setattr(ops._BackgroundRefresh,'_run',run)
+    store=Store(tmp_path/'reboot.sqlite3')
+    worker=ops.start_background(store,bootstrap=True)
+    try:
+        assert ready.wait(2)
+        reopened=Store(store.path)
+        for day in (DAY,DAY-timedelta(days=7)):
+            measure=observed(network,reopened,NOW,day).demand_actual
+            assert measure.value==3 and measure.coverage.valid==3 and measure.coverage.expected==3
+            assert measure.retrieved_at==NOW
+    finally:
+        worker.stop.set();worker.thread.join(timeout=2)
+        ops._BACKGROUND.pop(store.path.resolve(),None)
+
+
+def test_shared_srg_tail_fits_with_all_map_history_and_details(shared_srg_seed):
+    from gasops_app import entsog_bulk,entsog_shared_cache as shared
+    network,store,_,_=shared_srg_seed
+    for group in entsog_bulk.groups(network):
+        for day in (DAY-timedelta(days=1),DAY):entsog_bulk.load_group(store,group,day,day,NOW)
+        entsog_bulk.load_group(store,group,DAY,DAY,NOW,detailed=True)
+    obj=json.loads(shared.export(store,network,NOW))
+    assert obj['schema_version']==1 and len(obj['entries'])==12
+    assert len(json.dumps(obj).encode())<shared.MAX_BYTES
+
+
+@pytest.mark.parametrize('defect',['unit','direction','point','open_at_acquisition','wide','future'])
+def test_shared_srg_rejects_bad_source_atomically(shared_srg_seed,tmp_path,defect):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog import RANGE_CACHE
+    network,_,_,text=shared_srg_seed
+    obj=json.loads(text)
+    entry=next(r for r in obj['entries'] if r['key']==f'{RANGE_CACHE}{DAY}:{DAY}')
+    payload=json.loads(entry['payload'])
+    row=payload['operationalData'][0]
+    if defect=='unit':row['unit']='m3/d'
+    elif defect=='direction':row['directionKey']='entry'
+    elif defect=='point':row['pointKey']='ITP-foreign'
+    elif defect=='open_at_acquisition':entry['acquired_at']=gas_day_bounds(DAY)[0].isoformat()
+    elif defect=='wide':entry['key']=f'{RANGE_CACHE}{DAY-timedelta(days=14)}:{DAY}'
+    elif defect=='future':entry['key']=f'{RANGE_CACHE}{DAY+timedelta(days=1)}:{DAY+timedelta(days=1)}'
+    entry['payload']=json.dumps(payload)
+    target=Store(tmp_path/'invalid.sqlite3')
+    with pytest.raises(ValueError):shared.install(target,json.dumps(obj),network,NOW,source='invalid')
+    assert target.cached(shared.CATALOG) is None
+
+
+@pytest.mark.parametrize('change',['omission','null','conflict','newer_local'])
+def test_shared_srg_preserves_omissions_but_keeps_explicit_revision_evidence(shared_srg_seed,tmp_path,change):
+    from copy import deepcopy
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog import RANGE_CACHE
+    network,_,_,text=shared_srg_seed
+    obj=json.loads(text)
+    key=f'{RANGE_CACHE}{DAY}:{DAY}'
+    # Isolate a single native day so a separate historical edition cannot mask it.
+    obj['entries']=[r for r in obj['entries'] if not r['key'].startswith(RANGE_CACHE) or r['key']==key]
+    target=Store(tmp_path/'revisions.sqlite3')
+    shared.install(target,json.dumps(obj),network,NOW,source='first')
+    prior=target.cached(key)
+    later=NOW+timedelta(minutes=1)
+    obj['generated_at']=later.isoformat()
+    entry=next(r for r in obj['entries'] if r['key']==key)
+    entry['acquired_at']=later.isoformat()
+    payload=json.loads(entry['payload'])
+    if change=='omission':payload['operationalData'].pop()
+    elif change=='null':payload['operationalData'][-1]['value']=None
+    elif change=='conflict':
+        row=deepcopy(payload['operationalData'][-1]);row['value']=9_000_000
+        payload['operationalData'].append(row)
+    else:
+        target.cache(key,(later+timedelta(minutes=1)).isoformat(),prior[1])
+    payload['meta']['count']=payload['meta']['total']=len(payload['operationalData'])
+    entry['payload']=json.dumps(payload)
+    shared.install(target,json.dumps(obj),network,later+timedelta(minutes=2),source='newer')
+    measure=observed(network,target,later+timedelta(minutes=2),DAY).demand_actual
+    if change in ('omission','newer_local'):
+        assert measure.value==3 and measure.coverage.valid==3
+        if change=='omission':assert target.cached(key)==prior
+    else:
+        assert measure.value is None and measure.coverage.valid==2
+        assert target.cached(key)[0]==later.isoformat()
+
+
+def test_shared_srg_publication_metadata_and_original_age_are_not_promoted(shared_srg_seed,tmp_path):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog import RANGE_CACHE
+    network,_,_,text=shared_srg_seed
+    obj=json.loads(text)
+    for entry in obj['entries']:
+        if not entry['key'].startswith(RANGE_CACHE):continue
+        payload=json.loads(entry['payload'])
+        for row in payload['operationalData']:row['flowStatus']='Provisional'
+        payload['meta']['total']=2*len(payload['operationalData'])
+        entry['payload']=json.dumps(payload)
+    later=NOW+timedelta(days=2)
+    store=Store(tmp_path/'aged.sqlite3')
+    shared.install(store,json.dumps(obj),network,later,source='public')
+    ctx=source_context(network,(),{},later,store=store,first=DAY,last=DAY)
+    assert all('metadati_totale_discordante' in m.flags[DAY] for _,_,m in ctx['srg'])
+    measure=observed(network,store,later,DAY).demand_actual
+    assert measure.value==3 and measure.retrieved_at==NOW and measure.freshness=='stale'
+    assert any('non confermato' in w for w in measure.warnings)
+
+
+@pytest.mark.parametrize('day,hours',[(date(2026,3,28),23),(date(2026,10,24),25)])
+def test_shared_srg_preserves_dst_gas_day(provider,tmp_path,day,hours):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.italian_network_sources import load_catalog
+    from gasops_app.entsog import cached_windows
+    network,store,run=provider
+    now=gas_day_bounds(day)[1]+timedelta(hours=1);run['now']=now
+    load_catalog(store);ops.load_range(store,day,day,now=now)
+    target=Store(tmp_path/'dst.sqlite3')
+    shared.install(target,shared.export(store,network,now),network,now,source='public')
+    windows=cached_windows(target,day,day,now)
+    assert len(windows)==1 and windows[0][2].valid_slots==3
+    assert (gas_day_bounds(day)[1]-gas_day_bounds(day)[0]).total_seconds()==hours*3600
+    assert combine([windows[0][2]],day,day).rows.iloc[0].demand_gwh==3
+
+
+def test_shared_srg_collector_stops_on_503_and_retains_native_kpi(shared_srg_seed,monkeypatch):
+    from scripts import refresh_entsog_shared_cache as collector
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.public_data import SourceUnavailable
+    from gasops_app.event_recovery import provider_paused
+    network,store,_,text=shared_srg_seed
+    calls=[]
+    def unavailable(*a,**kw):
+        calls.append(1)
+        raise SourceUnavailable('busy',code='http_error',http_status=503,retry_after_seconds=60)
+    monkeypatch.setattr(collector,'load_range',unavailable)
+    monkeypatch.setattr(collector,'load_catalog',lambda *a,**kw:pytest.fail('SRG pause must stop collection'))
+    report=collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None)
+    assert calls==[1] and report[0]['source']=='srg' and report[0]['http_status']==503
+    assert provider_paused(ops.journal(store),'entsog',NOW)
+    assert shared.export(store,network,NOW)==text
+
+
+def test_shared_srg_new_daily_editions_do_not_evict_history(shared_srg_seed):
+    from gasops_app import entsog_shared_cache as shared
+    from gasops_app.entsog import RANGE_CACHE
+    network,store,run,_=shared_srg_seed
+    for step in (1,2,3):
+        run['now']=NOW+timedelta(days=step)
+        day=DAY+timedelta(days=step)
+        ops.load_range(store,day,day,now=run['now'])
+    # A later backfill of an old day must not displace the newest gas days.
+    ops.load_range(store,DAY-timedelta(days=8),DAY-timedelta(days=8),now=run['now'])
+    obj=json.loads(shared.export(store,network,run['now']))
+    keys={r['key'] for r in obj['entries'] if r['key'].startswith(RANGE_CACHE)}
+    assert keys=={f'{RANGE_CACHE}{DAY-timedelta(days=13)}:{DAY}',
+                  *(f'{RANGE_CACHE}{DAY+timedelta(days=i)}:{DAY+timedelta(days=i)}' for i in (2,3))}
+
+
+def test_shared_srg_catalogue_timeout_cannot_start_work_after_deadline(provider,monkeypatch):
+    from scripts import refresh_entsog_shared_cache as collector
+    network,store,_=provider
+    tick=[0];real=collector.load_catalog
+    def catalogue(*args,**kw):
+        value=real(*args,**kw);tick[0]=151
+        return value
+    monkeypatch.setattr(collector,'load_catalog',catalogue)
+    monkeypatch.setattr(collector,'load_group',lambda *a,**kw:pytest.fail('No request after deadline'))
+    report=collector.collect(store,network,NOW,clock=lambda:NOW,pause=lambda _:None,elapsed=lambda:tick[0])
+    assert len(report)==2 and all(r['source']=='srg' and r['outcome']=='received' for r in report)

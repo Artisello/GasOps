@@ -1,6 +1,6 @@
 """Portable public ENTSOG cache: reuse native validators and SQLite keys.
 
-Only the Italian OPD catalogue and bounded map bulk responses can be shared.
+Only the Italian OPD catalogue, map bulk and bounded SRG responses can be shared.
 No operational journal, credentials, session state or private observations.
 """
 from datetime import date,timedelta
@@ -9,6 +9,7 @@ import json
 
 from .data import ROOT
 from .entsog_bulk import groups,prefix,parse as parse_bulk,MAX_BYTES as PAGE_BYTES,INDICATOR_PREFIX
+from .entsog import RANGE_CACHE,_window_parser
 from .freshness import timestamp
 from .gas_calendar import closed_gas_day
 from .italian_network_sources import parse_catalog
@@ -22,6 +23,7 @@ CACHE_KEY="entsog-shared-cache-v1"
 JOURNAL="entsog-shared-cache-status-v1"
 CATALOG="italian-map-opd-v1"
 MAX_BYTES=4_000_000
+MAX_ENTRIES=12
 TTL=timedelta(hours=1)
 
 
@@ -30,8 +32,19 @@ def _scopes(network):
             for group in groups(network) for detailed in (False,True)}
 
 
+def _srg_window(key,now):
+    first,last=map(date.fromisoformat,key[len(RANGE_CACHE):].split(":"))
+    closed=closed_gas_day(now)
+    if not closed-timedelta(days=89)<=first<=last<=closed or (last-first).days>=14:
+        raise ValueError("Periodo SRG condiviso non valido")
+    return first,last
+
+
 def _validate(key,raw,at,network,now,catalog):
     if key==CATALOG:return parse_catalog(raw,at,cached=True)
+    if key.startswith(RANGE_CACHE):
+        first,last=_srg_window(key,now)
+        return _window_parser(first,last,None)(raw,at,cached=True)
     from .operational_acquisition import _verified
     for start,(group,detailed) in _scopes(network).items():
         if not key.startswith(start):continue
@@ -51,7 +64,7 @@ def parse(text,network,now):
     obj=json.loads(text)
     if (not isinstance(obj,dict) or set(obj)!={"schema_version","generated_at","entries"}
             or type(obj["schema_version"]) is not int or obj["schema_version"]!=1
-            or not isinstance(obj["entries"],list) or not 2<=len(obj["entries"])<=9):
+            or not isinstance(obj["entries"],list) or not 2<=len(obj["entries"])<=MAX_ENTRIES):
         raise ValueError("Schema cache condivisa non valido")
     generated=timestamp(obj["generated_at"])
     if generated is None or generated>now:raise ValueError("Data cache condivisa non valida")
@@ -78,10 +91,25 @@ def export(store,network,now):
     items.append({"key":CATALOG,"acquired_at":catalog[0],"payload":catalog[1]})
     for start in _scopes(network):
         # Two recent gas days plus the wider historical flow copy. Keep
-        # the latest detail edition so the portable v1 bundle still has <=9 entries.
+        # the latest detail edition, within the existing byte budget.
         for key,at,size in store.cached_entries(start,limit=1 if start.startswith(INDICATOR_PREFIX) else 3):
             raw=store.cached_bounded(key,max_bytes=PAGE_BYTES,fetched_at=at)
             if raw is not None:items.append({"key":key,"acquired_at":at,"payload":raw[1]})
+    # Two recent days and an optional historical window. Monthly/forecast
+    # payloads and private state are excluded; keep the native SRG source key.
+    candidates=[]
+    for key,at,size in store.cached_entries(RANGE_CACHE,limit=24):
+        try:first,last=_srg_window(key,now)
+        except (ValueError,TypeError):continue
+        candidates.append((last,at,first,key))
+    retained={True:0,False:0}
+    for last,at,first,key in sorted(candidates,reverse=True):
+        daily=first==last
+        if retained[daily]>=(2 if daily else 1):continue
+        raw=store.cached_bounded(key,max_bytes=PAGE_BYTES,fetched_at=at)
+        if raw is not None:
+            items.append({"key":key,"acquired_at":at,"payload":raw[1]})
+            retained[daily]+=1
     if len(items)<2:raise ValueError("Nessun dato ENTSOG condivisibile")
     generated=max(timestamp(item["acquired_at"]) for item in items)
     body=json.dumps({"schema_version":1,"generated_at":generated.isoformat(),
@@ -103,6 +131,8 @@ def install(store,text,network,now,*,source):
                     before=_validate(key,old[1],previous,network,now,catalog)
                     after=_validate(key,raw,timestamp(at),network,now,catalog)
                     def cells(result,*,numeric):
+                        if key.startswith(RANGE_CACHE):
+                            return {cell for cell,value in result.values.items() if not numeric or value is not None}
                         return {(s.point_direction,r.indicator,r.period_from,r.period_to)
                                 for s in result["snapshots"] for r in s.records if not numeric or r.value is not None}
                     if not cells(before,numeric=True)<=cells(after,numeric=False):continue
