@@ -706,9 +706,10 @@ def interrupted(saved):
 
 class _BackgroundRefresh:
     """One public-source coordinator per shared database in this process."""
-    def __init__(self,store,api_key,weather):
+    def __init__(self,store,api_key,weather,bootstrap=False):
         self.store=store
         self.options=(api_key,weather)
+        self.bootstrap=bootstrap
         self.stop=Event()
         self.thread=Thread(target=self._run,name="gasops-public-cache",daemon=True)
 
@@ -721,6 +722,9 @@ class _BackgroundRefresh:
                 if network is None:network=load_network_assets()
                 api_key,weather=self.options
                 now=utc_now()
+                if self.bootstrap:
+                    from .entsog_shared_cache import sync
+                    sync(self.store,network,now=now)
                 job=schedule(self.store,network,now,api_key=api_key,
                     events=True,event_day=briefing_gas_day(now),include_current_iip=True,
                     monthly=True,secondary=True,weather=weather,
@@ -737,16 +741,21 @@ def background_active(store):
     return worker is not None and worker.thread.is_alive()
 
 
-def start_background(store,*,api_key=None,weather=False):
+def start_background(store,*,api_key=None,weather=False,bootstrap=False):
     """Start once, reuse existing jobs, and keep TTL/backoff in the shared journal."""
     if not network_allowed():return None
     key=store.path.resolve()
     with _BACKGROUND_LOCK:
         worker=_BACKGROUND.get(key)
         if worker is None or not worker.thread.is_alive():
-            worker=_BackgroundRefresh(store,api_key,weather)
+            if bootstrap:
+                from .entsog_shared_cache import bundled
+                from .italian_network import load_network_assets
+                bundled(store,load_network_assets(),utc_now())
+            worker=_BackgroundRefresh(store,api_key,weather,bootstrap)
             _BACKGROUND[key]=worker
             worker.thread.start()
         else:
             worker.options=(api_key,weather)
+            worker.bootstrap|=bootstrap
         return worker
