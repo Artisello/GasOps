@@ -1,6 +1,7 @@
 """Market calculation: causal direct paths, exposure and derived-cache identity."""
 from datetime import datetime,timezone
 from pathlib import Path
+import json
 import numpy as np
 import pandas as pd
 import pytest
@@ -120,4 +121,28 @@ def test_empty_calculation_stays_unavailable_instead_of_marking_ready(monkeypatc
     assert any("Previsione non calcolabile" in w.value for w in app.warning)
     assert app.button(key="market_forecast_calculate")
     assert "market_forecast_ready_v1" not in app.session_state
+    session.preview.clear()
+
+
+def test_calculate_button_renders_real_ridge_path_and_reuses_it(monkeypatch,tmp_path):
+    monkeypatch.setenv("GASOPS_STATE_DIR",str(tmp_path))
+    monkeypatch.setattr(session,"_configuration",lambda:None)
+    calls=[]
+    def fit(series,grain,model):
+        calls.append(model)
+        return f.forecast(series,grain,model)
+    monkeypatch.setattr(agents,"forecast",fit)
+    session.preview.clear()
+    app=AppTest.from_string("from gasops_app.dashboard import market\nmarket()",default_timeout=20)
+    app.session_state["selected_source"]=session.DEMO
+    app.run()
+    app.selectbox(key="market_model").set_value(f.AUTOREGRESSIVE).run()
+    assert not app.exception and not calls
+    app.button(key="market_forecast_calculate").click().run()
+    assert not app.exception and calls==[f.AUTOREGRESSIVE]
+    figure=json.loads(app.get("plotly_chart")[0].proto.spec)
+    projected=next(trace for trace in figure["data"] if trace.get("name")=="Consumi previsti")
+    assert len(projected["x"])==14
+    app.run()
+    assert not app.exception and calls==[f.AUTOREGRESSIVE]
     session.preview.clear()
