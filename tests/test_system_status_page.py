@@ -59,7 +59,7 @@ def test_finding_opens_verified_point_with_same_day_and_preserves_evidence(offli
     app.session_state["unrelated_evidence"] = {"sha":"keep"}
     app.run()
     app.button(key="system_attention_"+finding.id).click().run()
-    assert not app.exception and app.radio(key="operational_platform").value == "MAP"
+    assert not app.exception and app.selectbox(key="operational_platform").value == "MAP"
     assert app.selectbox(key="net_infrastructure").value == finding.infrastructure_id
     assert app.date_input(key="net_period").value == (status.gas_day, status.gas_day)
     assert app.session_state["unrelated_evidence"] == {"sha":"keep"}

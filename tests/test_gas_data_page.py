@@ -110,7 +110,7 @@ def test_map_drilldown_enters_explorer_with_same_point_and_period(offline,monkey
     app.session_state[network_page.SELECTED]="it-lng-piombino"
     app.run()
     app.button(key="net_data_explorer_overview").click().run()
-    assert not app.exception and app.radio(key="operational_platform").value=="EXPLORER"
+    assert not app.exception and app.selectbox(key="operational_platform").value=="EXPLORER"
     assert "Piombino" in app.selectbox(key="gas_explorer_entity").options[app.selectbox(key="gas_explorer_entity").index]
     assert app.date_input(key="gas_explorer_period").value==(date(2026,11,14),date(2026,11,20))
     assert app.session_state[network_page.SELECTED]=="it-lng-piombino"

@@ -69,7 +69,7 @@ def test_explore_opens_the_same_pipeline_and_clears_only_conflicting_filters(mon
     app.run()
     app.button(key="net_overview_open").click().run()
     assert not app.exception
-    assert app.radio(key="operational_platform").value == "MAP"
+    assert app.selectbox(key="operational_platform").value == "MAP"
     assert app.selectbox(key="net_infrastructure").value == "INET_PL_5"
     assert "pipeline" in app.multiselect(key="net_layers").value
     assert app.multiselect(key="net_regions").value == []
