@@ -39,7 +39,7 @@ def plan(state,now,*,force=False):
 
 def acquire(client,secret,work,*,clock=utc_now,reuse=True):
     """Reuse token within this batch; never return secrets or raw errors."""
-    records={};items={};service_records={}
+    records={};items={};service_records={};civil_capture=None
     with terna_power.token_batch():
         blocked=False
         for kind in work:
@@ -56,8 +56,15 @@ def acquire(client,secret,work,*,clock=utc_now,reuse=True):
                     partial=bool(item.get("warning")) or any(x.get("outcome")!="acquired" for x in diagnostics.values())
                 else:
                     day=now.astimezone(ROME).date()
+                    # Preserve usable civil grids from these same responses,
+                    # even when the 06–06 gas-day window cannot be validated.
+                    # They remain session-only and never enter model inputs.
+                    previews={"load":{},"wind":{}}
+                    civil_capture={"first":day,"last":day+timedelta(days=1),
+                                   "checked_at":now,"records":diagnostics,"previews":previews}
                     item,notes=terna_forward.acquire(client,secret,day,day+timedelta(days=1),
-                                                     now=now,clock=clock,service_records=diagnostics)
+                                                     now=now,clock=clock,service_records=diagnostics,
+                                                     civil_preview=previews["load"],wind_preview=previews["wind"])
                     partial=bool(notes)
                 items[kind]=item
                 row["outcome"]="partial" if partial else "acquired"
@@ -66,6 +73,9 @@ def acquire(client,secret,work,*,clock=utc_now,reuse=True):
                 diagnostics=getattr(error,"diagnostics",{}) or {}
             if kind=="forward" and diagnostics:
                 row["service_diagnostics"]=diagnostics
+                if civil_capture and any(p.get("rows") for p in civil_capture["previews"].values()):
+                    row["civil_preview_available"]=True
+                    if row["outcome"]=="failed":row["outcome"]="partial"
             for service,d in diagnostics.items():
                 if kind=="power" and queried:service_records[service]=d
                 if d.get("outcome")=="failed":
@@ -82,7 +92,7 @@ def acquire(client,secret,work,*,clock=utc_now,reuse=True):
     from .terna_history import sync_private
     history,history_status=sync_private(client,secret,clock(),items.get("power"))
     return {"items":items,"attempts":records,"services":service_records,
-            "history":history,"history_status":history_status}
+            "history":history,"history_status":history_status,"civil_capture":civil_capture}
 
 
 def _run(client,secret,work,reuse=True):
@@ -157,6 +167,11 @@ def apply(state,result,now):
     elif "history_status" in result:
         state["terna_history_status_v1"]=result["history_status"]
     state[ATTEMPTS]={**state.get(ATTEMPTS,{}),**result["attempts"]}
+    if capture:=result.get("civil_capture"):
+        from . import terna_civil_availability as civil
+        if timedelta(0)<=now-capture["checked_at"]<=civil.TTL:
+            civil.remember(state,capture["first"],capture["last"],capture["checked_at"],
+                           capture["records"],capture["previews"],now=now)
     if result["services"]:
         state[terna_power.POWER_DIAGNOSTICS]=result["services"]
     power=result["items"].get("power")
