@@ -19,7 +19,7 @@ def trace(fit,cutoff):
             for p in fit.horizon_backtest if p.train_end<cutoff]
 
 
-@pytest.mark.parametrize("model",["Seasonal naive","Seasonal regression","Bayesian seasonal"])
+@pytest.mark.parametrize("model",["Seasonal naive","Seasonal regression","Bayesian seasonal","Ridge autoregressive"])
 def test_future_values_do_not_change_prefix_predictions(model):
     s=series()
     altered=s.copy();altered.iloc[-20:]+=500

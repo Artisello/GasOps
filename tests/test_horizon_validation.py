@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from gasops_app.forecast import forecast, Forecast, HorizonBacktestPoint
+from gasops_app.forecast import forecast, Forecast, HorizonBacktestPoint, MODELS
 from gasops_app.horizon_validation import audit, HORIZONS, HOLDOUT
 from gasops_app import econometrics
 
@@ -27,7 +27,7 @@ def test_baseline_fixed_calendar_and_no_extra_runtime_trace(grain):
     assert [(p.period,p.train_end,p.actual,p.estimate) for p in trace]==[
         (p.period,p.train_end,p.actual,p.estimate) for p in fit.backtest]
     result=audit(s,grain,{fit.model:fit})
-    assert len(result["rows"])==20 and not result["prospective_verified"] and not result["model_promotion"]
+    assert len(result["rows"])==len(MODELS)*len(HORIZONS[grain]) and not result["prospective_verified"] and not result["model_promotion"]
     for row in result["rows"]:
         assert row["expected"]==HOLDOUT[grain]-row["horizon"]+1
         assert row["actual_available"]==row["expected"]

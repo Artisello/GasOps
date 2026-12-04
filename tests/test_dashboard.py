@@ -940,7 +940,7 @@ def test_srg_chart_explicitly_names_gas_withdrawals():
     forecast=Forecast(model="Seasonal naive",points=[ForecastPoint(period="2026-11-18",estimate=105)])
     fig=demand_chart(frame,forecast,"daily",srg=True)
     names=[trace.name for trace in fig.data]
-    assert "Prelievi SRG osservati" in names and "Prelievi SRG previsti" in names
+    assert "Prelievi SRG osservati" in names and "Riferimento stagionale · prelievi SRG" in names
     assert "Consumi osservati" not in names
 
 

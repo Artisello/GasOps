@@ -9,7 +9,7 @@ import streamlit as st
 
 from .agents import MarketContext
 from .data import FIELDS, ROME, period_text
-from .forecast import AUTOMATIC, MODELS
+from .forecast import AUTOMATIC, MODELS, engine_revision
 from .italiano import GRAVITA, MODALITA, MODELLI, data_it, numero
 from .models import AGENT_LABELS, Agent, Kind, Provider
 from .session import analysis_label, briefing_run, launch, preview_market, source_filters, market_scope, PUBLIC, DAILY
@@ -175,6 +175,9 @@ def _charts(context: MarketContext, horizon: int, page: str, height: int = 330, 
             model = MODELLI[projection.model]
             note = (" · selezione adattiva" if projection.selection_validation.get("status")=="evaluated" else " · riferimento di ripiego") if context.model == AUTOMATIC else ""
             st.caption(f"{model}{note} · orizzonte di {horizon_text}")
+            if projection.model=="Seasonal naive":
+                from .predictive_validation import decision_label
+                st.caption(decision_label(projection.selection_validation) or "Riferimento stagionale scelto: replica i periodi omologhi disponibili.")
             if context.facts.get("period") and origin.grain=="daily":
                 lead=(pd.Timestamp(projection.points[0].period)-pd.Timestamp(context.facts["period"])).days
                 st.caption(f"Prima stima a {lead} giorni dall’ultima osservazione ({context.facts['label']}).")
@@ -644,6 +647,7 @@ def _market_headlines(context: MarketContext, *, compact=False, include_forecast
     comparison=("Ultimi 7 giorni vs 7 precedenti" if origin.grain=="daily" else "Rispetto al mese precedente")
     stale=origin.refresh_failed or any(f.id=="stale" for f in context.inspection.findings)
     next_label="Stima da dati non recenti" if stale else "Stima successiva" if origin.archive or origin.kind==Kind.SYNTHETIC else "Consumo previsto"
+    if point and context.projection.model=="Seasonal naive":next_label="Riferimento stagionale"
     cards=[
         (label,facts.get("demand_gwh"),unit,facts.get("label","Dato non disponibile"),1,"teal"),
         ("Variazione dei consumi",facts.get("demand_gwh_change_pct"),"%",comparison,1,"")
@@ -749,7 +753,7 @@ def market() -> None:
     st.caption("Fonte: "+origin.name+" · "+("mensile" if origin.grain=="monthly" else "giornaliera"))
     section=picker("Analisi",["Consumi e previsioni","Composizione e prezzi","Meteo","Modelli e dati"],key="market_section",
                    labels={"Consumi e previsioni":"Andamento","Composizione e prezzi":"Consumi e prezzi","Modelli e dati":"Dati e metodo"})
-    signature=(context.bundle.fingerprint,origin.model_dump_json(),selection.model,context.as_of.astimezone(ROME).date().isoformat())
+    signature=(context.bundle.fingerprint,origin.model_dump_json(),selection.model,context.as_of.astimezone(ROME).date().isoformat(),engine_revision())
     forecast_ready=st.session_state.get("market_forecast_ready_v1")==signature
     if section=="Consumi e previsioni" and not forecast_ready:
         action_slot=st.empty()
@@ -758,9 +762,12 @@ def market() -> None:
             if action.button("Calcola previsione",key="market_forecast_calculate",type="primary",icon=":material/auto_graph:",width="stretch",
                              disabled=not context.inspection.usable["demand_gwh"].notna().any()):
                 with st.spinner("Calcolo della previsione…"):
-                    _=context.projection
-                st.session_state["market_forecast_ready_v1"]=signature
-                forecast_ready=True
+                    projection=context.projection
+                if projection.points:
+                    st.session_state["market_forecast_ready_v1"]=signature
+                    forecast_ready=True
+                else:
+                    st.warning("Previsione non calcolabile con lo storico utilizzabile. Controlla copertura e modello in Dati e metodo.")
             note.caption("Prima i consumi osservati. Calcola una stima con il modello scelto quando ti serve.")
         if forecast_ready:
             action_slot.empty()
@@ -777,6 +784,8 @@ def market() -> None:
                 if p.lower_80 is not None and p.upper_80 is not None:
                     st.caption("Intervallo stimato (80%) per "+period_text(pd.Timestamp(p.period),origin.grain)+
                                ": "+numero(p.lower_80)+" – "+numero(p.upper_80)+" GWh.")
+                if selection.model==AUTOMATIC:
+                    st.caption("Selezione su errori storici a un passo; accuratezza dei passi successivi da verificare.")
             info("Come leggere il grafico","Linea continua: consumi osservati. Dopo il calcolo, il tratteggio mostra la stima e la fascia la sua incertezza.",
                  "La previsione parte dall’ultimo periodo utilizzabile, non necessariamente da oggi. GWh misura energia.")
     elif section=="Composizione e prezzi":
