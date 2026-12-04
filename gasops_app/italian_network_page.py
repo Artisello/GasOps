@@ -213,18 +213,26 @@ def _mode_selector(layout):
     key = "net_reading_"+layout
     st.session_state[key] = current
     with st.container(key="net_mode_"+layout):
+        if layout=="full":
+            st.radio("Lettura della mappa",READING_MODES,key=key,horizontal=True,label_visibility="collapsed",
+                     format_func=MODE_LABELS.__getitem__,on_change=_reading_selection,args=(key,))
+            return current
         controls,help_col = st.columns([5,1.35],gap="small",vertical_alignment="center")
         with controls:
             st.radio("Lettura della mappa",READING_MODES,key=key,horizontal=True,label_visibility="collapsed",
                      format_func=MODE_LABELS.__getitem__,on_change=_reading_selection,args=(key,))
         with help_col, st.popover("Info",icon=":material/info:",width="stretch"):
-            st.markdown("**Come leggere la mappa**")
-            for mode in READING_MODES:
-                st.caption(MODE_LABELS[mode]+" · "+MODE_HINTS[mode])
-            st.caption("Seleziona un punto sulla mappa o cercalo per nome. Le frecce indicano le direzioni censite o la direzione del valore mostrato, non necessariamente un flusso in corso.")
-            st.caption("Giorno gas: dalle 06:00 alle 06:00 successive (ora italiana). GWh/d: gigawattora di energia al giorno. N/D: dato non disponibile, non zero.")
-            st.caption("D−1: giorno precedente. GNL: gas naturale liquefatto. I gasdotti mostrano collegamenti storici schematici, non flussi misurati.")
+            _reading_help()
     return current
+
+
+def _reading_help():
+    st.markdown("**Come leggere la mappa**")
+    for mode in READING_MODES:
+        st.caption(MODE_LABELS[mode]+" · "+MODE_HINTS[mode])
+    st.caption("Seleziona un punto sulla mappa o cercalo per nome. Le frecce indicano le direzioni censite o la direzione del valore mostrato, non necessariamente un flusso in corso.")
+    st.caption("Giorno gas: dalle 06:00 alle 06:00 successive (ora italiana). GWh/d: gigawattora di energia al giorno. N/D: dato non disponibile, non zero.")
+    st.caption("D−1: giorno precedente. GNL: gas naturale liquefatto. I gasdotti mostrano collegamenti storici schematici, non flussi misurati.")
 
 
 def _initialize_layers():
@@ -1126,22 +1134,23 @@ def panel(mode="full"):
         _source_controls(connections,gie=bool(api_key))
     period = period_col.date_input("Periodo · giorni gas", value=(default_last-timedelta(days=6),default_last),
         min_value=date(2000,1,1), max_value=completed, key="net_period", format="DD/MM/YYYY")
-    with actions:
-        refresh_col, reset_col = st.columns(2)
+    with actions, st.container(key="network_actions"):
+        refresh_col, filter_col, reset_col = st.columns(3,gap="small")
         refresh_clicked = refresh_col.button("Aggiorna", icon=":material/refresh:", key="net_refresh", width="stretch",
             disabled=archive,help="Aggiorna tutti i punti e le direzioni verificati per il periodo selezionato.")
         reset_col.button("Reset filtri", on_click=reset_filters, key="net_reset", width="stretch")
     reading = _mode_selector("full")
-    layer_col, event_col, filter_col = st.columns([5,1,1], vertical_alignment="bottom")
-    layer_col.multiselect("Livelli", list(CATEGORIES), default=list(CATEGORIES),
-        format_func=CATEGORIES.__getitem__, key="net_layers", placeholder="Scegli i livelli")
-    show_events = event_col.toggle("Interruzioni", key="net_events", help="Avvisi associati con codici verificati; uno zero pubblicato non è un’interruzione.")
     with filter_col.popover("Filtri", width="stretch"):
+        st.multiselect("Livelli", list(CATEGORIES), default=list(CATEGORIES),
+            format_func=CATEGORIES.__getitem__, key="net_layers", placeholder="Scegli i livelli")
+        show_events = st.toggle("Interruzioni", key="net_events", help="Avvisi associati con codici verificati; uno zero pubblicato non è un’interruzione.")
         st.multiselect("Operatore", sorted({i.operator or "Non indicato" for i in network.infrastructure}), key="net_operators")
         st.multiselect("Regione", sorted({r for i in network.infrastructure for r in i.regions}), key="net_regions")
         st.multiselect("Stato", sorted({i.status for i in network.infrastructure}), key="net_statuses")
         show_labels = st.toggle("Nomi sulla mappa", value=True, key="net_labels")
         st.checkbox("Solo con avvisi associati", key="net_only_events", disabled=not show_events)
+        with st.expander("Come leggere la mappa"):
+            _reading_help()
     if len(period) != 2 or not 0 <= (period[1]-period[0]).days < 31:
         st.info("Seleziona un periodo da 1 a 31 giorni gas conclusi.")
         return
@@ -1183,9 +1192,8 @@ def panel(mode="full"):
     options = [i.id for i in sorted(choices,key=lambda i:(i.category!="entry",i.name))]
     st.session_state["net_infrastructure"] = identifier
     st.session_state["net_direction"] = direction
-    summary = st.container(key="network_summary")
     with st.container(key="network_explorer"):
-        map_col, detail = st.columns([1,1], gap="small")
+        map_col, detail = st.columns([1.2,1], gap="medium")
     detail_content = detail.container(key="network_detail", border=True)
     with detail_content:
         identifier = st.selectbox("Infrastruttura", options, format_func=lambda k:search_labels[k], key="net_infrastructure",
@@ -1204,17 +1212,6 @@ def panel(mode="full"):
     with data_status.container():
         st.caption(f"{status['status']} · ENTSOG · giorno gas {data_it(last)}"+
                    (f" · copia più vecchia {_age(status['age'])}" if status["age"] is not None else ""))
-    with summary:
-        items = [("Infrastrutture",metrics["mapped"],"", "Nei livelli selezionati",0)]
-        if metrics["mapped_points"]:
-            items.append(("Punti con dati",metrics["valid_points"],"",f"Su {metrics['mapped_points']} punti ENTSOG",0))
-        if metrics["entry_flow_gwh_d"] is not None:
-            items.append(("Ingressi di frontiera",metrics["entry_flow_gwh_d"],"GWh/d",f"{metrics['valid_entry_points']}/{metrics['mapped_entry_points']} ingressi coperti",1))
-        if metrics["utilization_pct"] is not None:
-            items.append(("Utilizzo capacità",metrics["utilization_pct"],"%",f"{metrics['comparable_points']} ingressi confrontabili",1))
-        kpi_grid(items)
-        if metrics["mapped_points"]:
-            st.caption(f"Giorno gas: {data_it(last)} · flussi aggregati dei soli ingressi di frontiera; GNL separato.")
     with map_col:
         flow_lens = _flow_lens("full",reading)
         render_map(network,boundary,displayed,identifier,mode="full",observations=observations,day=last,
@@ -1224,9 +1221,7 @@ def panel(mode="full"):
         if reading=="FLOW":
             _flow_coverage(displayed,intelligence,flow_lens)
         st.caption(f"{len(displayed)} elementi in questa lettura · {len(visible)} nel perimetro dei filtri. I gasdotti restano contesto geografico.")
-        st.caption("Collegamenti schematici SciGRID 2021: non tracciati certificati né flussi sui gasdotti. Posizioni storiche indicative, salvo fonte del gestore.")
-        st.caption("© SciGRID_gas / DLR-VE · CC BY 4.0 · INET_Raw 1.4 · confini Natural Earth, pubblico dominio")
-        st.caption("Offshore: Global Gas Infrastructure Tracker, Global Energy Monitor · routes 7c8c404 (19/11/2026) · CC BY 4.0 · estratto approssimativo, non certificato")
+        st.caption("Geometrie indicative · SciGRID / Global Energy Monitor · CC BY 4.0 · dettagli in Copertura e fonti.")
         if not options:
             st.info("Nessuna infrastruttura nei filtri. Modifica i livelli o usa Reset filtri.")
         if "production" in st.session_state.net_layers:
@@ -1240,6 +1235,9 @@ def panel(mode="full"):
             _empty_selection(reading)
     _node_catalog_audit(network,saved,store,archive)
     with st.expander("Copertura e fonti"):
+        st.caption("Collegamenti schematici SciGRID 2021: non tracciati certificati né flussi sui gasdotti. Posizioni storiche indicative, salvo fonte del gestore.")
+        st.caption("© SciGRID_gas / DLR-VE · CC BY 4.0 · INET_Raw 1.4 · confini Natural Earth, pubblico dominio")
+        st.caption("Offshore: Global Gas Infrastructure Tracker, Global Energy Monitor · routes 7c8c404 (19/11/2026) · CC BY 4.0 · estratto approssimativo, non certificato")
         _source_status(status,last)
         st.dataframe([{"Livello":CATEGORIES[c],"Mappate":metrics["categories"][c]} for c in CATEGORIES],hide_index=True)
         relevant = [s for s in snapshots if s.first <= last and s.last >= first
@@ -1264,9 +1262,3 @@ def panel(mode="full"):
         st.link_button("SciGRID · dataset e licenza", "https://zenodo.org/records/4750979")
         st.download_button("Esporta selezione e provenienza",export(network,visible,observations,events,first,last),
                            "igor-rete-italiana.json","application/json",key="net_export")
-    national = state.get("AGSI+_IT", {}).get("result")
-    if national and not national["frame"].empty:
-        latest = national["frame"].iloc[-1]
-        st.caption(f"Contesto nazionale GIE AGSI+ · {data_it(latest.gas_day)} · {numero(latest.stock_twh,2)} TWh · {numero(latest.fill_pct,1)}% · indipendente dai filtri geografici")
-        failed = national["failed"] or state.get("AGSI+_IT",{}).get("error")
-        st.caption("Acquisito "+local_time(national["acquired"])+(" · ultima cache, aggiornamento non riuscito" if failed else ""))

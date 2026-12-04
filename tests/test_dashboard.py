@@ -90,7 +90,7 @@ def test_operational_sources_visible_when_entsog_unavailable(monkeypatch,tmp_pat
     assert any("Security of supply" in el.value for el in app.markdown)
     sources=AppTest.from_string("from gasops_app.operational_sources_page import operational_context\noperational_context()",default_timeout=30).run()
     assert not sources.exception
-    assert sources.radio(key="operational_platform").value=="AGSI+"
+    assert sources.selectbox(key="operational_platform").value=="AGSI+"
 
 
 def test_agsi_is_default_and_loads_independently(monkeypatch,tmp_path):
@@ -122,8 +122,11 @@ def test_agsi_is_default_and_loads_independently(monkeypatch,tmp_path):
     monkeypatch.setattr(op,"load_agsi",fake)
     app=AppTest.from_string("from gasops_app.operational_sources_page import operational_context\noperational_context()",default_timeout=30).run()
     assert not app.exception and calls==["IT"]
-    assert app.radio(key="operational_platform").value=="AGSI+"
-    assert any("Giacenza" in e.proto.body for e in app.get("html"))
+    assert app.selectbox(key="operational_platform").value=="AGSI+"
+    assert app.title[0].value=="Rete e forniture"
+    assert app.selectbox(key="AGSI+_IT_chart").value=="stock_twh"
+    assert len(app.get("plotly_chart"))==1
+    assert not any("gas-kpi-grid" in e.proto.body for e in app.get("html"))
     assert any("Gas Infrastructure Europe" in el.value for el in app.markdown)
     app.run()
     assert calls==["IT"] and not app.exception
@@ -131,6 +134,20 @@ def test_agsi_is_default_and_loads_independently(monkeypatch,tmp_path):
     assert calls==["IT"] and not app.exception
     app.button(key="AGSI+_EU_load").click().run()
     assert calls==["IT","EU"] and not app.exception
+
+
+def test_supply_section_selector_preserves_deep_links_and_loads_only_the_selected_view(monkeypatch):
+    from gasops_app import operational_sources_page as op,italian_network_page,gas_data_page
+    calls=[]
+    monkeypatch.setattr(italian_network_page,"panel",lambda:calls.append("MAP"))
+    monkeypatch.setattr(gas_data_page,"panel",lambda:calls.append("EXPLORER"))
+    monkeypatch.setattr(op,"configured_key",lambda:__import__("pytest").fail("Unselected source configuration"))
+    app=AppTest.from_string("from gasops_app.operational_sources_page import operational_context\noperational_context()")
+    app.session_state["operational_platform"]="MAP"
+    app.run()
+    assert not app.exception and app.title[0].value=="Rete e forniture" and calls==["MAP"]
+    app.selectbox(key="operational_platform").set_value("EXPLORER").run()
+    assert not app.exception and calls==["MAP","EXPLORER"]
 
 
 def test_entsog_notice_does_not_hide_other_warnings():

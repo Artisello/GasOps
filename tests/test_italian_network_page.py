@@ -208,10 +208,26 @@ def test_gie_facility_and_national_context_remain_separate_and_units_explicit(mo
     app.run()
     assert not app.exception
     assert any("singolo impianto" in m.value for m in app.markdown)
-    assert any("indipendente dai filtri" in c.value for c in app.caption)
+    assert not any("Contesto nazionale GIE" in c.value for c in app.caption)
+    assert app.session_state["AGSI+_IT"]["result"]["frame"].iloc[-1].stock_twh==123.4
     app.selectbox(key="net_infrastructure").set_value("INET_BP_65").run()
     assert not app.exception and not any("singolo impianto" in m.value for m in app.markdown)
-    assert any("123,40 TWh" in c.value for c in app.caption)
+    assert not any("123,40 TWh" in c.value for c in app.caption)
+
+
+def test_full_explorer_keeps_point_details_and_provenance_without_overview_kpis(monkeypatch):
+    offline(monkeypatch)
+    app=AppTest.from_string(SCRIPT,default_timeout=30)
+    app.session_state[page.ARCHIVE_KEY]=True
+    app.run()
+    assert not app.exception and len(app.get("deck_gl_json_chart"))==1
+    assert app.selectbox(key="net_infrastructure").value=="INET_BP_65"
+    assert any(metric.label=="Flusso fisico" for metric in app.metric)
+    assert not any("Nei livelli selezionati" in h.proto.body or "ingressi confrontabili" in h.proto.body
+                   for h in app.get("html"))
+    assert app.multiselect(key="net_layers").value
+    assert any("CC BY 4.0" in c.value for c in app.caption)
+    assert any(d.proto.label=="Esporta selezione e provenienza" for d in app.get("download_button"))
 
 
 def test_refresh_provider_failures_are_independent_preserve_previous_and_throttle(monkeypatch):

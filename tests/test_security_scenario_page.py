@@ -148,7 +148,7 @@ def test_real_navigation_preserves_selected_entry_and_returns_from_map(offline,m
     app.selectbox(key="sos_entry").set_value(point).run()
     identifier=app.session_state[SELECTED]
     app.button(key="sos_open_map").click().run()
-    assert not app.exception and app.radio(key="operational_platform").value=="MAP"
+    assert not app.exception and app.selectbox(key="operational_platform").value=="MAP"
     assert app.session_state[SELECTED]==identifier and app.session_state["net_direction"]=="entry"
     app.button(key="net_stress_full").click().run()
     assert not app.exception and app.radio(key="scenario_model").value=="Stress Test Italia"

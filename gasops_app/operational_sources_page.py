@@ -28,13 +28,21 @@ def configured_key():
 
 def operational_context():
     """Standalone view; only the selected platform is loaded."""
-    from .workspace import picker
-    title=st.container()
-    key=configured_key()
-    selected=picker("Sezione",["MAP","AGSI+","ALSI","MASE","ENTSOG","IIP","Jarvis","EXPLORER"],key="operational_platform",index=1,
-                    labels={"AGSI+":"Scorte","ALSI":"Terminali GNL","IIP":"Avvisi","Jarvis":"Dati Snam","MASE":"Produzione","ENTSOG":"Scambi di frontiera","MAP":"Mappa della rete","EXPLORER":"Esplora dati"})
-    with title:
-        header({"EXPLORER":"Esplora dati","MAP":"Rete gas italiana","AGSI+":"Scorte di gas","ALSI":"Terminali GNL","MASE":"Produzione nazionale","ENTSOG":"Scambi di frontiera","IIP":"Avvisi di mercato","Jarvis":"Dati della rete Snam"}[selected], "")
+    labels={"AGSI+":"Scorte","ALSI":"Terminali GNL","IIP":"Avvisi","Jarvis":"Pubblicazioni Snam",
+            "MASE":"Produzione","ENTSOG":"Scambi di frontiera","MAP":"Esplora la rete","EXPLORER":"Esplora dati"}
+    descriptions={"MAP":"Cerca un’infrastruttura e consulta dati, storico e avvisi associati.",
+        "AGSI+":"Segui l’evoluzione delle scorte, delle erogazioni e delle iniezioni.",
+        "ALSI":"Esamina immissioni in rete e inventario dei terminali GNL.",
+        "MASE":"Confronta la produzione mensile a terra e offshore.",
+        "ENTSOG":"Esamina flussi e capacità per punto e direzione.",
+        "IIP":"Consulta le pubblicazioni degli operatori e il periodo di validità.",
+        "Jarvis":"Consulta le pubblicazioni Snam importate e le relative versioni.",
+        "EXPLORER":"Interroga le osservazioni disponibili e scarica la selezione."}
+    with st.container(key="supply_header"):
+        title,navigation=st.columns([2,1],vertical_alignment="center")
+        with navigation:
+            selected=st.selectbox("Apri sezione",list(labels),index=0,key="operational_platform",format_func=labels.__getitem__)
+        with title:header("Rete e forniture",descriptions[selected])
     if selected=="EXPLORER":
         from .gas_data_page import panel
         panel()
@@ -43,11 +51,9 @@ def operational_context():
         from .italian_network_page import panel
         panel()
         return
+    key=configured_key()
     if not key and selected in ("ALSI","IIP"):
-        st.info("Accesso GIE non configurato. I controlli HS1 e la sezione Rete Snam restano disponibili.")
-    with st.popover("Info fonti",icon=":material/info:"):
-        st.write("AGSI+: scorte negli stoccaggi. ALSI: gas naturale liquefatto (GNL) nei terminali. IIP: avvisi degli operatori. ENTSOG: scambi ai punti della rete. MASE: produzione nazionale. Jarvis: pubblicazioni Snam importate manualmente.")
-        st.caption("Chiave GIE configurata; verifica al caricamento." if key else "Imposta GASOPS_GIE_API_KEY nei Secrets di Streamlit e riavvia l’app.")
+        st.caption("Aggiornamento GIE non configurato. Puoi consultare i dati già disponibili.")
     if selected=="AGSI+":
         from .gme_market import api_configured as gme_configured
         views = ["Giacenze pubbliche","Bilanciamento HS1"]
@@ -63,7 +69,7 @@ def operational_context():
             panel()
         else:
             if not key:
-                st.info("Accesso GIE non configurato. I controlli HS1 e la sezione Rete Snam restano disponibili.")
+                st.caption("Aggiornamento GIE non configurato. Puoi consultare i dati già disponibili.")
             _inventory_panel(selected,load_agsi,key)
     elif selected=="ALSI":
         _inventory_panel(selected,load_alsi,key)
@@ -216,11 +222,9 @@ def _load_once(state,button,loader,key,*args,primary=False):
 
 def _inventory_panel(platform,loader,key):
     is_storage=platform=="AGSI+"
-    st.subheader("Scorte di gas" if is_storage else "Gas naturale liquefatto (GNL)")
     control,action=st.columns([2,1],vertical_alignment="bottom")
     with control:
         scope=st.selectbox("Area geografica",["IT","EU"],format_func=scope_label,key=platform+"_scope")
-    _credit(platform)
     if scope=="IT":
         from .gas_data import cached_national_inventory
         from .operational_acquisition import journal, schedule
@@ -240,6 +244,8 @@ def _inventory_panel(platform,loader,key):
             result = st.session_state.get(state,{}).get("result")
     else:
         if not key:
+            st.caption("Consulta la fonte ufficiale per i dati europei.")
+            _credit(platform)
             return
         with action:
             result=_load_once(platform+"_"+scope,"Aggiorna dati",loader,key,scope)
@@ -250,6 +256,9 @@ def _inventory_panel(platform,loader,key):
                 st.caption("Nessuna osservazione utilizzabile restituita per il periodo.")
             elif diagnostic.get("failed"):
                 st.caption("Aggiornamento fallito · nessuna copia valida disponibile.")
+            else:
+                st.caption("Nessun dato ancora disponibile in cache per questa area.")
+        _credit(platform)
         return
     if result["scope"]!=scope:
         st.error("La fonte ha restituito un’area diversa da quella selezionata.")
@@ -263,62 +272,35 @@ def _inventory_panel(platform,loader,key):
     age=(utc_now().astimezone(ROME).date()-recent["gas_day"]).days
     state=st.session_state.get(platform+"_"+scope,{})
     diagnostic=result.get("refresh_diagnostic",{})
+    freshness=""
     if result["failed"] or state.get("error"):
-        st.caption("Aggiornamento fallito · ultima copia valida conservata.")
+        freshness="Aggiornamento fallito · ultima copia valida conservata."
     elif result.get("no_observation") or diagnostic.get("outcome")=="no_observation" or (diagnostic.get("outcome")=="partial" and age>1):
-        st.caption("Ultimo giorno non restituito o copertura incompleta · nessun valore imputato.")
+        freshness="Ultimo giorno non restituito o copertura incompleta · nessun valore imputato."
     elif age>2 or age<0:
-        st.caption("Ultima pubblicazione disponibile · data da verificare.")
+        freshness="Ultima pubblicazione disponibile · data da verificare."
     elif utc_now()-result.get("acquired_by_day",{}).get(recent["gas_day"],result["acquired"])>timedelta(hours=24):
-        st.caption("Copia da aggiornare.")
+        freshness="Copia da aggiornare."
     status={"C":"Confermato","E":"Stimato","N":"Assente"}.get(recent["status"],recent["status"])
-    st.markdown("**"+scope_label(scope)+"**")
     st.caption(f"Ultimo dato: {data_it(recent['gas_day'])} · {status} · acquisito {local_time(result.get('acquired_by_day',{}).get(recent['gas_day'],result['acquired']))}"+
-               (" · cache" if result["cached"] else ""))
+               (" · cache" if result["cached"] else "")+(" · "+freshness if freshness else ""))
     if is_storage and frame["review"].any():
         st.warning("Alcuni valori di capacità/riempimento richiedono verifica.")
     def delta(field,unit):
         value=changes.get(field)
         return (numero(value,signed=True)+" "+unit+" rispetto a 7 giorni prima") if value is not None else "Confronto a 7 giorni non disponibile"
     if is_storage:
-        fill=finite(recent["fill_pct"])
-        capacity=finite(recent["capacity_twh"])
-        if fill is not None:
-          with st.container(border=True,key="panel_storage_fill"):
-            st.caption("Riempimento degli stoccaggi")
-            st.markdown("### "+(numero(fill,1)+"%" if fill is not None else "Non disponibile"))
-            if fill is not None and 0<=fill<=100:
-                st.progress(fill/100)
-            elif fill is not None:
-                st.caption("Valore pubblicato fuori dall’intervallo 0–100%; barra non mostrata.")
-            st.caption(delta("fill_pct","punti percentuali"))
-            if capacity is not None:st.caption("Capacità dichiarata: "+numero(capacity,1)+" TWh · riempimento fisico, non disponibilità commerciale.")
-        cards=[
-            ("Giacenza",finite(recent["stock_twh"]),"TWh",delta("stock_twh","TWh"),2,"teal"),
-            ("Gas prelevato",finite(recent["withdrawal_gwh_d"]),"GWh/giorno","Uscita dagli stoccaggi",1,""),
-            ("Gas immagazzinato",finite(recent["injection_gwh_d"]),"GWh/giorno","Ingresso negli stoccaggi",1,"blue"),
-        ]
-        kpi_grid([r for r in cards if r[1] is not None])
         labels={"fill_pct":("Riempimento","%"),"stock_twh":("Giacenza","TWh"),
                 "withdrawal_gwh_d":("Gas prelevato","GWh/giorno"),"injection_gwh_d":("Gas immagazzinato","GWh/giorno")}
-        preferred="fill_pct"
+        preferred="stock_twh"
     else:
-        # Keep liquid volume and energy separate; show only a published unit.
-        stock_field="inventory_1000m3_lng" if finite(recent["inventory_1000m3_lng"]) is not None else "inventory_gwh"
-        stock_unit="migliaia di m³ GNL" if stock_field=="inventory_1000m3_lng" else "GWh"
-        cards=[
-            ("Gas immesso in rete",finite(recent["sendout_gwh_d"]),"GWh/giorno",delta("sendout_gwh_d","GWh/giorno"),1,"teal"),
-            ("Gas liquefatto nei terminali",finite(recent[stock_field]),stock_unit,"Inventario pubblicato",2,""),
-            ("Immissione / riferimento",finite(recent["sendout_reference_pct"]),"%","Rapporto sul riferimento dichiarato",1,"blue"),
-        ]
-        kpi_grid([r for r in cards if r[1] is not None])
         labels={"sendout_gwh_d":("Gas immesso in rete","GWh/giorno"),
                 "inventory_1000m3_lng":("Inventario GNL","migliaia di m³ GNL"),
                 "inventory_gwh":("Inventario GNL","GWh"),
                 "sendout_reference_pct":("Immissione / riferimento","%")}
         preferred="sendout_gwh_d"
     with st.container(border=True,key="panel_supply_history"):
-        st.subheader("Andamento nel tempo")
+        st.subheader("Andamento")
         available=[f for f in labels if frame[f].notna().any()]
         if not available:
             st.caption("Nessuna serie numerica validata; consulta la fonte.")
@@ -328,7 +310,7 @@ def _inventory_panel(platform,loader,key):
             col=st.selectbox("Indicatore",available,index=available.index(preferred) if preferred in available else 0,
                              format_func=lambda f:labels[f][0],key=platform+"_"+scope+"_chart")
         with right:
-            days=st.selectbox("Periodo",[30,90],index=1,format_func=lambda n:f"{n} giorni",key=platform+"_"+scope+"_period")
+            days=st.selectbox("Periodo",[30,90],index=0,format_func=lambda n:f"{n} giorni",key=platform+"_"+scope+"_period")
         chart=chart_window(frame,days)
         label,unit=labels[col]
         st.caption(scope_label(scope)+" · "+unit)
@@ -337,9 +319,12 @@ def _inventory_panel(platform,loader,key):
                  key=platform+"_"+scope+"_trend")
         else:
             st.info("Nessun dato per questo indicatore nel periodo selezionato.")
+        st.caption(delta(col,"punti percentuali" if col in ("fill_pct","sendout_reference_pct") else unit))
         st.caption("Fonte: "+GIE_CREDIT[platform])
-    info("Info indicatori","Il riempimento è quello pubblicato dalla fonte, non una soglia di sicurezza. La giacenza misura energia stoccata.",
-         "Per ALSI il rapporto di immissione è riferito al valore dichiarato dall’operatore; non è una stima della capacità commerciale.")
+    _credit(platform)
+    with st.expander("Come leggere i dati"):
+        st.caption("Il riempimento è quello pubblicato dalla fonte, non una soglia di sicurezza. La giacenza misura energia stoccata; la capacità dichiarata è disponibile nei dati giornalieri.")
+        st.caption("Per ALSI il rapporto di immissione usa il riferimento dichiarato dall’operatore, non la capacità commerciale. Volumi di GNL ed energia restano separati.")
     with st.expander("Dati giornalieri e download"):
         headers={"gas_day":"Giorno gas","status":"Stato","stock_twh":"Giacenza (TWh)","capacity_twh":"Capacità (TWh)",
                  "fill_pct":"Riempimento (%)","withdrawal_gwh_d":"Erogazione (GWh/d)","injection_gwh_d":"Iniezione (GWh/d)",

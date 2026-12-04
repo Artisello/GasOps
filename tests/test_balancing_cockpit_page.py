@@ -119,7 +119,7 @@ def test_real_route_keeps_legacy_controls_and_opens_the_same_map_point(offline,m
     assert not app.exception and app.radio(key="balancing_view").value=="Cockpit"
     point=app.selectbox(key="cockpit_point").value
     app.button(key="cockpit_map").click().run()
-    assert not app.exception and app.radio(key="operational_platform").value=="MAP"
+    assert not app.exception and app.selectbox(key="operational_platform").value=="MAP"
     assert app.session_state["net_direction"]==("exit" if point.endswith("exit") else "entry")
 
 
