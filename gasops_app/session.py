@@ -13,7 +13,7 @@ import streamlit as st
 
 from .agents import Assumptions, MarketContext
 from .data import Bundle, ROOT, ROME, jrc_archive, synthetic
-from .forecast import AUTOMATIC, MODEL_CHOICES, ModelChoice
+from .forecast import AUTOMATIC, MODEL_CHOICES, ModelChoice, engine_revision
 from .italiano import MODALITA, MODELLI
 from .llm import CompatibleReasoner, configuration, fallback_configuration, free_only_readiness
 from .provider_resilience import SynthesisCache, snapshot as provider_snapshot
@@ -469,7 +469,7 @@ def source_filters(page: str, *, lookback: bool = True) -> Selection:
 
 
 @st.cache_resource(show_spinner=False, max_entries=8)
-def preview(fingerprint: str, source_json: str, model: ModelChoice, today: str, _bundle: Bundle) -> MarketContext:
+def preview(fingerprint: str, source_json: str, model: ModelChoice, today: str, _bundle: Bundle, engine_revision: str="") -> MarketContext:
     context = MarketContext(_bundle, model, utc_now())
     # Reading observations never fits models. A caller explicitly requests a
     # projection; cached properties then reuse it on subsequent reruns.
@@ -479,16 +479,17 @@ def preview(fingerprint: str, source_json: str, model: ModelChoice, today: str, 
 
 def preview_market(selection: Selection) -> MarketContext:
     bundle = selection.bundle
+    revision=engine_revision()
     if private_access():
         key=(bundle.fingerprint,bundle.origin.model_dump_json(),selection.model,
-             utc_now().astimezone(ROME).date())
+             utc_now().astimezone(ROME).date(),revision)
         prior=st.session_state.get("private_preview_v1")
         if prior is None or prior[0]!=key:
             prior=(key,MarketContext(bundle,selection.model,utc_now()))
             st.session_state["private_preview_v1"]=prior
         return prior[1]
     return preview(bundle.fingerprint, bundle.origin.model_dump_json(), selection.model,
-                   utc_now().astimezone(ROME).date().isoformat(), bundle)
+                   utc_now().astimezone(ROME).date().isoformat(), bundle,revision)
 
 
 def applicable_run(selection: Selection) -> Run | None:

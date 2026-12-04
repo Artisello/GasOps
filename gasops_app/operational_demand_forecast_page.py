@@ -1,8 +1,7 @@
 """On-demand SRG forecast and diagnostics; acquisition only on explicit request."""
 import json
 import os
-from hashlib import sha256
-from pathlib import Path
+from .forecast import engine_revision
 import streamlit as st
 import plotly.graph_objects as go
 from .operational_demand_forecast import build,cached_bundle,ANNUAL,ADAPTIVE,AUTOREGRESSIVE
@@ -20,13 +19,7 @@ _ENGINE_FILES=("operational_demand_forecast.py","forecast.py","forecast_calendar
 
 
 def _engine_revision(root=None):
-    root=Path(__file__).parent if root is None else Path(root)
-    digest=sha256()
-    for name in _ENGINE_FILES:
-        digest.update(name.encode("utf-8"))
-        digest.update(b"\\0")
-        digest.update(sha256((root/name).read_bytes()).digest())
-    return digest.hexdigest()
+    return engine_revision(files=_ENGINE_FILES,root=root)
 
 
 @st.cache_data(show_spinner=False,max_entries=8)

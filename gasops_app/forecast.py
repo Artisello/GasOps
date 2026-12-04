@@ -9,11 +9,27 @@ from pydantic import BaseModel, Field
 from .forecast_calendar import holidays, exposure, seasonal_reference
 
 BAYESIAN = "Bayesian seasonal"
+AUTOREGRESSIVE = "Ridge autoregressive"
 AUTOMATIC = "Automatic"
-ModelName = Literal["Bayesian seasonal", "Seasonal regression", "Seasonal naive", "ARIMA", "SARIMAX"]
-ModelChoice = Literal["Automatic", "Bayesian seasonal", "Seasonal regression", "Seasonal naive", "ARIMA", "SARIMAX"]
-MODELS: tuple[ModelName, ...] = (BAYESIAN, "Seasonal regression", "Seasonal naive", "ARIMA", "SARIMAX")
+ModelName = Literal["Bayesian seasonal", "Seasonal regression", "Seasonal naive", "ARIMA", "SARIMAX", "Ridge autoregressive"]
+ModelChoice = Literal["Automatic", "Bayesian seasonal", "Seasonal regression", "Seasonal naive", "ARIMA", "SARIMAX", "Ridge autoregressive"]
+MODELS: tuple[ModelName, ...] = (BAYESIAN, "Seasonal regression", "Seasonal naive", "ARIMA", "SARIMAX", AUTOREGRESSIVE)
 MODEL_CHOICES: tuple[ModelChoice, ...] = (AUTOMATIC, *MODELS)
+
+_ENGINE_FILES=("forecast.py","forecast_calendar.py","predictive.py","predictive_validation.py",
+               "bayesian.py","econometrics.py","agents.py","quality.py","data.py","models.py")
+
+
+def engine_revision(*,files=None,root=None):
+    """Version derived calculations by local numerical/validation source content."""
+    from hashlib import sha256
+    from pathlib import Path
+    root=Path(__file__).parent if root is None else Path(root)
+    digest=sha256()
+    for name in _ENGINE_FILES if files is None else files:
+        digest.update(name.encode("utf-8"));digest.update(b"\0")
+        digest.update(sha256((root/name).read_bytes()).digest())
+    return digest.hexdigest()
 
 
 class ForecastPoint(BaseModel):
@@ -123,9 +139,67 @@ def _baseline(train: pd.Series, future: pd.DatetimeIndex, daily: bool, model: Mo
     return fitted.predict(_features(future, daily)).clip(min=0)*exposure(future,daily)
 
 
+def direct_ridge_path(train,dates,*,daily=True,input_periods=7,minimum_paths=120):
+    """Shared SRG/market direct Ridge; every fitted target ends by the origin.
+
+    Exact calendar blocks, training-only scaling, no recursive future actuals.
+    Monthly totals are fitted as daily rates and restored to target exposure.
+    """
+    from .predictive import ridge_model
+    output=len(dates)
+    missing=np.full(output,np.nan)
+    period="days" if daily else "periods"
+    evidence={"training_paths":0,"minimum_paths":minimum_paths,
+              "training_first":None,"training_last":None,"training_"+period:0,
+              "input_"+period:input_periods,"output_"+period:output,
+              "publication_vintages_verified":False}
+    freq="D" if daily else "MS"
+    if (output<1 or len(train)<input_periods+output
+            or not train.index.equals(pd.date_range(train.index[0],periods=len(train),freq=freq))
+            or not dates.equals(pd.date_range(train.index[-1],periods=output+1,freq=freq)[1:])):
+        return missing,evidence
+    values=train.to_numpy(dtype=float)/exposure(train.index,daily)
+    width=input_periods+output
+    blocks=np.lib.stride_tricks.sliding_window_view(values,width)
+    valid=np.isfinite(blocks).all(axis=1)&(blocks>=0).all(axis=1)
+    target_dates=train.index[input_periods:len(train)-output+1]
+    features=np.column_stack((blocks[:,:input_periods],_features(target_dates,daily)))
+    if daily:
+        holiday_blocks=np.lib.stride_tricks.sliding_window_view(holidays(train.index),output)[input_periods:]
+        features=np.column_stack((features,holiday_blocks))
+    used=np.zeros(len(train),dtype=bool)
+    for offset in range(width):used[offset:offset+len(valid)]|=valid
+    recent=values[-input_periods:]
+    recent_ok=bool(np.isfinite(recent).all() and (recent>=0).all())
+    if recent_ok:used[-input_periods:]=True
+    evidence.update(training_paths=int(valid.sum()),
+                    training_first=train.index[used][0].date().isoformat() if used.any() else None,
+                    training_last=train.index[used][-1].date().isoformat() if used.any() else None)
+    evidence["training_"+period]=int(used.sum())
+    if valid.sum()<minimum_paths or not recent_ok:return missing,evidence
+    point=np.column_stack((recent[None,:],_features(dates[:1],daily)))
+    if daily:point=np.column_stack((point,holidays(dates)[None,:]))
+    try:
+        model=ridge_model()
+        model.fit(features[valid],blocks[valid,input_periods:])
+        estimate=np.asarray(model.predict(point)[0],dtype=float)*exposure(dates,daily)
+    except (ValueError,RuntimeError,ArithmeticError,np.linalg.LinAlgError):
+        return missing,evidence
+    return (np.maximum(0,estimate) if np.isfinite(estimate).all() else missing),evidence
+
+
 def _predict(
     train: pd.Series, dates: pd.DatetimeIndex, daily: bool, model: ModelName
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    if model == AUTOREGRESSIVE:
+        # Always fit the complete deployed path, even when only its first
+        # outcomes have matured in a historical replay.
+        freq,horizon,window=("D",14,730) if daily else ("MS",6,120)
+        targets=pd.date_range(train.index[-1],periods=horizon+1,freq=freq)[1:]
+        if not dates.equals(targets[:len(dates)]):return np.full(len(dates),np.nan),None,None
+        path,_=direct_ridge_path(train.iloc[-window:],targets,daily=daily,
+            input_periods=7 if daily else 12,minimum_paths=120 if daily else 24)
+        return path[:len(dates)],None,None
     if model == BAYESIAN:
         from . import bayesian
         paths = bayesian.predict(train, dates, daily)

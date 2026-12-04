@@ -195,6 +195,8 @@ def _line(name: str, x, y, color: str, unit: str, grain: str, dash: str = "solid
 def demand_chart(data: pd.DataFrame, projection: Forecast | None, grain: str, *, height: int = 330, compact: bool = False, srg: bool = False) -> go.Figure:
     fig = go.Figure()
     future = projection.points if projection is not None else ()
+    reference=bool(future) and projection.model=="Seasonal naive"
+    future_color=MUTED if reference else BLUE
     if future:
         dates = pd.to_datetime([p.period for p in future])
         lower = [p.lower_80 for p in future]
@@ -224,8 +226,9 @@ def demand_chart(data: pd.DataFrame, projection: Forecast | None, grain: str, *,
                       legendrank=2)
         fig.add_trace(supply)
     if future:
-        dotted = _line("Prelievi SRG previsti" if srg else "Consumi previsti", dates, [p.estimate for p in future], BLUE, "GWh", grain, "dash")
-        dotted.update(mode="lines+markers", marker=dict(size=4, color=BLUE), legendrank=3)
+        label=("Riferimento stagionale · prelievi SRG" if srg else "Riferimento stagionale") if reference else "Prelievi SRG previsti" if srg else "Consumi previsti"
+        dotted = _line(label, dates, [p.estimate for p in future], future_color, "GWh", grain, "dash")
+        dotted.update(mode="lines+markers", marker=dict(size=4, color=future_color), legendrank=3)
         fig.add_trace(dotted)
     _frame(fig, grain, "GWh", height)
     if compact:

@@ -144,44 +144,12 @@ def _ridge_path(train,dates):
     days precede it; the seven labels must all end by the current cutoff.
     Calendar features are deterministic. No recursive actuals or HDD.
     """
-    from .forecast import _features
-    from .forecast_calendar import holidays
-    from .predictive import ridge_model
-    missing=np.full(HORIZON,np.nan)
-    evidence={"training_paths":0,"minimum_paths":MIN_RIDGE_PATHS,
-              "training_first":None,"training_last":None,"training_days":0,
-              "input_days":HORIZON,"output_days":HORIZON,
-              "publication_vintages_verified":False}
-    if (len(train)<2*HORIZON or len(dates)!=HORIZON
-            or not train.index.equals(pd.date_range(train.index[0],periods=len(train)))
-            or not dates.equals(pd.date_range(train.index[-1]+timedelta(days=1),periods=HORIZON))):
-        return missing,evidence
-    values=train.to_numpy(dtype=float)
-    blocks=np.lib.stride_tricks.sliding_window_view(values,2*HORIZON)
-    valid=np.isfinite(blocks).all(axis=1)&(blocks>=0).all(axis=1)
-    target_dates=train.index[HORIZON:len(train)-HORIZON+1]
-    holiday_blocks=np.lib.stride_tricks.sliding_window_view(holidays(train.index),HORIZON)[HORIZON:]
-    features=np.column_stack((blocks[:,:HORIZON],_features(target_dates,True),holiday_blocks))
-    used=np.zeros(len(train),dtype=bool)
-    # Exact union of the input and target days entering fitted rows.
-    for offset in range(2*HORIZON):
-        used[offset:offset+len(valid)]|=valid
-    recent=values[-HORIZON:]
-    recent_ok=bool(np.isfinite(recent).all() and (recent>=0).all())
-    if recent_ok:used[-HORIZON:]=True
-    evidence.update(training_paths=int(valid.sum()),
-                    training_first=train.index[used][0].date().isoformat() if used.any() else None,
-                    training_last=train.index[used][-1].date().isoformat() if used.any() else None,
-                    training_days=int(used.sum()))
-    if valid.sum()<MIN_RIDGE_PATHS or not recent_ok:return missing,evidence
-    point=np.column_stack((recent[None,:],_features(dates[:1],True),holidays(dates)[None,:]))
-    try:
-        model=ridge_model()
-        model.fit(features[valid],blocks[valid,HORIZON:])
-        estimate=np.asarray(model.predict(point)[0],dtype=float)
-    except (ValueError,RuntimeError,ArithmeticError,np.linalg.LinAlgError):
-        return missing,evidence
-    return (np.maximum(0,estimate) if np.isfinite(estimate).all() else missing),evidence
+    from .forecast import direct_ridge_path
+    if len(dates)!=HORIZON:
+        return np.full(HORIZON,np.nan),{"training_paths":0,"minimum_paths":MIN_RIDGE_PATHS,
+            "training_first":None,"training_last":None,"training_days":0,
+            "input_days":HORIZON,"output_days":HORIZON,"publication_vintages_verified":False}
+    return direct_ridge_path(train,dates,input_periods=HORIZON,minimum_paths=MIN_RIDGE_PATHS)
 
 
 def _predictions(train,dates,models,*,evidence=None):
