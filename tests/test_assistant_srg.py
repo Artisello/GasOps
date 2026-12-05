@@ -92,3 +92,22 @@ def test_assistant_discloses_insufficient_disjoint_and_replay_support():
     assert "Supporto 90%: 7/50 settimane non sovrapposte" in summary
     assert "43 settimane aggiuntive minime; supporto insufficiente" in summary
     assert "Replay VaR/CVaR 99%: 0/500 settimane valutabili" in summary
+
+
+def test_local_report_distinguishes_downside_and_monte_carlo_precision():
+    data=fixture()
+    data["risk"].update(downside_tails={"90":{"available":True,"var":12.,"cvar":18.}},
+        monte_carlo_diagnostics={"mean_total_error_gwh":-.5})
+    data["risk"]["backtest"]["horizon_diagnostics"]=[
+        {"horizon":i,"n":20,"coverage":.9 if i<7 else .6} for i in range(1,8)]
+    text="\n".join(s.lines(data,compact=True))
+    assert "Domanda sotto previsione · VaR 90%: 12,0 GWh; CVaR 90%: 18,0 GWh" in text
+    assert "Errore Monte Carlo sulla media: -0,5 GWh" in text
+    assert "più estrazioni non aggiungono osservazioni storiche" in text
+    assert "D+7 · 60,0%" in text
+
+
+def test_small_horizon_replay_does_not_claim_a_worst_calibrated_horizon():
+    data=fixture()
+    data["risk"]["backtest"]["horizon_diagnostics"]=[{"horizon":7,"n":2,"coverage":0.}]
+    assert "Copertura giornaliera minima" not in "\n".join(s.lines(data))
