@@ -13,7 +13,7 @@ HINTS={"":"Mappa della rete, flussi e avvisi.","balancing":"Confronta quantità 
        "kpi":"Segui attività, scadenze e indicatori operativi.","market":"Leggi i consumi e calcola una previsione quando serve.",
        "security-of-supply":"Esplora la rete, le scorte e i dati già disponibili.",
        "risk":"Confronta uno scenario di stress con la situazione di partenza.",
-       "regulatory":"Cerca nei documenti pubblici o nei PDF della tua sessione.",
+       "regulatory":"Esplora i codici per tema e leggi i passaggi nei documenti.",
        "operations":"Genera un report o fai una domanda all’assistente.",
        "connections":"Controlla quali fonti sono configurate e verificate."}
 
