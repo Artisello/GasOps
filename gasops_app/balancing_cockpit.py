@@ -14,6 +14,7 @@ from .reconciliation import reconcile_days
 from .source_health import stamp,finite
 
 INDICATORS=("Nomination","Renomination","Allocation","Physical Flow")
+INDICATOR_LABELS=dict(zip(INDICATORS,("Nomina","Rinomina","Allocazione","Flusso fisico")))
 BALANCE_STATE="settlement_desk_csv_v1"
 REPORT_STATE="settlement_reported_v1"
 ESTIMATED="Estimated System Position — I.G.O.R."
@@ -25,6 +26,7 @@ def _cell(rows,indicator,start,stop):
     if selected.empty:return None,"Dato assente"
     newest=max(selected.retrieved_at)
     selected=selected.loc[selected.retrieved_at==newest]
+    if selected.quality_status.eq("conflict").any():return None,"Valori in conflitto"
     if not all(bool(r.usable) and r.value is not None and finite(r.value) and r.source_id
                and r.unit=="GWh/d" and r.time_basis=="gas_day" and r.period_from==start and r.period_to==stop
                for r in selected.itertuples()):
@@ -45,6 +47,7 @@ def public_reconciliation(network,frame,day):
     lookup={i.id:i for i in network.infrastructure}
     direction_types=point_direction_labels(network)
     source=frame.loc[(frame.provider=="ENTSOG")&(frame.gas_day==day)&frame.indicator.isin(INDICATORS)]
+    previous=frame.loc[(frame.provider=="ENTSOG")&(frame.gas_day==day-timedelta(days=1))&(frame.indicator=="Physical Flow")]
     result=[]
     for point,binding in bindings.items():
         rows=source.loc[(source.point_direction==point)&(source.direction==binding.direction)
@@ -53,11 +56,17 @@ def public_reconciliation(network,frame,day):
         for indicator in INDICATORS:
             cell,note=_cell(rows,indicator,start,stop)
             cells[indicator]=cell
-            if note:notes.append(indicator+": "+note)
+            if note:notes.append(INDICATOR_LABELS[indicator]+": "+note)
         evidence={k:{name:row[name] for name in ("source_id","observed_at","retrieved_at","quality_status",
             "publication_status","revision_count","revisions","period_from","period_to","source_url","source_unit")}
             for k,row in cells.items() if row is not None}
         complete=all(c is not None for c in cells.values())
+        prior,_=_cell(previous.loc[(previous.point_direction==point)&(previous.direction==binding.direction)
+                        &(previous.infrastructure_id==binding.infrastructure_id)],"Physical Flow",*gas_day_bounds(day-timedelta(days=1)))
+        # Reuse the exact-period gate for D−1; a nearby date cannot fill a gap.
+        if prior is not None:
+            evidence["Physical Flow D−1"]={name:prior[name] for name in ("source_id","observed_at","retrieved_at",
+                "publication_status","period_from","period_to","source_url")}
         differences={"delta_renomination_nomination":_difference(cells["Renomination"],cells["Nomination"]),
             "delta_allocation_renomination":_difference(cells["Allocation"],cells["Renomination"]),
             "delta_physical_allocation":_difference(cells["Physical Flow"],cells["Allocation"])}
@@ -69,8 +78,10 @@ def public_reconciliation(network,frame,day):
             "direction":binding.direction,"gas_day":day,
             "unit":"GWh/d","period_from":start,"period_to":stop,
             **{name:cells[name].value if cells[name] is not None else None for name in INDICATORS},**differences,
+            "physical_d1":prior.value if prior is not None else None,
+            "delta_physical_d1":_difference(cells["Physical Flow"],prior),
             "available":sum(c is not None for c in cells.values()),"comparable":comparable,
-            "state":"Confrontabile · provvisorio" if comparable and preliminary else "Confrontabile" if comparable else "Parziale" if evidence else "Non disponibile",
+            "state":"Confrontabile · provvisorio" if comparable and preliminary else "Confrontabile" if comparable else "Parziale" if any(c is not None for c in cells.values()) else "Non disponibile",
             "source":"ENTSOG TP","evidence":json.dumps(evidence,ensure_ascii=False,default=str,sort_keys=True),
             "note":" · ".join(notes)})
     return result

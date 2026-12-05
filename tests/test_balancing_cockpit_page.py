@@ -150,3 +150,40 @@ def test_gme_readout_is_automatic_and_has_no_manual_valuation_or_upload(offline,
     assert calls[-1][-1]==app.date_input(key="cockpit_day_system").value
     assert len(app.date_input)==1 and not app.get("file_uploader") and not app.get("download_button")
     assert not app.number_input and not app.text_input and not app.checkbox and not app.get("form")
+    assert not any(s.key=="cockpit_point" for s in app.selectbox)
+
+
+def test_missing_points_remain_selectable_and_selection_survives_source_views(offline):
+    network,_,snapshots=page.assets()
+    data=page.collect(network,snapshots,{},NOW)
+    rows=page.m.public_reconciliation(network,data,date(2026,11,20))
+    missing=next(r["point_direction"] for r in rows if not r["available"])
+    app=AppTest.from_string(SCRIPT,default_timeout=30).run()
+    assert len(app.selectbox(key="cockpit_point").options)==len(rows)
+    app.selectbox(key="cockpit_point").set_value(missing).run()
+    assert not app.exception and not app.get("plotly_chart")
+    assert any("Nessuna quantità pubblicata" in c.value for c in app.caption)
+    app.radio(key="cockpit_readout").set_value("Fonti").run()
+    assert not app.exception and not any(s.key=="cockpit_point" for s in app.selectbox)
+    app.radio(key="cockpit_readout").set_value("Riconciliazione").run()
+    assert not app.exception and app.selectbox(key="cockpit_point").value==missing
+
+
+def test_exact_d1_and_provenance_remain_available_after_date_rerun(offline):
+    app=AppTest.from_string(SCRIPT,default_timeout=30).run()
+    app.date_input(key="cockpit_day_system").set_value(date(2026,11,19)).run()
+    assert not app.exception
+    assert any("Δ flusso · D−1" in e.proto.body or "GWh/d · D−1" in e.proto.body for e in app.get("html"))
+    evidence=app.dataframe[1].value
+    assert "Flusso fisico · D−1" in set(evidence.Indicatore)
+    assert {"Fonte","ID fonte","Pubblicato","Acquisito","Dal","Al"}<=set(evidence)
+    assert set(evidence.Unità)=={"GWh/d"}
+
+
+def test_previous_gme_readout_recovers_if_configuration_becomes_unavailable(offline,monkeypatch):
+    from gasops_app import gme_market
+    monkeypatch.setattr(gme_market,"api_configured",lambda:False)
+    app=AppTest.from_string(SCRIPT,default_timeout=30)
+    app.session_state["cockpit_readout"]="Prezzi e interventi GME"
+    app.run()
+    assert not app.exception and app.radio(key="cockpit_readout").value=="Riconciliazione"

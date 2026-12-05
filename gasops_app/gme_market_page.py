@@ -341,6 +341,9 @@ def _results(item, *, prefix, day=None):
     spec = g.DATASETS[kind]
     rows = item["rows"]
     key = f"{prefix}_{kind}_{item['segment']}"
+    if item.get("ambiguous"):
+        st.warning("Osservazioni GME in conflitto: nessun valore di sintesi utilizzabile.")
+        return
     if day is not None:
         day_col = spec.dates[-1]
         rows = [row for row in rows if row[day_col] == day.isoformat()]
@@ -363,10 +366,14 @@ def _results(item, *, prefix, day=None):
     if kind != "curve" and spec.dimensions:
         scopes = sorted({tuple(row[field] for field in spec.dimensions) for row in rows},
                         key=lambda parts: tuple(part or "" for part in parts))
-        scope = st.selectbox("Perimetro", scopes,
-                             format_func=lambda parts: " · ".join(part or FIELDS[field]+" non indicato"
-                                 for field, part in zip(spec.dimensions, parts)),
-                             key=key+"_scope")
+        def scope_label(parts):
+            return " · ".join(part or FIELDS[field]+" non indicato" for field,part in zip(spec.dimensions,parts))
+        if len(scopes)==1:
+            scope=scopes[0]
+            st.caption("Perimetro · "+scope_label(scope))
+        else:
+            if st.session_state.get(key+"_scope") not in scopes:st.session_state.pop(key+"_scope",None)
+            scope=st.selectbox("Perimetro",scopes,format_func=scope_label,key=key+"_scope")
         rows = [row for row in rows if tuple(row[field] for field in spec.dimensions) == scope]
     fields = [field for field in spec.units if any(row[field] is not None for row in rows)]
     if not fields:
@@ -376,6 +383,8 @@ def _results(item, *, prefix, day=None):
                                 key=key+"_curve_day")
         rows = [row for row in rows if row["FlowDate"] == selected]
         _curve(rows, key)
+    elif day is not None and len(rows)>1:
+        st.caption("Più pubblicazioni per il giorno e perimetro selezionati: consulta le date di sessione nel dettaglio. Nessuna sintesi arbitraria.")
     else:
         latest = rows[-1]
         main_field = PREFERRED.get(kind, "Price")
@@ -388,13 +397,14 @@ def _results(item, *, prefix, day=None):
         }.get(kind, (main_field,))
         kpi_grid([(_label(field, spec, units=False), latest[field], spec.units[field] or "",
                    data_it(date.fromisoformat(latest[spec.date_field])) +
-                   (" · unità non indicata" if spec.units[field] is None else ""), 3, "")
+                   (" · unità non indicata" if spec.units[field] is None else ""), 3, "",
+                   _price_change(item,latest,field,day,kind) if day is not None and "FlowDate" in spec.dates and spec.units[field]==g.EUR_MWH else None)
                   for field in highlights if latest[field] is not None])
         if day is None and len({row[spec.date_field] for row in rows}) == len(rows) and len(rows) > 1:
             field = st.selectbox("Serie", fields, index=fields.index(main_field) if main_field in fields else 0,
                                  format_func=lambda k: _label(k, spec), key=key+"_metric")
             _series(rows, spec, field, item, key)
-    with st.expander("Osservazioni e provenienza", expanded=day is not None or kind == "curve"):
+    with st.expander("Osservazioni e provenienza", expanded=kind == "curve" or day is not None and len(rows)>1):
         st.dataframe(pd.DataFrame(rows).rename(columns={field: _label(field, spec) for field in rows[0]}),
                      hide_index=True, width="stretch")
         if item.get("request_id"):

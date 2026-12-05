@@ -6,6 +6,47 @@ from gasops_app.visuals import _kpi_markup
 
 DAY=date(2026,11,25)
 
+
+def result_capture(monkeypatch,kind,rows,*,ambiguous=False):
+    """Synthetic parsed API observations; no credentials or provider requests."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from gasops_app import gme_market as g,gme_market_page as page
+    cards,notices,tables=[],[],[]
+    monkeypatch.setattr(page,"kpi_grid",lambda values:cards.extend(values))
+    monkeypatch.setattr(page,"st",SimpleNamespace(session_state={},caption=notices.append,info=notices.append,
+        warning=notices.append,expander=lambda *a,**kw:nullcontext(),
+        dataframe=lambda data,**kw:tables.append(data)))
+    item={"kind":kind,"segment":g.DATASETS[kind].segments[0],"origin":"api","first":DAY-timedelta(days=1),
+          "last":DAY,"rows":rows,"missing":0,"sha":"synthetic-fixture","ambiguous":ambiguous}
+    page._results(item,prefix="gme_balance",day=DAY)
+    return cards,notices,tables
+
+
+def test_balancing_prices_show_exact_d1_and_keep_missing_fields_absent(monkeypatch):
+    from gasops_app import gme_market as g
+    def price(day,value):
+        return {**dict.fromkeys(g.DATASETS["prices"].units),"FlowDate":str(day),"WeightedAveragePrice":D(value)}
+    rows=[price(DAY-timedelta(days=1),"40"),price(DAY,"42")]
+    cards,_,_=result_capture(monkeypatch,"prices",rows)
+    assert len(cards)==1 and cards[0][1]==42 and "+2,000 €/MWh" in cards[0][-1][0]
+    cards,_,_=result_capture(monkeypatch,"prices",rows[1:])
+    assert cards[0][-1]==("D−1 non disponibile","neutral")
+
+
+def test_conflicting_gme_snapshot_never_produces_a_headline(monkeypatch):
+    cards,notices,tables=result_capture(monkeypatch,"prices",[],ambiguous=True)
+    assert not cards and not tables and any("conflitto" in n for n in notices)
+
+
+def test_multiple_mpl_sessions_for_one_gas_day_are_not_reduced_to_last_value(monkeypatch):
+    from gasops_app import gme_market as g
+    row={**dict.fromkeys(g.DATASETS["mpl"].units),"SessionDate":str(DAY-timedelta(days=1)),"GasDay":str(DAY),
+         "Reason":"Synthetic reason","Type":"Acquisto","OfferPoint":"Synthetic point","Price":D(42)}
+    cards,notices,tables=result_capture(monkeypatch,"mpl",[row,{**row,"SessionDate":str(DAY),"Price":D(50)}])
+    assert not cards and len(tables[0])==2
+    assert any("Più pubblicazioni" in n for n in notices)
+
 def row(day,price,product="IG Index"):
     return {"FlowDate":day.isoformat(),"Product":product,"Price":D(price) if price is not None else None}
 

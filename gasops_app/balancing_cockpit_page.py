@@ -1,6 +1,7 @@
 """Consultation-only gas-day evidence; no file workflows or operational actions."""
 from datetime import date, timedelta
 from html import escape
+import json
 import pandas as pd
 import streamlit as st
 
@@ -15,7 +16,7 @@ from .direction_ui import arrow_text, direction_header, paired_flow_html
 from .models import utc_now
 from .session import database
 from .visuals import kpi_grid, plot, info, header
-from .italiano import data_it
+from .italiano import data_it,numero
 from .workspace import picker
 
 
@@ -55,7 +56,7 @@ def _public(day_layout=None):
         session.pop("cockpit_day_system",None)
         chosen=None
     # The full window is needed only to find the first available default day.
-    window={"first":chosen,"last":chosen} if chosen is not None else {}
+    window={"first":max(earliest,chosen-timedelta(days=1)),"last":chosen} if chosen is not None else {}
     context=source_context(network,bundled,session,now,store=database(),interruptions=(bundled_interruptions(),),**window)
     frame=collect(network,bundled,session,now,context=context,**window)
     if chosen is None:
@@ -69,33 +70,35 @@ def _public(day_layout=None):
     freshness=temporal_evidence(now=now,gas_day=day,current_day=closed,valid=len(valid),expected=len(selected),
         retrieved_at=min(valid.retrieved_at,default=None),cached=bool(len(valid) and valid.cached.eq(True).all()),
         failed=bool(selected.failed.any()),partial=bool(selected.partial.any()))
-    cards=[("Direzioni con dati",sum(r["available"]>0 for r in rows),"/ "+str(len(rows)),"Punti e direzioni verificati",0,""),
-           ("Confronti completi",sum(r["comparable"] for r in rows),"/ "+str(len(rows)),"Nomina, rinomina, allocazione e flusso",0,"")]
+    st.caption(f'{sum(r["available"]>0 for r in rows)}/{len(rows)} direzioni con dati · '
+               f'{sum(r["comparable"] for r in rows)} confronti completi · '+freshness_label(freshness))
     if position["value"] is not None:
-        cards.append(("Residuo stimato SRG",position["value"],position["unit"],position["status"],1,""))
-    kpi_grid(cards)
-    st.caption("Stato delle osservazioni · "+freshness_label(freshness))
-    st.caption((m.ESTIMATED if position["value"] is not None else "Posizione di sistema · Non calcolabile")+" · "+position["note"])
+        kpi_grid([("Residuo stimato SRG",position["value"],position["unit"],m.ESTIMATED,1,"")])
     with st.expander("Come leggere nomine e misure"):
         _workflow(m.workflow(rows))
         st.caption("Disponibilità delle osservazioni, non attività da eseguire. I confronti sono descrittivi; non certificano un saldo o un settlement.")
-    available_assets={r["infrastructure_id"] for r in rows if r["available"]}
-    options=[r["point_direction"] for r in rows if r["infrastructure_id"] in available_assets]
-    by_point={r["point_direction"]:r for r in rows}
-    point=None
-    if options:
-        key="cockpit_point"
-        if st.session_state.get(key) not in options:
-            st.session_state[key]=next((p for p in options if by_point[p]["infrastructure_id"]==st.session_state.get(SELECTED)),options[0])
-        point=st.selectbox("Scegli un punto",options,key=key,
-            format_func=lambda p:display_name(by_point[p]["point"])+" · "+arrow_text(by_point[p]["point_type"])+
-                (" · "+arrow_text(by_point[p]["direction"]) if by_point[p]["point_type"]=="Bidirezionale" else ""))
+        st.caption((m.ESTIMATED if position["value"] is not None else "Posizione di sistema · Non calcolabile")+" · "+position["note"])
     from .gme_market import api_configured as gme_configured
     readouts = ("Riconciliazione","Pubblicazioni","Eventi","Fonti")
-    if gme_configured():
-        readouts += ("Prezzi e interventi GME",)
+    if gme_configured():readouts += ("Prezzi e interventi GME",)
+    if st.session_state.get("cockpit_readout") not in readouts:st.session_state.pop("cockpit_readout",None)
     readout=picker("Consulta",readouts,key="cockpit_readout",
                    labels={"Riconciliazione":"Confronto per punto","Fonti":"Bilancio e fonti"})
+    options=[r["point_direction"] for r in sorted(rows,key=lambda r:(-r["available"],
+             -abs(r["delta_physical_allocation"] or 0),r["point"],r["direction"]))]
+    by_point={r["point_direction"]:r for r in rows}
+    point=None
+    if "cockpit_point" in session:session["cockpit_saved_point"]=session["cockpit_point"]
+    if options and readout in ("Riconciliazione","Pubblicazioni","Eventi"):
+        key="cockpit_point"
+        if st.session_state.get(key) not in options:
+            saved=session.get("cockpit_saved_point")
+            st.session_state[key]=saved if saved in options else next((p for p in options if by_point[p]["infrastructure_id"]==st.session_state.get(SELECTED)),options[0])
+        point=st.selectbox("Scegli un punto",options,key=key,
+            format_func=lambda p:display_name(by_point[p]["point"])+" · "+arrow_text(by_point[p]["point_type"])+
+                (" · "+arrow_text(by_point[p]["direction"]) if by_point[p]["point_type"]=="Bidirezionale" else "")+
+                (" · N/D" if not by_point[p]["available"] else ""))
+        session["cockpit_saved_point"]=point
     if readout=="Prezzi e interventi GME":
         from .gme_market_page import balancing
         balancing(day)
@@ -124,22 +127,32 @@ def _compare(rows,by_point,point,day):
                 from .balancing_charts import point_indicators
                 st.markdown("**"+escape(display_name(by_point[point]["point"]))+"**")
                 st.html(direction_header(by_point[point]["point_type"],by_point[point]["direction"]))
-                st.caption(by_point[point]["state"])
+                st.caption(by_point[point]["state"]+f' · {by_point[point]["available"]}/4 misure')
+                if "in conflitto" in by_point[point]["note"]:
+                    st.warning("Valori discordanti esclusi dal confronto. Consulta le pubblicazioni e i dettagli della fonte.")
                 if by_point[point]["available"]:
                     plot(point_indicators(by_point[point]),key="cockpit_point_chart")
                 else:
                     st.caption("Nessuna quantità pubblicata utilizzabile per questa direzione e questo giorno gas.")
             with readout_col:
+                row=by_point[point]
+                delta=row["delta_physical_d1"]
+                change=((numero(delta,1,signed=delta!=0)+" GWh/d · D−1","neutral") if delta is not None else ("D−1 non disponibile","neutral"))
+                cards=[]
                 if by_point[point]["point_type"]=="Bidirezionale":
                     paired=[r for r in rows if r["infrastructure_id"]==by_point[point]["infrastructure_id"]]
-                    st.caption("Flusso fisico · entrambe le direzioni")
-                    st.html(paired_flow_html({r["direction"]:r["Physical Flow"] for r in paired},
-                        active=by_point[point]["direction"]))
-                differences=[(label,by_point[point][field],"GWh/d","Scarto descrittivo · stesso punto e periodo",1,"")
-                    for label,field in (("Rinomina − nomina","delta_renomination_nomination"),
-                        ("Allocazione − rinomina","delta_allocation_renomination"),("Flusso − allocazione","delta_physical_allocation"))
-                    if by_point[point][field] is not None]
-                if differences:kpi_grid(differences)
+                    if any(r["Physical Flow"] is not None for r in paired):
+                        st.caption("Flusso fisico · entrambe le direzioni")
+                        st.html(paired_flow_html({r["direction"]:r["Physical Flow"] for r in paired},
+                            active=by_point[point]["direction"]))
+                    if delta is not None:
+                        cards.append(("Δ flusso · D−1",delta,"GWh/d",data_it(day-timedelta(days=1))+" · "+numero(row["physical_d1"],1)+" GWh/d",1,""))
+                    elif row["Physical Flow"] is not None:st.caption("D−1 non disponibile per questa direzione.")
+                elif row["Physical Flow"] is not None:
+                    cards.append(("Flusso fisico",row["Physical Flow"],"GWh/d","ENTSOG · "+data_it(day),1,"",change))
+                if row["delta_physical_allocation"] is not None:
+                    cards.append(("Flusso − allocazione",row["delta_physical_allocation"],"GWh/d","Scarto descrittivo · stesso punto e periodo",1,""))
+                if cards:kpi_grid(cards)
                 st.button("Apri punto sulla mappa",icon=":material/map:",width="stretch",key="cockpit_map",on_click=_open_full,
                     args=(by_point[point]["infrastructure_id"],day,day,by_point[point]["direction"]))
         with st.expander("Confronto su tutti i punti"),st.container(key="cockpit_reconciliation_table"):
@@ -165,6 +178,15 @@ def _compare(rows,by_point,point,day):
                 column_config={"Punto":st.column_config.TextColumn(width="medium"),"Tipologia":st.column_config.TextColumn(width="medium"),"Direzione dati":st.column_config.TextColumn(width="medium"),
                     **{c:st.column_config.NumberColumn(format="%.1f",width="small") for c in number_columns}})
             st.caption("GWh/d · una riga per direzione · N/D ≠ zero · fonti e versioni nella vista Pubblicazioni.")
+        if point:
+            with st.expander("Dati e provenienza del punto"):
+                st.caption(by_point[point]["note"] or "Quattro misure confrontabili per periodo e direzione.")
+                evidence=json.loads(by_point[point]["evidence"])
+                st.dataframe([{"Indicatore":m.INDICATOR_LABELS.get(k,"Flusso fisico · D−1"),
+                    "Valore":by_point[point][k] if k in m.INDICATORS else by_point[point]["physical_d1"],"Unità":"GWh/d",
+                    "Dal":v["period_from"],"Al":v["period_to"],"Pubblicato":v["observed_at"],"Acquisito":v["retrieved_at"],
+                    "Stato":v["publication_status"],"Fonte":v["source_url"],"ID fonte":v["source_id"]}
+                    for k,v in evidence.items()],hide_index=True,width="stretch") if evidence else st.caption("Nessuna misura utilizzabile nella selezione.")
 
 
 def _publications(frame,point,day,now):
