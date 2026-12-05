@@ -286,7 +286,30 @@ def _observation_check(source,metric,raw_period,status):
     return {"source":source,"metric":metric.field,"period":period,"status":status}
 
 
-def _verify_labeled_price(sentence,section,public,match):
+def _price_clauses(sentence,matches):
+    """Split only independently labelled quotes; leave ambiguous prose closed."""
+    if len(matches)<2:return [(sentence,match) for match in matches]
+    boundaries=[0]
+    for previous,current in zip(matches,matches[1:]):
+        between=sentence[previous.end():current.start()]
+        for separator in re.finditer(r",\s+|\s+(?:e|mentre|invece|con)\s+",between,re.I):
+            boundary=previous.end()+separator.end()
+            if _price_family(sentence[boundary:current.start()]):
+                boundaries.append(boundary)
+                break
+        else:return [(sentence,match) for match in matches]
+    boundaries.append(len(sentence))
+    clauses=[]
+    for left,right in zip(boundaries,boundaries[1:]):
+        clause=sentence[left:right]
+        quotes=[match for match in _CLAIM.finditer(clause) if _unit(match["unit"])=="€/mwh"]
+        if len(quotes)!=1 or not _price_family(clause[:quotes[0].start()]):
+            return [(sentence,match) for match in matches]
+        clauses.append((clause,quotes[0]))
+    return clauses
+
+
+def _verify_labeled_price(sentence,section,public,match,*,shared_days=(),shared_months=()):
     from .assistant_sources import PRICE,ACER,METRIC_CATALOG,metric_value,query_days,query_months
     family=_price_family(sentence)
     if family in ("local","psv","ttf","ambiguous"):
@@ -304,6 +327,9 @@ def _verify_labeled_price(sentence,section,public,match):
     candidates=[(source,m) for m in metrics]
     days=query_days(sentence)
     months=query_months(sentence)
+    # One date shared by the sentence still constrains every quote. Distinct
+    # explicitly dated clauses retain their own source observation periods.
+    if not days and not months:days,months=shared_days,shared_months
     def reject(reason,message,checks=()):
         raise InvalidSynthesis(message,detail=_rejection_detail(reason,section,match,
                                candidates=candidates,days=days,months=months,observations=checks))
@@ -337,19 +363,21 @@ def verify_price_semantics(sections, public):
     No electricity-price adapter is currently integrated; Terna's energy
     observations and gas prices cannot substantiate an electricity quote.
     """
-    from .assistant_sources import electricity_price_question
+    from .assistant_sources import electricity_price_question,query_days,query_months
     for section in sections:
         # Keep decimal points and CMEM,m intact; split only sentence boundaries.
         sentences=re.split(r"(?<=[!?;])\s+|(?<!\bes)(?<!\bad)\.\s+|\n+",section["text"],flags=re.I)
         for sentence in sentences:
-            for match in _CLAIM.finditer(sentence):
-                if _unit(match["unit"])!="€/mwh":
-                    continue
+            prices=[match for match in _CLAIM.finditer(sentence) if _unit(match["unit"])=="€/mwh"]
+            days,months=query_days(sentence),query_months(sentence)
+            shared_days=days if len(days)==1 and not months else ()
+            shared_months=months if len(months)==1 and not days else ()
+            for clause,match in _price_clauses(sentence,prices):
                 # A gas quote and a missing electrical quote must be
                 # stated separately, regardless of which comes first.
                 if electricity_price_question(sentence):
                     raise InvalidSynthesis("Prezzo elettrico non verificabile: le fonti gas non sono quotazioni elettriche.",detail=_rejection_detail("electricity_price_unavailable",section,match))
-                _verify_labeled_price(sentence,section,public,match)
+                _verify_labeled_price(clause,section,public,match,shared_days=shared_days,shared_months=shared_months)
             # A recommendation to use PSV/TTF as an electricity spot
             # price is erroneous even without a numerical claim.
             if electricity_price_question(sentence) and re.search(r"\b(?:psv|ttf|cmem)\b",sentence,re.I):
