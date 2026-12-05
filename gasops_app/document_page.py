@@ -27,6 +27,14 @@ NEXT_SCOPE="document_archive_next_scope"
 ADMIN="gasops_document_admin"
 NOTICE="gasops_document_notice"
 WRITE_LOCK=Lock()
+LIBRARY_QUERY="document_library_query"
+LIBRARY_ACTIVE="document_library_active"
+LIBRARY_TOPIC="document_library_topic"
+LIBRARY_READ="document_library_read"
+LIBRARY_TOOLS="document_library_tools"
+TOPICS={"Bilanciamento":"bilanciamento commerciale","Sbilanciamenti":"corrispettivo di sbilanciamento",
+        "Stoccaggio":"servizio di stoccaggio","Rigassificazione":"servizio di rigassificazione",
+        "Garanzie":"garanzie economiche","Giorno gas":"giorno gas"}
 
 
 def _archive_config():
@@ -252,10 +260,10 @@ def _visitor_upload_panel(*, has_public=False):
                 st.rerun()
 
 
-def _archive(selected,scope_slot):
+def _archive(selected,scope_slot,*,read_only=False):
     # Keep the explicit public repository folder separate from ignored local PDFs.
-    directory,shared=document_directory(ROOT)
-    upload_slot=st.container()
+    directory,shared=(ROOT/"data"/"public-regulatory",True) if read_only else document_directory(ROOT)
+    upload_slot=st.container() if not read_only else None
     config=None
     try:
         config=_archive_config()
@@ -263,18 +271,20 @@ def _archive(selected,scope_slot):
         st.warning("Configurazione archivio persistente non valida.")
     public_selected=selected=="Archivio pubblico"
     admin_saved=st.session_state.get(ADMIN)
-    managing=bool(private_access() and config and admin_saved and admin_saved[0]==config and admin_saved[1].valid(config))
+    managing=bool(not read_only and private_access() and config and admin_saved and admin_saved[0]==config and admin_saved[1].valid(config))
     local=remote=()
     if public_selected or managing:
         try:
             manifest=_manifest(directory)
-            opened=st.session_state.get("document_local_opened_v1",False)
+            opened=read_only or st.session_state.get("document_local_opened_v1",False)
             if shared and manifest and not managing:
                 if not opened:
                     st.caption(f"{len(manifest)} PDF pubblici disponibili · indicizzazione su richiesta")
                     opened=st.button("Apri PDF pubblici",key="document_local_open")
                     if opened:st.session_state["document_local_opened_v1"]=True
-                if opened:local=_local_inputs(directory,shared=True)
+                if opened:
+                    local=_local_inputs(directory,shared=True)
+                    if read_only:st.session_state["document_local_opened_v1"]=True
             else:
                 local=_local_inputs(directory,shared=shared)
         except OSError:
@@ -284,30 +294,32 @@ def _archive(selected,scope_slot):
         if public_selected or managing:
             prior=st.session_state.get("document_remote_snapshot_v1")
             remote=prior[1] if prior and prior[0]==config else ()
-            if st.button("Aggiorna archivio pubblico",key="document_remote_refresh"):
+            refresh=not read_only and st.button("Aggiorna archivio pubblico",key="document_remote_refresh")
+            if refresh or read_only:
                 try:
                     clear=getattr(_read_remote,"clear",None)
-                    if clear:clear()
+                    if clear and refresh:clear()
                     remote=_read_remote(config)
                     st.session_state["document_remote_snapshot_v1"]=(config,remote)
                 except ArchiveError as exc:
                     st.warning(str(exc)+" Ultima copia disponibile conservata.")
-            if not prior:
+            if not prior and not read_only:
                 st.caption("Archivio remoto consultabile con Aggiorna archivio pubblico.")
-            _admin_panel(config,archive,local,remote)
+            if not read_only:_admin_panel(config,archive,local,remote)
         else:
             # Login does not need any PDF. After authorization the management
             # path fetches the current archive before allowing mutation.
             _admin_panel(config,archive,(),())
-    else:
+    elif not read_only:
         st.caption("Archivio remoto non configurato · caricamento personale disponibile.")
         with st.expander("Pubblicazione permanente · configurazione",expanded=False):
             st.write("Per rendere un PDF visibile a tutti anche dopo un riavvio serve l’archivio remoto. Gli utenti autorizzati potranno pubblicare qui senza accesso a GitHub.")
             st.markdown("[Configurazione archivio remoto](https://github.com/Artisello/GasOps#archivio-pubblico-persistente-supabase-storage)")
             st.caption("Solo per gestori del progetto: è ancora possibile predisporre PDF pubblici nel repository.")
             st.link_button("Apri cartella pubblica","https://github.com/Artisello/GasOps/tree/main/data/public-regulatory")
-    with upload_slot:
-        _visitor_upload_panel(has_public=bool(local or remote or (not public_selected and (config or directory.is_dir()))))
+    if upload_slot is not None:
+        with upload_slot:
+            _visitor_upload_panel(has_public=bool(local or remote or (not public_selected and (config or directory.is_dir()))))
     message,notices=st.session_state.pop(NOTICE,("",[]))
     if message:
         st.success(message)
@@ -328,7 +340,7 @@ def _archive(selected,scope_slot):
         st.caption(f"{count} PDF · {searchable}/{pages} pagine con testo · {description}")
         for warning in docs.errors:
             st.warning(warning)
-    _render_documents(cached,show_errors=False)
+    if not read_only:_render_documents(cached,show_errors=False)
     return cached
 
 
@@ -361,7 +373,8 @@ def _render_documents(cached, *, show_errors=True):
 def _preview(pdf,page,label):
     try:
         image=pdf.render(page)
-        st.image(image,caption=f"{pdf.name} · pagina PDF {page}",width=690)
+        with st.container(width=690):
+            st.image(image,caption=f"{pdf.name} · pagina PDF {page}",width="stretch")
         with st.expander("Testo estratto dalla pagina"):
             text=page_text(pdf,page)
             st.text(text or "Nessun testo estraibile in questa pagina.")
@@ -381,7 +394,7 @@ def _save(cached,citation):
         st.caption("Riferimento salvato nella sessione.")
 
 
-def _results(cached,hits,prefix,*,allow_preview=True):
+def _results(cached,hits,prefix,*,allow_preview=True,read_only=False):
     if not hits:
         st.info("Nessun passaggio trovato. Prova parole diverse o la ricerca esatta.")
         return
@@ -396,25 +409,26 @@ def _results(cached,hits,prefix,*,allow_preview=True):
     if previous is not None and previous not in range(len(hits)):
         st.session_state.pop(prefix+"_hit",None)
     index=st.selectbox("Passaggio da consultare",range(len(hits)),
-                       format_func=lambda i:f"{hits[i].document} · p. {hits[i].page}",key=prefix+"_hit")
+                       format_func=lambda i:f"{_library_label(hits[i].document) if read_only else hits[i].document} · p. {hits[i].page}",key=prefix+"_hit")
     hit=hits[index]
     with st.container(border=True,key=prefix+"_selected"):
-        st.text(hit.document+f" · PDF p. {hit.page}")
+        if not read_only:st.text(hit.document+f" · PDF p. {hit.page}")
         st.text(hit.evidence)
-        a,b=st.columns(2)
+        a,b=st.columns([1,1]) if not read_only else (st.container(),None)
         with a:
             if st.button("Apri pagina originale",key=prefix+"_open",icon=":material/description:",width="stretch"):
                 cached[prefix+"_preview"]=(hit.document,hit.page)
-        with b:
-            if st.button("Salva riferimento",key=prefix+"_save",icon=":material/bookmark_add:",width="stretch"):
-                _save(cached,hit)
+        if b is not None:
+            with b:
+                if st.button("Salva riferimento",key=prefix+"_save",icon=":material/bookmark_add:",width="stretch"):
+                    _save(cached,hit)
         if cached.get(prefix+"_preview")== (hit.document,hit.page):
             _preview(cached["docs"].documents[hit.document],hit.page,prefix)
     if len(hits)>1:
         with st.expander(f"Altri passaggi · {len(hits)-1}"):
             for i,other in enumerate(hits):
                 if i==index:continue
-                st.text(other.document+f" · PDF p. {other.page}")
+                st.text((_library_label(other.document) if read_only else other.document)+f" · PDF p. {other.page}")
                 st.text(other.evidence)
 
 
@@ -761,8 +775,100 @@ def _references(cached):
         st.rerun()
 
 
-def document_page(*,ready_example=False):
+def _library_label(name):
+    label=re.sub(r"^\d+\.","",re.sub(r"\.pdf(?=\s|$)","",name,flags=re.I))
+    label=label.replace("Codice_di_Rete","Codice di rete").replace("CdStocc","Codice di stoccaggio").replace("CdRig","Codice di rigassificazione")
+    return label.replace("_Rev"," · revisione ").replace("_"," ")
+
+
+def _library_search():
+    st.session_state[LIBRARY_ACTIVE]=st.session_state.get(LIBRARY_QUERY,"").strip()
+    st.session_state[LIBRARY_TOPIC]=None
+    st.session_state.pop(LIBRARY_READ,None)
+
+
+def _library_topic():
+    if topic:=st.session_state.get(LIBRARY_TOPIC):
+        st.session_state[LIBRARY_QUERY]=TOPICS[topic]
+        st.session_state[LIBRARY_ACTIVE]=TOPICS[topic]
+        st.session_state.pop(LIBRARY_READ,None)
+
+
+def _library_read(name=None):
+    st.session_state[LIBRARY_READ]=name
+    st.session_state[LIBRARY_ACTIVE]=""
+    st.session_state[LIBRARY_QUERY]=""
+    st.session_state[LIBRARY_TOPIC]=None
+
+
+def _library_tools(enabled):
+    st.session_state[LIBRARY_TOOLS]=enabled
+
+
+def _document_library():
+    """Visitor-first reading, using the existing archive/index and PDF evidence."""
+    st.caption("Esplora i codici di trasporto, stoccaggio e rigassificazione. Copie di archivio: la vigenza va verificata sulla fonte ufficiale.")
+    with st.form("document_library_search",border=False):
+        st.text_input("Cerca nei documenti",placeholder="Es. allocazione, garanzie o corrispettivi",max_chars=600,key=LIBRARY_QUERY)
+        st.form_submit_button("Cerca",icon=":material/search:",type="primary",on_click=_library_search)
+    st.pills("Esplora per tema",list(TOPICS),key=LIBRARY_TOPIC,on_change=_library_topic)
+    query=st.session_state.get(LIBRARY_ACTIVE,"")
+    requested=st.session_state.get(LIBRARY_READ)
+    if not query and not requested:
+        # Listing filenames is cheap; extraction, remote reads and indexing
+        # only start when the visitor searches or opens a document.
+        directory=ROOT/"data"/"public-regulatory"
+        try:manifest=_manifest(directory)
+        except OSError:manifest=();st.warning("Elenco delle copie locali non disponibile.")
+        if manifest:
+            st.markdown("**Documenti da esplorare**")
+            for name,size,*_ in manifest:
+                with st.container(border=True):
+                    title,action=st.columns([4,1],vertical_alignment="center")
+                    title.text(_library_label(name))
+                    title.caption(f"Copia disponibile · {size/1024/1024:.1f} MB")
+                    action.button("Leggi",key="library_read_"+name,on_click=_library_read,args=(name,),icon=":material/description:",width="stretch")
+        else:
+            st.caption("Cerca un tema per consultare le copie disponibili nell’archivio.")
+    else:
+        cached=_archive("Archivio pubblico",st.container(),read_only=True)
+        docs=cached["docs"]
+        if not docs.documents:
+            st.info("Nessuna copia consultabile al momento. Nessun caricamento richiesto.")
+        elif requested:
+            pdf=next((pdf for pdf in docs.documents.values() if pdf.name==requested),None)
+            if pdf is None:st.info("Questa copia non è più disponibile nell’archivio.")
+            else:
+                st.text(_library_label(pdf.title))
+                page=st.number_input("Pagina PDF",min_value=1,max_value=pdf.pages,value=1,step=1,key="library_page_"+pdf.digest)
+                _preview(pdf,int(page),"library")
+                st.download_button("Scarica questa copia",pdf.data,pdf.name,"application/pdf",on_click="ignore")
+        else:
+            saved=cached.get("library_search_result")
+            if not saved or saved[0]!=query:
+                cached.pop("library_search_preview",None)
+                st.session_state.pop("library_search_hit",None)
+                saved=(query,search(docs,query,"keywords"))
+                cached["library_search_result"]=saved
+            st.markdown("**Passaggi nei documenti**")
+            _results(cached,saved[1],"library_search",read_only=True)
+        st.button("Tutti i documenti",on_click=_library_read,icon=":material/arrow_back:")
+        _render_documents(cached,show_errors=False)
+    with st.popover("Altri strumenti documentali",icon=":material/more_horiz:"):
+        st.caption("Confronto tra edizioni, ricerca esatta, riferimenti e verifiche documentali.")
+        st.button("Apri strumenti",key="library_open_tools",on_click=_library_tools,args=(True,))
+
+
+def document_page(*,ready_example=False,visitor_first=False):
     header("Norme e documenti","")
+    if visitor_first:
+        target=st.session_state.get("desk_finding_target")
+        if isinstance(target,str) and registered_case(target):
+            st.session_state[LIBRARY_TOOLS]=True
+        if not st.session_state.get(LIBRARY_TOOLS):
+            _document_library()
+            return
+        st.button("Torna alla biblioteca",key="library_return",on_click=_library_tools,args=(False,),icon=":material/arrow_back:")
     pending=st.session_state.pop(NEXT_SCOPE,None)
     if pending in ("Archivio pubblico","I miei PDF"):
         st.session_state[SCOPE]=pending

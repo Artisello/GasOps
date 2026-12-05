@@ -237,7 +237,7 @@ def balancing() -> None:
 
 def regulatory() -> None:
     from .document_page import document_page
-    document_page()
+    document_page(visitor_first=True)
 
 
 def operations() -> None:
