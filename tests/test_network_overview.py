@@ -52,7 +52,8 @@ def test_both_home_modes_open_map_and_side_panel_without_api_calls(monkeypatch,t
         assert app.radio(key="overview_workspace").value=="Nessuno"
         assert not any(b.key=="workspace_example" for b in app.button)
         app.radio(key="overview_workspace").set_value("Scrivania BSO").run()
-        assert not app.exception and app.button(key="workspace_example")
+        assert not app.exception
+        assert not any(b.key=="workspace_example" for b in app.button)
         assert len(app.get("deck_gl_json_chart"))==1
     assert not any(b.key in {"workspace_open_balancing","workspace_open_settlement","workspace_open_operations"} for b in app.button)
 
