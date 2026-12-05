@@ -49,6 +49,13 @@ def test_bounded_forecast_reproducible_and_real_calendar():
     assert not risk["tails"]["99"]["available"]
     assert report["risk"]["nonoverlapping_paths"]<report["risk"]["calibration_paths"]
     assert not report["risk"]["calibrated_probability"]
+    total=sum(point["estimate"] for point in report["points"])
+    assert risk["empirical_frequency_below_point"]+risk["empirical_frequency_above_point"]<=1
+    assert risk["monte_carlo_diagnostics"]["distinct_paths_drawn"]<=risk["calibration_paths"]
+    for level,tail in risk["downside_tails"].items():
+        assert tail["available"]==risk["tails"][level]["available"]
+        if tail["available"]:assert 0<=tail["var"]<=tail["cvar"]<=total
+    assert all(point["lower_80"]<=point["empirical_median"]<=point["upper_80"] for point in report["points"])
     json.dumps(report,allow_nan=False)
 
 def test_short_history_point_only_without_invented_uncertainty():
@@ -129,7 +136,7 @@ def test_multiyear_model_uses_existing_regression_and_full_input_span():
     assert r["risk"]["backtest"]["windows"]>=20
     assert not r["risk"]["backtest"]["validated"]
     assert r["selection_scores"][f.ANNUAL]["mae_path"]<r["selection_scores"][f.BASELINE]["mae_path"]
-    assert set(r["selection_scores"])=={f.BASELINE,f.ANNUAL,f.ADAPTIVE,f.AUTOREGRESSIVE}
+    assert set(r["selection_scores"])=={f.BASELINE,f.ANNUAL,f.ADAPTIVE,f.AUTOREGRESSIVE,f.ENSEMBLE}
     assert all(v["n"]==r["selection_n"] for v in r["selection_scores"].values())
     assert r["selection_decision"]["autoregressive_training"]["training_paths"]==f.WINDOW-13
     assert r["selection_decision"]["autoregressive_exclusion"] is None
@@ -208,6 +215,11 @@ def test_exact_empirical_bands_and_tails_do_not_depend_on_seed(monkeypatch):
     assert first["points"]==second["points"]
     assert first["risk"]["p80_total_gwh"]==second["risk"]["p80_total_gwh"]
     assert first["risk"]["tails"]==second["risk"]["tails"]
+    assert first["risk"]["downside_tails"]==second["risk"]["downside_tails"]
+    assert first["risk"]["empirical_median_total_gwh"]==second["risk"]["empirical_median_total_gwh"]
+    a,b=first["risk"]["monte_carlo_diagnostics"],second["risk"]["monte_carlo_diagnostics"]
+    assert b["mean_total_mc_se_gwh"]==pytest.approx(a["mean_total_mc_se_gwh"]*np.sqrt(10))
+    assert not a["historical_evidence_increased"] and not a["forecast_uncertainty"]
     assert first["risk"]["empirical_frequency_above_point"]==second["risk"]["empirical_frequency_above_point"]
     assert first["risk"]["interval_method"]=="exact_empirical_support"
     assert first["risk"]["conditioning"]["used_paths"]<=first["calibration_paths"]
@@ -249,6 +261,7 @@ def test_replay_zero_loss_atoms_are_ties_not_var_breaches():
     assert t["mean_quantile_loss_gwh"]==0
     assert t["mean_es_identification_residual_gwh"]==0
     assert back["interval80_coverage"]==1
+    assert back["downside_tails"]["95"]["ties_at_var"]==back["downside_tails"]["95"]["windows"]
     assert not back["validated"]
 
 
@@ -547,4 +560,76 @@ def test_optional_direct_ridge_unavailable_does_not_remove_existing_models(monke
     r=f.build(seasonal_fixture(730),NOW,require_annual=True)
     assert r["available"] and r["model"]==f.ADAPTIVE
     assert f.AUTOREGRESSIVE not in r["selection_scores"]
+    assert f.ENSEMBLE not in r["selection_scores"]
     assert r["selection_decision"]["autoregressive_exclusion"]=="insufficient_common_paths_or_final_fit"
+
+
+def test_fixed_ensemble_adds_no_fits_and_can_pass_the_original_selection_gates(monkeypatch):
+    fits=[]
+    def ridge(*args):fits.append("ridge");return np.full(7,80.),{}
+    def annual(*args):fits.append("annual");return np.full(7,120.),np.full(7,125.)
+    monkeypatch.setattr(f,"_ridge_path",ridge)
+    monkeypatch.setattr(f,"_annual_pair",annual)
+    monkeypatch.setattr(f,"_predict",lambda *args:np.full(7,200.))
+    models=(f.BASELINE,f.ANNUAL,f.ADAPTIVE,f.AUTOREGRESSIVE,f.ENSEMBLE)
+    dates=pd.date_range("2026-01-01",periods=7)
+    predictions=f._predictions(None,dates,models)
+    assert fits==["ridge","annual"]
+    np.testing.assert_array_equal(predictions[f.ENSEMBLE],np.full(7,100.))
+    rows=[(d,np.full(7,100.),predictions) for d in pd.date_range("2025-01-01",periods=30)]
+    scores={m:f._score(rows,m) for m in models}
+    selected,decision=f._select_model(rows,scores,predictions,models)
+    assert selected==f.ENSEMBLE and decision["candidates"][selected]["eligible"]
+    assert decision["ensemble_weights"]=={f.ANNUAL:.5,f.AUTOREGRESSIVE:.5}
+    assert scores[selected]["mae_total_gwh"]==scores[selected]["mae_path"]==0
+    # A combination cannot bypass the existing promotion gate.
+    scores[f.ENSEMBLE]["rmse_path"]=1000.
+    assert f._select_model(rows,scores,predictions,models)[0]!=f.ENSEMBLE
+
+
+def test_interval_score_penalizes_both_misses_and_needlessly_wide_bands():
+    rows=[(actual,10.,8.,12.) for actual in (10.,15.,5.)]
+    result=f._interval_diagnostics(rows)
+    assert result["n"]==3 and result["coverage"]==pytest.approx(1/3)
+    assert result["mean_width"]==4 and result["mean_interval_score"]==24
+    assert result["bias"]==0 and result["mae"]==pytest.approx(10/3)
+    assert result["coverage_gap_pp"]==pytest.approx(100*(1/3-.8))
+    wide=f._interval_diagnostics([(a,p,-100.,100.) for a,p,_,_ in rows])
+    assert wide["coverage"]==1 and wide["mean_interval_score"]>result["mean_interval_score"]
+    missing=f._interval_diagnostics([])
+    assert missing["n"]==0 and all(value is None for key,value in missing.items() if key!="n")
+
+
+def test_replay_diagnoses_seven_horizons_and_both_loss_directions():
+    # A previous comparable season is needed to satisfy nominal tail support.
+    calendar=pd.date_range("2025-01-01",periods=450)
+    series=100+20*np.sin(np.arange(len(calendar))*2*np.pi/31)
+    rows=[(calendar[i],series[i:i+7],{f.BASELINE:np.full(7,100.)}) for i in range(len(calendar)-6)]
+    report=f._risk_replay(rows,f.BASELINE)
+    assert report["windows"]>=f.MIN_EVALUATION_WINDOWS
+    assert len(report["horizon_diagnostics"])==7
+    assert report["total_diagnostics"]["coverage"]==report["interval80_coverage"]
+    assert all(row["n"]==report["windows"] for row in report["horizon_diagnostics"])
+    assert all(row["mean_interval_score"]>=row["mean_width"]>=0 for row in report["horizon_diagnostics"])
+    for level in f.TAIL_LEVELS:
+        assert report["tails"][str(level)]["windows"]==report["downside_tails"][str(level)]["windows"]
+    assert report["downside_tails"]["90"]["windows"]>0
+    assert all(row["calibration_last_end"]<row["start"] for row in report["evaluations"])
+    json.dumps(report,allow_nan=False)
+
+
+def test_new_risk_directions_render_with_explicit_units_and_no_extra_controls(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from gasops_app import operational_demand_forecast_page as page
+    report=f.build(fixture(90),NOW)
+    report["model"]=f.ENSEMBLE  # View fixture, not a model promotion.
+    report["history_recovery"]={"attempts":{},"last_batch":None,"slice_attempts":{}}
+    monkeypatch.setattr(page,"current_report",lambda *args:report)
+    monkeypatch.setattr(page,"recovery_control",lambda *args:False)
+    app=AppTest.from_string("from gasops_app import operational_demand_forecast_page as page\npage.panel(None,None)",default_timeout=30).run()
+    assert not app.exception
+    frames=[item.value for item in app.dataframe]
+    tail_tables=[frame for frame in frames if "Scostamento" in frame]
+    assert tail_tables and all(set(frame["Scostamento"])=={"Sopra previsione","Sotto previsione"} for frame in tail_tables)
+    diagnostics=next(frame for frame in frames if "Orizzonte" in frame)
+    assert set(diagnostics["Unità"])=={"GWh","GWh/d"}

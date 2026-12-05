@@ -40,6 +40,7 @@ def lines(data,*,compact=False):
     if not data.get("available"):
         return ["Previsione SRG: "+data.get("reason","Non disponibile.")+
                 (" · "+str(data["observed_days"])+" giorni validi." if "observed_days" in data else "")]
+    from .operational_demand_forecast import ENSEMBLE,MIN_EVALUATION_WINDOWS
     pts=data["points"]
     risk=data["risk"]
     fmt=lambda v:numero(v,1)
@@ -59,6 +60,8 @@ def lines(data,*,compact=False):
         output.append('Modello di breve periodo: candidato congelato sulla selezione e verificato sul blocco successivo. Copertura annuale insufficiente; rischio non pubblicato.')
     elif data.get("reference_only"):
         output.append("Solo riferimento settimanale non validato: ripete la settimana precedente. Storico insufficiente per selezionare un modello.")
+    if data.get("selection_decision",{}).get("ensemble_weights") and data["model"]==ENSEMBLE:
+        output.append("Combinazione stagionale e Ridge con pesi fissi 50/50, selezionata prima della calibrazione.")
     for p in (pts[:1] if compact else pts):
         label="Stima giorno chiuso senza osservazione" if p["period_state"]=="closed_unobserved" else "Riferimento settimanale" if data.get("reference_only") or data.get("publication_state")=="evaluated_reference" else "Previsione"
         output.append(label+" "+p["day"]+": "+fmt(p["estimate"])+" GWh/d.")
@@ -73,10 +76,13 @@ def lines(data,*,compact=False):
                       " percorsi storici · "+str(risk["nonoverlapping_paths"])+" finestre non sovrapposte · "+
                       ("campione stagionale" if conditioning.get("method")=="seasonal_calendar" else "campione complessivo")+
                       ". Intervallo empirico P10–P90 del totale: "+fmt(lo)+"–"+fmt(hi)+" GWh.")
+        if mc:=risk.get("monte_carlo_diagnostics"):
+            output.append("Errore Monte Carlo sulla media: "+fmt(mc["mean_total_error_gwh"])+
+                " GWh rispetto al supporto esatto; più estrazioni non aggiungono osservazioni storiche.")
         for level in ("90","95","99"):
             t=risk["tails"][level]
             if t["available"] and t["var"] is not None and t["cvar"] is not None:
-                output.append("VaR "+level+"%: "+fmt(t["var"])+" GWh; CVaR "+level+"%: "+fmt(t["cvar"])+" GWh · esplorativi.")
+                output.append("Domanda sopra previsione · VaR "+level+"%: "+fmt(t["var"])+" GWh; CVaR "+level+"%: "+fmt(t["cvar"])+" GWh · esplorativi.")
             else:
                 output.append("VaR/CVaR "+level+"%: non disponibili (supporto storico insufficiente).")
             if "required_nonoverlapping_paths" in t:
@@ -84,6 +90,11 @@ def lines(data,*,compact=False):
                     str(t["required_nonoverlapping_paths"])+" settimane non sovrapposte · "+
                     ("soglia minima raggiunta, indipendenza non verificata." if not t["additional_nonoverlapping_paths"] else
                      str(t["additional_nonoverlapping_paths"])+" settimane aggiuntive minime; supporto insufficiente."))
+        for level in (("90",) if compact else ("90","95","99")):
+            lower=risk.get("downside_tails",{}).get(level,{})
+            if lower.get("available"):
+                output.append("Domanda sotto previsione · VaR "+level+"%: "+fmt(lower["var"])+" GWh; CVaR "+level+"%: "+
+                              fmt(lower["cvar"])+" GWh · stessi limiti di supporto storico, non un costo monetario.")
     else:
         output.append("Monte Carlo e VaR/CVaR non disponibili: "+risk.get("reason","Campione insufficiente."))
     back=risk.get("backtest",{})
@@ -93,6 +104,11 @@ def lines(data,*,compact=False):
                       ("N/D" if coverage is None else fmt(coverage*100)+"%")+
                       " · "+("campione insufficiente" if back["interval_status"]=="insufficient_evaluation_support"
                               else "diagnostica descrittiva")+".")
+        horizons=[row for row in back.get("horizon_diagnostics",[]) if row["n"]>=MIN_EVALUATION_WINDOWS]
+        if horizons:
+            weakest=min(horizons,key=lambda row:row["coverage"])
+            output.append("Copertura giornaliera minima nel replay: D+"+str(weakest["horizon"])+" · "+
+                          fmt(100*weakest["coverage"])+"% per la fascia nominale 80%; diagnostica retrospettiva.")
         for level,t in back.get("tails",{}).items():
             if "required_evaluation_windows" in t:
                 output.append("Replay VaR/CVaR "+level+"%: "+str(t["windows"])+"/"+

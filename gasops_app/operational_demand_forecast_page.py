@@ -4,7 +4,7 @@ import os
 from .forecast import engine_revision
 import streamlit as st
 import plotly.graph_objects as go
-from .operational_demand_forecast import build,cached_bundle,ANNUAL,ADAPTIVE,AUTOREGRESSIVE
+from .operational_demand_forecast import build,cached_bundle,ANNUAL,ADAPTIVE,AUTOREGRESSIVE,ENSEMBLE
 from .visuals import chart_style,plot
 from .italiano import numero
 from .gas_calendar import closed_gas_day
@@ -209,7 +209,7 @@ def panel(store,now):
     if reference:
         st.warning("Riferimento settimanale: nessun candidato stagionale ha superato tutti i criteri di promozione. Consulta il confronto nella sezione Qualità previsione e rischio domanda.")
     _plot_series(report,"Riferimento settimanale" if reference else "Previsione SRG",reference=reference)
-    model={ANNUAL:"Regressione stagionale annuale", ADAPTIVE:"Regressione stagionale annuale · livello recente", AUTOREGRESSIVE:"Ridge autoregressivo · percorso diretto a 7 giorni", "weekday_median":"Mediana per giorno della settimana",
+    model={ANNUAL:"Regressione stagionale annuale", ADAPTIVE:"Regressione stagionale annuale · livello recente", AUTOREGRESSIVE:"Ridge autoregressivo · percorso diretto a 7 giorni", ENSEMBLE:"Combinazione stagionale e Ridge · pesi 50/50", "weekday_median":"Mediana per giorno della settimana",
            "weekly_naive":"Riferimento settimana precedente"}[report["model"]]
     st.caption(model+" · input della previsione: "+report["model_training_first"]+" — "+report["model_training_last"]+
         " ("+str(report["model_training_days"])+" giorni validi).")
@@ -227,6 +227,8 @@ def panel(store,now):
         if report["selection_n"]:
             st.dataframe([{"Modello":m,**v} for m,v in report["selection_scores"].items() if v],hide_index=True,width="stretch")
             decision=report.get("selection_decision",{})
+            if decision.get("ensemble_weights"):
+                st.caption("Combinazione 50/50 dei percorsi stagionale e Ridge: pesi fissi, stessi criteri di promozione, nessun fitting aggiuntivo.")
             seasons=decision.get("selection_seasons",{})
             if seasons:
                 labels={"winter":"Inverno","spring":"Primavera","summer":"Estate","autumn":"Autunno"}
@@ -274,18 +276,26 @@ def panel(store,now):
                 " utilizzati. Non è una calibrazione meteorologica.")
         if risk["available"]:
             lo,hi=risk["p80_total_gwh"]
-            st.caption("Monte Carlo · 10.000 estrazioni da "+str(risk["calibration_paths"])+" percorsi storici. Totale 7 giorni, intervallo empirico 80% (supporto esatto): "+numero(lo,0)+"–"+numero(hi,0)+" GWh.")
-            st.dataframe([{"Livello":level+"%","VaR (GWh)":v["var"],"CVaR (GWh)":v["cvar"],
+            st.caption("Monte Carlo · "+numero(risk["simulations"],0)+" estrazioni da "+str(risk["calibration_paths"])+" percorsi storici. Totale 7 giorni, intervallo empirico 80% (supporto esatto): "+numero(lo,0)+"–"+numero(hi,0)+" GWh.")
+            if (median:=risk.get("empirical_median_total_gwh")) is not None:
+                st.caption("Totale del modello: "+numero(sum(p["estimate"] for p in report["points"]),0)+
+                    " GWh · mediana dei percorsi empirici: "+numero(median,0)+" GWh. La mediana non sostituisce la previsione selezionata.")
+            if mc:=risk.get("monte_carlo_diagnostics"):
+                st.caption("Errore Monte Carlo sulla media: "+numero(mc["mean_total_error_gwh"],1)+
+                    " GWh rispetto al supporto esatto · errore standard delle estrazioni: "+numero(mc["mean_total_mc_se_gwh"],1)+
+                    " GWh. Più estrazioni non aggiungono settimane storiche.")
+            directions=(("Sopra previsione",risk["tails"]),("Sotto previsione",risk.get("downside_tails",{})))
+            st.dataframe([{"Scostamento":direction,"Livello":level+"%","VaR (GWh)":v["var"],"CVaR (GWh)":v["cvar"],
                 "Massa storica in coda":v["historical_tail_mass"],"Massa non sovrapposta":v["nonoverlapping_tail_mass"],
                 "Settimane aggiuntive minime":v["additional_nonoverlapping_paths"],
                 "Esito":{"insufficient_nominal_support":"Non disponibile","insufficient_disjoint_support":"Esplorativo · settimane insufficienti",
                          "descriptive_disjoint_support":"Descrittivo · non validato"}[v["support_status"]]}
-                for level,v in risk["tails"].items()],hide_index=True,width="stretch")
-            st.caption("Rischio di domanda: eccesso positivo rispetto al fabbisogno previsto, non deficit di mercato né costo monetario. Percorsi sovrapposti; numero non sovrapposto: "+str(risk["nonoverlapping_paths"])+". Le code sono esplorative, non probabilità calibrate. Anche settimane disgiunte possono essere correlate.")
-            sensitivity=[{"Livello":level+"%","Fasi con supporto":v["phase_sensitivity"]["eligible_phases"],
+                for direction,tails in directions for level,v in tails.items()],hide_index=True,width="stretch")
+            st.caption("Code volumetriche nei due versi rispetto al fabbisogno previsto, non deficit di mercato né costo monetario. Percorsi sovrapposti; numero non sovrapposto: "+str(risk["nonoverlapping_paths"])+". Le code sono esplorative, non probabilità calibrate. Anche settimane disgiunte possono essere correlate.")
+            sensitivity=[{"Scostamento":direction,"Livello":level+"%","Fasi con supporto":v["phase_sensitivity"]["eligible_phases"],
                 "VaR min–max (GWh)":v["phase_sensitivity"]["var_range_gwh"],
                 "CVaR min–max (GWh)":v["phase_sensitivity"]["cvar_range_gwh"]}
-                for level,v in risk["tails"].items() if v["phase_sensitivity"]["eligible_phases"]>=2]
+                for direction,tails in directions for level,v in tails.items() if v["phase_sensitivity"]["eligible_phases"]>=2]
             if sensitivity:
                 st.caption("Sensibilità alle sette possibili fasi di calendario · non intervallo di confidenza.")
                 st.dataframe(sensitivity,hide_index=True,width="stretch")
@@ -298,14 +308,23 @@ def panel(store,now):
                 ("N/D" if coverage is None else numero(100*coverage,1)+"%")+
                 " · "+("campione insufficiente" if backtest["interval_status"]=="insufficient_evaluation_support" else "diagnostica descrittiva")+".")
             if backtest.get("tails"):
-                st.dataframe([{"Livello":level+"%","Settimane valutate":t["windows"],
+                st.dataframe([{"Scostamento":direction,"Livello":level+"%","Settimane valutate":t["windows"],
                     "Superamenti VaR":t["strict_exceedances"],"Pari al VaR":t["ties_at_var"],
                     "Superamenti di riferimento":t["expected_strict_exceedances_reference"],
                     "Settimane minime":t["required_evaluation_windows"],
                     "Settimane mancanti":t["additional_evaluation_windows"],
                     "Residuo medio ES (GWh)":t["mean_es_identification_residual_gwh"],
                     "Esito":"Supporto insufficiente" if t["status"]=="insufficient_evaluation_support" else "Descrittivo"}
-                    for level,t in backtest["tails"].items()],hide_index=True,width="stretch")
+                    for direction,tails in (("Sopra previsione",backtest["tails"]),("Sotto previsione",backtest.get("downside_tails",{})))
+                    for level,t in tails.items()],hide_index=True,width="stretch")
+            diagnostics=[("Totale 7 giorni","GWh",backtest.get("total_diagnostics",{}))]+[
+                ("D+"+str(row["horizon"]),"GWh/d",row) for row in backtest.get("horizon_diagnostics",[])]
+            if any(row.get("n") for _,_,row in diagnostics):
+                st.dataframe([{"Orizzonte":label,"Unità":unit,"Settimane":row["n"],
+                    "Copertura 80%":100*row["coverage"],"MAE":row["mae"],"Bias stima−osservato":row["bias"],
+                    "Ampiezza media":row["mean_width"],"Score intervallo 80%":row["mean_interval_score"]}
+                    for label,unit,row in diagnostics if row.get("n")],hide_index=True,width="stretch")
+                st.caption("Lo score penalizza sia intervalli ampi sia osservazioni fuori fascia; meno è meglio. Copertura descrittiva, senza ampliamento automatico delle fasce.")
             st.caption("Replay con soli errori precedenti alla settimana valutata; storico revisionabile. Nessuna certificazione statistica di VaR o CVaR.")
         st.download_button("Scarica previsione e rischio SRG",json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),
             "igor-srg-demand-forecast.json","application/json",key="overview_srg_forecast_export",on_click="ignore")

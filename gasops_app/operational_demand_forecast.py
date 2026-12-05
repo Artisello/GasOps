@@ -25,6 +25,7 @@ RESERVED_CALIBRATION_DAYS=180
 ANNUAL="Seasonal regression"
 ADAPTIVE="Seasonal regression · recent level"
 AUTOREGRESSIVE="Ridge · direct 7-day path"
+ENSEMBLE="Ensemble · seasonal + Ridge"
 MIN_RIDGE_PATHS=120
 LEVEL_DAYS=7
 LEVEL_WEIGHT=.5
@@ -113,7 +114,7 @@ def _annual_ready(train,*,historical=False):
 
 
 def _models(train):
-    return (BASELINE,ANNUAL,ADAPTIVE,AUTOREGRESSIVE) if _annual_ready(train) else (BASELINE,CHALLENGER)
+    return (BASELINE,ANNUAL,ADAPTIVE,AUTOREGRESSIVE,ENSEMBLE) if _annual_ready(train) else (BASELINE,CHALLENGER)
 
 
 def _annual_pair(train,dates):
@@ -154,17 +155,22 @@ def _ridge_path(train,dates):
 
 def _predictions(train,dates,models,*,evidence=None):
     result={}
-    if AUTOREGRESSIVE in models:
+    if AUTOREGRESSIVE in models or ENSEMBLE in models:
         result[AUTOREGRESSIVE],info=_ridge_path(train,dates)
         if evidence is not None:evidence.update(info)
     if ANNUAL in models and ADAPTIVE in models:
         result[ANNUAL],result[ADAPTIVE]=_annual_pair(train,dates)
     for model in models:
-        if model not in result:result[model]=_predict(train,dates,model)
-    return result
+        if model!=ENSEMBLE and model not in result:result[model]=_predict(train,dates,model)
+    if ENSEMBLE in models:
+        if ANNUAL not in result:result[ANNUAL]=_predict(train,dates,ANNUAL)
+        # Fixed before selection; no fitted weights or additional model fit.
+        result[ENSEMBLE]=(result[ANNUAL]+result[AUTOREGRESSIVE])/2
+    return {model:result[model] for model in models}
 
 
 def _predict(train,dates,model):
+    if model==ENSEMBLE:return _predictions(train,dates,(ENSEMBLE,))[ENSEMBLE]
     if model==AUTOREGRESSIVE:return _ridge_path(train,dates)[0]
     if model==ADAPTIVE:return _annual_pair(train,dates)[1]
     if model==ANNUAL:
@@ -214,6 +220,8 @@ def _score(rows,model):
             "bias":float(error.mean()),"wape":float(100*np.abs(error).sum()/actual.sum()) if actual.sum()>0 else None,
             "mae_h7":float(np.abs(path_errors[:,-1]).mean()),
             "mae_path":float(np.abs(path_errors).mean()),
+            "mae_total_gwh":float(np.abs(path_errors.sum(axis=1)).mean()),
+            "bias_total_gwh":float(path_errors.sum(axis=1).mean()),
             "rmse_path":float(np.sqrt(np.mean(path_errors**2)))}
 
 
@@ -269,6 +277,7 @@ def _select_model(selection,scores,candidates,models):
     if eligible:selected=min(eligible,key=lambda m:(scores[m]["mae_path"],scores[m]["mae"]))
     return selected,{"policy":"lowest_eligible_selection_path_mae_v1",
                      "selected":selected,"candidates":decisions,
+                     "ensemble_weights":{ANNUAL:.5,AUTOREGRESSIVE:.5} if ENSEMBLE in models else None,
                      "recent_level_days":LEVEL_DAYS if ADAPTIVE in models else None,
                      "recent_level_weight":LEVEL_WEIGHT if ADAPTIVE in models else None}
 
@@ -368,39 +377,22 @@ def _tail_summary(losses,nonoverlap,*,starts=None):
     return tails
 
 
-def _risk_replay(calibration,model):
-    """Prequential diagnostics on disjoint target weeks within calibration.
+def _interval_diagnostics(rows):
+    """Central 80% interval score: width plus ten times each missed GWh."""
+    keys=("coverage","mae","rmse","bias","mean_width","mean_interval_score","coverage_gap_pp")
+    if not rows:return {"n":0,**dict.fromkeys(keys)}
+    actual,predicted,low,high=np.asarray(rows,dtype=float).T
+    error=predicted-actual
+    coverage=float(np.mean((low<=actual)&(actual<=high)))
+    width=high-low
+    score=width+10*(np.maximum(low-actual,0)+np.maximum(actual-high,0))
+    return {"n":len(rows),"coverage":coverage,"mae":float(np.abs(error).mean()),
+            "rmse":float(np.sqrt(np.mean(error**2))),"bias":float(error.mean()),
+            "mean_width":float(width.mean()),"mean_interval_score":float(score.mean()),
+            "coverage_gap_pp":100*(coverage-.8)}
 
-    The model choice was made on an earlier, purged selection block.
-    At each evaluation origin use only calibration targets ending before
-    that origin, with the same calendar conditioning and tail-mass gate.
-    Revised historical labels are not original forecast vintages.
-    """
-    rows=sorted(calibration,key=lambda r:r[0])
-    intervals=[]
-    tails={level:[] for level in TAIL_LEVELS}
-    last_eval=None
-    for start,actual,predictions in rows:
-        if last_eval is not None and start<last_eval+timedelta(days=HORIZON):continue
-        prior=[r for r in rows if r[0]+timedelta(days=HORIZON)<=start]
-        dates=pd.date_range(start,periods=HORIZON)
-        pool,info=_calibration_pool(prior,dates)
-        if len(pool)<MIN_PATHS:continue
-        estimates=predictions[model]
-        support=_support(pool,model,estimates)
-        totals=support.sum(axis=1)
-        low,high=np.quantile(totals,[.1,.9])
-        observed=float(actual.sum())
-        loss=max(0.,observed-float(estimates.sum()))
-        empirical=np.maximum(0,totals-estimates.sum())
-        intervals.append({"start":start.date().isoformat(),
-            "calibration_last_end":(pool[-1][0]+timedelta(days=HORIZON-1)).date().isoformat(),
-            "paths":len(pool),"method":info["method"],
-            "covered":bool(low<=observed<=high)})
-        last_eval=start
-        for level,tail in _tail_summary(empirical,info["used_nonoverlapping_paths"]).items():
-            if tail["available"]:
-                tails[int(level)].append((loss,tail["var"],tail["cvar"]))
+
+def _replay_tail_scores(tails):
     summary={}
     for level,entries in tails.items():
         n=len(entries)
@@ -427,12 +419,56 @@ def _risk_replay(calibration,model):
                 # ES = VaR + E[(L-VaR)+]/(1-alpha), valid also at atoms.
                 mean_es_identification_residual_gwh=float(np.mean(es-var-np.maximum(loss-var,0)/(1-alpha))))
         summary[str(level)]=row
+    return summary
+
+
+def _risk_replay(calibration,model):
+    """Replay disjoint target weeks using only fully matured prior paths.
+
+    The frozen point model is never selected on this block. Daily and total
+    intervals share the same joint empirical support; no coverage tuning.
+    """
+    rows=sorted(calibration,key=lambda r:r[0])
+    intervals=[]
+    daily=[]
+    tails={level:[] for level in TAIL_LEVELS}
+    downside={level:[] for level in TAIL_LEVELS}
+    last_eval=None
+    for start,actual,predictions in rows:
+        if last_eval is not None and start<last_eval+timedelta(days=HORIZON):continue
+        prior=[r for r in rows if r[0]+timedelta(days=HORIZON)<=start]
+        dates=pd.date_range(start,periods=HORIZON)
+        pool,info=_calibration_pool(prior,dates)
+        if len(pool)<MIN_PATHS:continue
+        estimates=predictions[model]
+        support=_support(pool,model,estimates)
+        totals=support.sum(axis=1)
+        low,high=np.quantile(totals,[.1,.9])
+        day_low,day_high=np.quantile(support,[.1,.9],axis=0)
+        daily.append(np.asarray((actual,estimates,day_low,day_high)))
+        observed=float(actual.sum())
+        point=float(estimates.sum())
+        intervals.append({"start":start.date().isoformat(),
+            "calibration_last_end":(pool[-1][0]+timedelta(days=HORIZON-1)).date().isoformat(),
+            "paths":len(pool),"method":info["method"],"actual_total_gwh":observed,
+            "point_total_gwh":point,"lower80_total_gwh":float(low),"upper80_total_gwh":float(high),
+            "covered":bool(low<=observed<=high)})
+        last_eval=start
+        for direction,entries in ((1,tails),(-1,downside)):
+            loss=max(0.,direction*(observed-point))
+            empirical=np.maximum(0,direction*(totals-point))
+            for level,tail in _tail_summary(empirical,info["used_nonoverlapping_paths"]).items():
+                if tail["available"]:entries[int(level)].append((loss,tail["var"],tail["cvar"]))
     n=len(intervals)
+    totals=[tuple(row[k] for k in ("actual_total_gwh","point_total_gwh","lower80_total_gwh","upper80_total_gwh")) for row in intervals]
+    horizons=[{"horizon":i+1,**_interval_diagnostics([tuple(row[:,i]) for row in daily])} for i in range(HORIZON)]
     return {"method":"chronological_disjoint_target_replay_v1","windows":n,
             "interval80_covered":sum(r["covered"] for r in intervals),
             "interval80_coverage":sum(r["covered"] for r in intervals)/n if n else None,
             "interval_status":"descriptive_only" if n>=MIN_EVALUATION_WINDOWS else "insufficient_evaluation_support",
-            "tails":summary,"evaluations":intervals,
+            "tails":_replay_tail_scores(tails),"downside_tails":_replay_tail_scores(downside),
+            "total_diagnostics":_interval_diagnostics(totals),"horizon_diagnostics":horizons,
+            "evaluations":intervals,
             "historical_vintages_verified":False,"validated":False,
             "limitation":"Retrospective replay on revised labels. Disjoint targets are not necessarily independent. No formal coverage or ES acceptance test."}
 
@@ -518,8 +554,9 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
     if AUTOREGRESSIVE in models and (not np.isfinite(candidates[AUTOREGRESSIVE]).all()
                                       or len(paths)<MIN_SELECTION):
         ridge_exclusion="insufficient_common_paths_or_final_fit"
-        models=tuple(m for m in models if m!=AUTOREGRESSIVE)
+        models=tuple(m for m in models if m not in (AUTOREGRESSIVE,ENSEMBLE))
         candidates.pop(AUTOREGRESSIVE)
+        candidates.pop(ENSEMBLE,None)
         paths=_paths(series,models)
     selection_days=None
     if ANNUAL in models:
@@ -565,7 +602,7 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
                 "publication_state":"insufficient_selection","reference":_reference(series,flags,last,closed),
                 "reason":"Servono più confronti cronologici per il modello stagionale e il rischio.",
                 "risk":{"available":False,"reason":"Selezione insufficiente."}}
-    train=series if selected in (ANNUAL,ADAPTIVE,AUTOREGRESSIVE) else series.iloc[-7 if selected==BASELINE else -28:]
+    train=series if selected in (ANNUAL,ADAPTIVE,AUTOREGRESSIVE,ENSEMBLE) else series.iloc[-7 if selected==BASELINE else -28:]
     used=train.dropna()
     # Actual input span of the published point model, separate from the
     # broader data available for retrospective comparison and risk.
@@ -593,23 +630,38 @@ def build(bundle,now,*,require_annual=False,history_in_progress=False):
         # Monte Carlo scenarios remain reproducible, but display bands and
         # tail statistics do not depend on sampling noise or seed.
         support=_support(pool,selected,estimates)
-        low,high=np.quantile(support,[.1,.9],axis=0)
+        low,median,high=np.quantile(support,[.1,.5,.9],axis=0)
         for i,p in enumerate(points):
-            p.update(lower_80=float(low[i]),upper_80=float(high[i]))
+            p.update(lower_80=float(low[i]),upper_80=float(high[i]),empirical_median=float(median[i]))
         if not short_term:
             rng=np.random.default_rng(SEED)
-            sample=support[rng.integers(len(support),size=SIMULATIONS)]
-            losses=np.maximum(0,sample.sum(axis=1)-estimates.sum())
-            empirical=np.maximum(0,support.sum(axis=1)-estimates.sum())
+            indices=rng.integers(len(support),size=SIMULATIONS)
+            sampled_totals=support[indices].sum(axis=1)
+            totals=support.sum(axis=1)
+            point=float(estimates.sum())
+            losses=np.maximum(0,sampled_totals-point)
+            empirical=np.maximum(0,totals-point)
+            below=np.maximum(0,point-totals)
             # Discrete empirical support, not number of Monte Carlo draws.
             nonoverlap=conditioning["used_nonoverlapping_paths"]
             tails=_tail_summary(empirical,nonoverlap,starts=[r[0] for r in pool])
             risk={"available":True,"calibration_paths":len(pool),"conditioning":conditioning,"simulations":SIMULATIONS,"seed":SEED,
                   "loss_definition":risk["loss_definition"],"tails":tails,
-                  "p80_total_gwh":[float(x) for x in np.quantile(support.sum(axis=1),[.1,.9])],
+                  "downside_loss_definition":"max(sum(SRG point forecast)-sum(SRG simulated),0) GWh over 7 gas days",
+                  "downside_tails":_tail_summary(below,nonoverlap,starts=[r[0] for r in pool]),
+                  "p80_total_gwh":[float(x) for x in np.quantile(totals,[.1,.9])],
+                  "empirical_median_total_gwh":float(np.median(totals)),
                   "interval_method":"exact_empirical_support",
                   "empirical_frequency_above_point":float(np.mean(empirical>0)),
+                  "empirical_frequency_below_point":float(np.mean(below>0)),
                   "scenario_frequency_above_point":float(np.mean(losses>0)),
+                  "monte_carlo_diagnostics":{
+                      "method":"iid_complete_residual_paths","distinct_paths_drawn":int(len(np.unique(indices))),
+                      "mean_total_error_gwh":float(sampled_totals.mean()-totals.mean()),
+                      "mean_total_mc_se_gwh":float(totals.std()/np.sqrt(SIMULATIONS)),
+                      "max_p80_endpoint_error_gwh":float(np.max(np.abs(np.quantile(sampled_totals,[.1,.9])-np.quantile(totals,[.1,.9])))),
+                      "frequency_above_point_abs_error":abs(float(np.mean(losses>0))-float(np.mean(empirical>0))),
+                      "historical_evidence_increased":False,"forecast_uncertainty":False},
                   "overlapping_paths":True,"nonoverlapping_paths":nonoverlap,"calibrated_probability":False,
                   "limitation":"Retrospective empirical scenario frequencies; calendar conditioning is not validated weather conditioning; revised labels and overlapping paths; not market shortfall or monetary VaR."}
     risk["backtest"]={} if short_term else _risk_replay(calibration,selected)
