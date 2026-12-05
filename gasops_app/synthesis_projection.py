@@ -10,6 +10,35 @@ def encode(data):
 SHARED_SUPPORT_HINT=("Gli estratti in shared_support sono definiti una sola volta: "
                      "support_id nei sources di un agente indica l'identico estratto. "
                      "Cita solo A/S da reference_ids, mai support_id.")
+SHARED_TEXT_HINT=("text_ref rinvia al testo identico in shared_text; espandilo nel suo campo. "
+                  "T1/T2 non sono fonti: cita solo reference_ids.")
+
+
+def compact_repeated_text(payload):
+    """Intern repeated long text losslessly; dates, values and IDs stay typed."""
+    counts=Counter()
+    fields={"summary","support","limitation","definition","reason","description"}
+    def scan(value):
+        if isinstance(value,dict):
+            for key,item in value.items():
+                if key in fields and isinstance(item,str) and len(item)>=160:counts[item]+=1
+                else:scan(item)
+        elif isinstance(value,list):
+            for item in value:scan(item)
+    scan(payload)
+    repeated=[text for text,count in counts.items() if count>1][:32]
+    texts={text:"T"+str(i+1) for i,text in enumerate(repeated)}
+    if not texts:return payload,False
+    def project(value):
+        if isinstance(value,dict):
+            return {key:({"text_ref":texts[item]} if key in fields and isinstance(item,str) and item in texts
+                         else project(item)) for key,item in value.items()}
+        if isinstance(value,list):return [project(item) for item in value]
+        return value
+    compact={**project(payload),"shared_text":{identifier:text for text,identifier in texts.items()}}
+    if len(encode(compact).encode("utf-8"))+len(SHARED_TEXT_HINT.encode("utf-8"))+1>=len(encode(payload).encode("utf-8")):
+        return payload,False
+    return compact,True
 
 
 def compact_shared_support(payload):

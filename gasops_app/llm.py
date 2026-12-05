@@ -37,6 +37,12 @@ EXECUTIVE_BRIEFING = """Briefing per il responsabile Balancing, Settlement & Mar
 # The essential briefing already renders its numeric tables locally. Ask for
 # concise interpretation rather than another transcription of every metric.
 ESSENTIAL_BRIEFING = """Briefing gas essenziale. Massimo tre segnali e due verifiche, con riferimenti. Una sola misura per frase, periodo e perimetro espliciti. Preferisci interpretazione prudente alle ripetizioni dei numeri già nel report locale. Se un dato è ambiguo, omettilo. SRG: prelievi di tre aggregati, non totale nazionale; Eurostat: bilancio contabile mensile, non bilancio fisico. CMEM,m ARERA: riferimento mensile gas, non spot; ACER: GNL o differenziale GNL–TTF, non TTF diretto; Terna: GWh elettrici, non gas. AGSI+/ALSI: scorte e flussi, non capacità libera. IIP: record UMM nella finestra, non eventi distinti né prova di assenza. Distingui previsioni, provvisorio, stime e osservazioni. Nessuna causalità, adeguatezza o equilibrio non dimostrati; nessuna simulazione o settlement. Priorità di verifica specifiche."""
+COMPACT_SUMMARY = ("Rispondi brevemente in italiano, solo al quesito e con le evidenze fornite. "
+    "Conserva fonte, periodo, perimetro e unità; distingui osservazioni, previsioni, stime e lacune. "
+    "SRG: tre aggregati, non totale nazionale; Eurostat: bilancio mensile contabile, non equilibrio fisico. "
+    "Terna: elettricità, non gas; CMEM,m: riferimento mensile, non spot; ACER GNL/spread non sono TTF diretto. "
+    "Scorte non sono flussi o capacità libera. Zero UMM non prova assenza di interruzioni. "
+    "Non inventare numeri, norme, causalità o decisioni operative.")
 
 
 @dataclass(frozen=True)
@@ -221,7 +227,7 @@ def _evidence(results: Mapping[Agent, Result], *, external=False) -> dict:
 
 
 class CompatibleReasoner:
-    def __init__(self, config: LLMConfig, reserve=None, synthesis_cache=None, fallback=None, *, free_only=False):
+    def __init__(self, config: LLMConfig, reserve=None, synthesis_cache=None, fallback=None, *, free_only=False, economical=False):
         self.config = config
         self.reserve = reserve
         fallbacks=() if fallback is None else fallback if isinstance(fallback,tuple) else (fallback,)
@@ -249,9 +255,12 @@ class CompatibleReasoner:
         self.fallback_failed=False
         self.fallback_attempts=0
         self.fallback_successes=0
-        self.synthesis_cache=synthesis_cache if not fallbacks else None
+        self.economical=economical
+        self.synthesis_cache=synthesis_cache
         self.synthesis_cache_hits=0
         self.provider_blocked=0
+        self.token_preflight_blocked=0
+        self.estimated_prompt_tokens=0
         self.completion_budget=0
         self.calls = 0
         self.usage_reports = []
@@ -383,6 +392,14 @@ class CompatibleReasoner:
                 and not tools and messages[0].get("content")==SYNTHESIS_SYSTEM
                 and "Rispondi in 2–4 frasi:" in messages[-1].get("content","").split("\n{",1)[0]):
             body["max_completion_tokens"]=1536
+        if self.economical and not tools:
+            field="max_completion_tokens" if self.config.groq else "max_tokens"
+            synthesis=messages[0].get("content")==SYNTHESIS_SYSTEM
+            if synthesis:
+                full="EXECUTIVE_BRIEFING_V1" in messages[-1].get("content","") and "ESSENTIAL_BRIEFING_V1" not in messages[-1].get("content","")
+                body[field]=min(body[field],(2048 if full else 1536) if self.config.groq else (1024 if full else 768))
+            elif messages[0].get("content")==SOURCE_ROUTER:
+                body[field]=min(body[field],512 if self.config.groq else 256)
         if tools:
             body["tools"] = [{
                 "type": "function",
@@ -398,10 +415,26 @@ class CompatibleReasoner:
         size=len(json.dumps(body).encode("utf-8"))
         if size>32_000 or self.calls>=3:
             raise ModelUnavailable("Limite interno della richiesta AI raggiunto.")
-        cooldown=resilience.snapshot(self.config).get("cooldown_seconds",0)
+        provider=resilience.snapshot(self.config)
+        cooldown=provider.get("cooldown_seconds",0)
         if cooldown:
             self.provider_blocked+=1
             raise ProviderTransient(f"Limite del provider raggiunto. Pausa {'Groq' if self.config.groq else 'provider'}: riprova tra {cooldown} s; calcoli locali disponibili.")
+        # A conservative estimate, not the provider's measured token usage.
+        estimated=(len(json.dumps({k:body[k] for k in ("messages","tools") if k in body},ensure_ascii=False).encode("utf-8"))+2)//3+64
+        remaining=provider.get("remaining_tokens")
+        if (self.economical and self.config.groq and remaining is not None
+            and ((provider.get("token_reset_seconds") or 0)>0 or provider.get("header_age_seconds",300)<=10)):
+            minimum=1024 if self.config.model in {"openai/gpt-oss-120b","openai/gpt-oss-20b"} else 384
+            field="max_completion_tokens"
+            minimum=min(minimum,body[field])
+            if remaining<estimated+minimum:
+                self.token_preflight_blocked+=1
+                wait=provider.get("token_reset_seconds")
+                raise ProviderTransient("Budget token del provider insufficiente per questa richiesta"+
+                    (f"; riprova tra {wait} s" if wait else "")+". Dati e calcoli locali disponibili.")
+            body[field]=min(body[field],remaining-estimated)
+        size=len(json.dumps(body).encode("utf-8"))
         if self.reserve is not None:
             try:
                 accepted=self.reserve()
@@ -410,6 +443,7 @@ class CompatibleReasoner:
             if not accepted:
                 raise ModelUnavailable("Quota interna AI raggiunta. Usa il report deterministico.")
         self.calls+=1
+        self.estimated_prompt_tokens+=estimated
         self.completion_budget+=body.get("max_completion_tokens",body.get("max_tokens",0))
         self.request_bytes+=size
         headers = {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
@@ -467,6 +501,8 @@ class CompatibleReasoner:
                        synthesis_evidence_bytes=self.synthesis_evidence_bytes,
                        synthesis_evidence_saved_bytes=self.synthesis_evidence_saved_bytes)
         if self.provider_blocked:out["provider_blocked"]=self.provider_blocked
+        if self.token_preflight_blocked:out["token_preflight_blocked"]=self.token_preflight_blocked
+        if self.estimated_prompt_tokens:out["estimated_prompt_tokens"]=self.estimated_prompt_tokens
         if self.fallback_attempts:out["fallback_attempts"]=self.fallback_attempts
         if self.fallback_successes:out["fallback_responses"]=self.fallback_successes
         if self.validation_rejections:out["validation_rejections"]=self.validation_rejections
@@ -631,12 +667,14 @@ class CompatibleReasoner:
         codes,aliases=reference_index(valid_ids,public)
         # Bind each identifier to its actual evidence in the input. Keep
         # canonical names accepted for older providers, without fuzzy matching.
-        payload={"question":question,"verified_tool_results":allowed,
+        payload={"verified_tool_results":allowed,
                  "public_operational_context":public,"reference_ids":codes}
         if day:
             payload["requested_day"]=day.isoformat()
         if executive and operational_day:
             payload["operational_gas_day"]=operational_day
+        # Stable evidence precedes the varying question for provider prefix caching.
+        payload["question"]=question
         def encode(data):
             return json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
         original_size=len(encode(payload).encode("utf-8"))
@@ -644,6 +682,9 @@ class CompatibleReasoner:
         payload.update(verified_tool_results=allowed,public_operational_context=public)
         from .synthesis_projection import compact_shared_support,SHARED_SUPPORT_HINT
         compact_payload,shared_support=compact_shared_support(payload)
+        from .synthesis_projection import compact_repeated_text,SHARED_TEXT_HINT
+        shared_text=False
+        if self.economical:compact_payload,shared_text=compact_repeated_text(compact_payload)
         evidence=encode(compact_payload)
         reduced_size=len(evidence.encode("utf-8"))
         self.synthesis_preparations+=1
@@ -654,6 +695,7 @@ class CompatibleReasoner:
         # editorial target should not discard an otherwise valid answer.
         limit=6000
         template=("EXECUTIVE_BRIEFING_V1\nESSENTIAL_BRIEFING_V1\n"+ESSENTIAL_BRIEFING if essential else "EXECUTIVE_BRIEFING_V1\n"+EXECUTIVE_BRIEFING) if executive else SUMMARY
+        if self.economical and not executive:template=COMPACT_SUMMARY
         ids=("summary","market","supply","balancing","risk","priorities") if executive else ("answer","evidence","limits","next")
         instruction=(template+"\nRispondi in JSON: {\"sections\":[{\"id\":\""+ids[0]+"\",\"text\":\"...\",\"references\":[\""+next(iter(codes))+"\"]}]}."
                      " Sezioni pertinenti (preferisci questo ordine): "+", ".join(ids)+
@@ -662,6 +704,11 @@ class CompatibleReasoner:
                      "Copia valori, unità e periodo dalla stessa evidenza citata; non trasformare GWh in GWh/giorno o GWh/mese senza granularità dichiarata. "
                      "Usa solo le sezioni necessarie; non ripetere dati in Evidenze se già nella Risposta. Ometti Verifiche successive salvo utilità concreta. Le fonti mancanti supportano i limiti. "
                      "Se il giorno richiesto è scoperto, dichiara la lacuna. Riporta valori di altri periodi soltanto con il loro periodo esplicito.")
+        if self.economical:
+            instruction=(template+'\nJSON: {"sections":[{"id":"'+ids[0]+'","text":"...","references":["'+next(iter(codes))+'"]}]}. '
+                +"Sezioni ammesse: "+", ".join(ids)+f"; testo obiettivo {target} caratteri, massimo {limit}. "
+                "Ogni sezione cita codici di reference_ids. Quantità, unità e periodo dalla stessa evidenza; non convertire scorte in flussi. "
+                "Niente ripetizioni o titoli nel testo; evidenzia dati mancanti e date diverse da quella richiesta.")
         if narrow:
             instruction+=" Rispondi in 2–4 frasi: domanda osservata e variazioni; separa bilancio mensile Eurostat e prelievi giornalieri ENTSOG, specificando date e perimetri; non equipararli. Nessun riepilogo di prezzi, scorte o norme non richieste."
         observation_repair=repair and self._repair_code=="observation" and executive
@@ -678,7 +725,8 @@ class CompatibleReasoner:
             instruction+="\nMantieni il formato sections. Una sezione dedicata alle previsioni, con riferimenti propri; non mescolare stime e consuntivi. Ometti le cifre dubbie, mantieni i limiti e le fonti obbligatorie."
         if executive and operational_day:
             instruction+="\nIl giorno operativo è operational_gas_day. Per flussi e scorte giornalieri usa solo osservazioni di quel giorno; non attribuire a quel giorno valori di altri periodi. Prezzi e bilanci mensili, finestre avvisi e previsioni mantengono le proprie date esplicite; non equivalgono a consuntivi del giorno operativo."
-        instruction+="\nPrezzi: CMEM,m ARERA = media mensile del PSV day-ahead, non quotazione giornaliera; ACER GNL e differenziale GNL–TTF non sono TTF diretto. Prezzi GME (IGI, remunerazione, sbilanciamento, PUN) restano locali: non attribuire loro numeri. Separa ogni indicatore e il suo periodo in una frase distinta. Non sostituire quotazioni mancanti con altri prezzi."
+        instruction+=("\nPrezzi GME restano locali: non attribuire loro numeri. Non sostituire quotazioni mancanti con altri indicatori."
+            if self.economical else "\nPrezzi: CMEM,m ARERA = media mensile del PSV day-ahead, non quotazione giornaliera; ACER GNL e differenziale GNL–TTF non sono TTF diretto. Prezzi GME (IGI, remunerazione, sbilanciamento, PUN) restano locali: non attribuire loro numeri. Separa ogni indicatore e il suo periodo in una frase distinta. Non sostituire quotazioni mancanti con altri prezzi.")
         instruction+="\nCodici ammessi in references (lista chiusa): "+", ".join(codes)+". Copia soltanto questi codici, non nomi, URL, date o numeri di pagina. Non inventare codici e non usare quelli di una risposta precedente. Se una fonte non è disponibile cita il suo codice solo per descrivere il limite."
         if required:
             required_codes=[code for code,ref in codes.items() if ref in required]
@@ -688,6 +736,7 @@ class CompatibleReasoner:
             instruction+="\nRiferimenti non consuntivi: "+", ".join(f"{code}={kind}" for code,kind in nonobserved.items())+". Usa questi codici soltanto per previsioni, stime o simulazioni esplicitamente etichettate. Non citare una fonte non pertinente per rendere osservato un valore. Per dati storici cita la fonte osservativa originale."
         if shared_support:
             instruction+="\n"+SHARED_SUPPORT_HINT
+        if shared_text:instruction+="\n"+SHARED_TEXT_HINT
         messages=[{"role":"system","content":SYNTHESIS_SYSTEM}, {"role":"user","content":f"{instruction}\n{evidence}"}]
         cache=self.synthesis_cache if self.config.groq and not repair else None
         cache_key=sha256(json.dumps([resilience.identity(self.config),str(as_of),messages],ensure_ascii=False,separators=(",",":")).encode()).hexdigest() if cache is not None else None
@@ -728,7 +777,7 @@ class CompatibleReasoner:
                 raise InvalidSynthesis("Sintesi AI priva di riferimenti alle fonti pertinenti.")
             verify_measurements(sections,allowed,public)
             self.last_sections=sections
-            if cache is not None and cached is None:cache.put(cache_key,content)
+            if cache is not None and cached is None and self.fallback_index==0:cache.put(cache_key,content)
             narrative="\n\n".join(SECTION_TITLES[section["id"]]+": "+section["text"] for section in sections)
             return narrative,[Agent(ref) for ref in refs if ref in valid_ids]
         # Observation repair must retain scoped references, rather than flatten
@@ -747,7 +796,7 @@ class CompatibleReasoner:
         # Preserve public source references in the compatibility format too.
         if repair or any(ref in source_ids for ref in refs):
             self.last_sections=[{"id":ids[0],"text":narrative.strip(),"references":refs}]
-        if cache is not None and cached is None:cache.put(cache_key,content)
+        if cache is not None and cached is None and self.fallback_index==0:cache.put(cache_key,content)
         return narrative.strip(),cited
 
     def plan_dataset(self, question, manifest):
@@ -836,9 +885,9 @@ class CompatibleReasoner:
             if self.fallback_index<len(self.fallbacks) and not self.fallback_failed:
                 self.fallback_index+=1
                 self.validation_switches+=1
-            elif args["executive"] and args["essential"] and not self.config.local:
-                # The validated local briefing remains available. Do not spend
-                # another remote request on a rejected essential synthesis.
+            elif (self.economical or args["executive"] and args["essential"]) and not self.config.local:
+                # The validated local result remains available without spending
+                # another remote request on a rejected economical synthesis.
                 self.same_provider_repair_skipped+=1
                 raise InvalidSynthesis(f"Sintesi respinta dai controlli ({code}); nessun altro provider AI autorizzato disponibile. Seconda richiesta allo stesso provider evitata.") from None
             self.format_retries+=1

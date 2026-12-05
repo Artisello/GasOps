@@ -45,8 +45,10 @@ def snapshot(config,now=None):
         if now>=item["expires"]:
             _state.pop(identity(config),None)
             return {}
+        token_reset=item.get("tokens_until")
         return {"cooldown_seconds":max(0,math.ceil(item["until"]-now)),
-                "remaining_requests":item["requests"],"remaining_tokens":item["tokens"],
+                "remaining_requests":item["requests"],"remaining_tokens":item["tokens"] if token_reset is None or now<token_reset else None,
+                "token_reset_seconds":max(0,math.ceil(token_reset-now)) if token_reset is not None else None,
                 "header_age_seconds":max(0,math.floor(now-item["at"]))}
 
 
@@ -56,6 +58,7 @@ def observe(config,status,headers,now=None):
     headers={str(k).lower():v for k,v in (headers or {}).items()}
     requests=_count(headers.get("x-ratelimit-remaining-requests")) if config.groq else None
     tokens=_count(headers.get("x-ratelimit-remaining-tokens")) if config.groq else None
+    token_reset=duration(headers.get("x-ratelimit-reset-tokens")) if config.groq else None
     retry=duration(headers.get("retry-after"))
     resets=[]
     for remaining,key in ((requests,"requests"),(tokens,"tokens")):
@@ -75,7 +78,7 @@ def observe(config,status,headers,now=None):
         # A concurrent success must not erase a known provider cooldown.
         until=max(now+wait,old.get("until",now))
         _state[key]={"until":until,"expires":max(until,now+300),"at":now,
-                     "requests":requests,"tokens":tokens}
+                     "requests":requests,"tokens":tokens,"tokens_until":now+token_reset if token_reset is not None else None}
         _state.move_to_end(key)
         while len(_state)>_MAX_KEYS:_state.popitem(last=False)
 
