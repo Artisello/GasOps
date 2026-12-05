@@ -108,9 +108,9 @@ def test_every_feature_route_is_reachable_offline_and_preserves_imports(monkeypa
         assert app.session_state["settlement_desk_csv_v1"]["sha"]==saved["sha"]
         assert app.session_state["settlement_desk_csv_v1"]["rows"]==rows
         if path=="balancing":
-            assert app.radio(key="balancing_view").value=="Cockpit"
-            app.radio(key="balancing_view").set_value("Controllo giornaliero").run()
-            assert app.radio(key="daily_desk_data_mode").value=="Dati importati"
+            assert app.session_state["balancing_view"]=="Cockpit"
+            assert not app.get("file_uploader") and not app.get("form")
+            assert not app.number_input and not app.text_input
         if path=="operations":
             assert app.session_state["assistant_history_v1"]==[]
             assert app.radio(key="assistant_view").value=="Assistente operativo"
@@ -142,7 +142,10 @@ def test_all_page_modules_have_a_dependency_path_from_the_application():
         if name in reached:continue
         reached.add(name)
         pending.extend(graph[name]-reached)
-    assert {name for name in paths if name.endswith("_page")}<=reached
+    # Legacy manual-input interfaces are intentionally outside navigation.
+    manual_only={"imbalance_valuation_page","adjustments_page","interface_reconciliation_page"}
+    assert {name for name in paths if name.endswith("_page")}-manual_only<=reached
+    assert not manual_only&reached
 
 
 def test_initial_source_and_private_registers_are_not_automatically_synthetic(monkeypatch):

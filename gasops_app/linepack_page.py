@@ -11,7 +11,7 @@ from .visuals import kpi_grid,plot,local_time,info,BLUE,MUTED
 from .operating_rules import STATE as BALANCE_STATE
 
 
-def panel(versions,day,now,prefix):
+def panel(versions,day,now,prefix,*,allow_export=True):
     st.markdown("**Linepack atteso · revisioni**")
     st.caption("Stime successive importate per lo stesso giorno gas. Non sono misure dell’invaso.")
     r=m.revisions(versions,day,now)
@@ -49,7 +49,8 @@ def panel(versions,day,now,prefix):
         frame=pd.DataFrame([{"Pubblicazione":local_time(x["published_at"]),"Stima GWh":x["expected_gwh"],
                              "Revisione GWh":x["revision_gwh"],"Ore dalla versione precedente":x["gap_hours"]} for x in rows])
         st.dataframe(frame,hide_index=True,width="stretch")
-        st.download_button("Esporta revisioni",pd.DataFrame(rows).to_csv(index=False),"igor-linepack-revisioni.csv","text/csv",key=prefix+"_linepack_export")
+        if allow_export:
+            st.download_button("Esporta revisioni",pd.DataFrame(rows).to_csv(index=False),"igor-linepack-revisioni.csv","text/csv",key=prefix+"_linepack_export")
     info("Come interpretare","Una revisione è una modifica della stima pubblicata, non gas immesso/prelevato. SAS e linepack sono grandezze distinte.",
          "Il modello di chiusura già disponibile usa revisioni storiche; non è una misura di fine giornata. Ore conteggiate in UTC per distinguere le ore ripetute al cambio d’ora.")
 

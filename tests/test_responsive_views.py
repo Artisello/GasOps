@@ -40,10 +40,11 @@ def test_balancing_inactive_panels_not_executed(monkeypatch):
     monkeypatch.setattr(balancing_cockpit_page,"panel",lambda:calls.append("cockpit"))
     app=AppTest.from_string("from gasops_app.workbench import balancing\nbalancing()").run()
     assert not app.exception and calls==["cockpit"]
-    app.radio(key="balancing_view").set_value("Sbilanciamento del partecipante").run()
-    assert not app.exception and calls==["cockpit","participant"]
-    app.radio(key="balancing_view").set_value("Stato sistema").run()
-    assert not app.exception and calls==["cockpit","participant","system"]
+    for view in ("Sbilanciamento del partecipante","Stato sistema","Controllo giornaliero"):
+        app.session_state["balancing_view"]=view
+        app.run()
+        assert not app.exception and calls[-1]=="cockpit"
+    assert calls==["cockpit"]*4
 
 
 def test_market_inactive_charts_not_executed(monkeypatch):

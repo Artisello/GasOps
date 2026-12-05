@@ -377,14 +377,9 @@ def test_supply_alsi_latest_day_with_energy_only():
 
 
 
-def test_balancing_page_simple_and_complete(monkeypatch,tmp_path):
+def test_legacy_settlement_component_still_preserves_simple_and_complete_calculations(monkeypatch,tmp_path):
     monkeypatch.setenv("GASOPS_STATE_DIR",str(tmp_path))
-    app=AppTest.from_string("from gasops_app.workbench import balancing\nbalancing()",default_timeout=30).run()
-    assert not app.exception
-    assert app.radio(key="balancing_view").options==["Sistema e utenti","Bilanci e rettifiche","Dati Snam","Calcola saldo utente","Simula scenario"]
-    assert app.radio(key="balancing_view").value=="Cockpit"
-    assert not any("Saldo energetico" in e.proto.body for e in app.get("html"))
-    app.radio(key="balancing_view").set_value("Sbilanciamento del partecipante").run()
+    app=AppTest.from_string("from gasops_app.workbench import _settlement_panel\n_settlement_panel()",default_timeout=30).run()
     assert not app.exception
     assert any("Saldo energetico" in e.proto.body for e in app.get("html"))
     app.radio(key="balancing_mode").set_value("Completo").run()
@@ -407,7 +402,7 @@ def test_balancing_missing_storage_shock_does_not_crash(monkeypatch,tmp_path):
     from gasops_app.data import synthetic
     from gasops_app.agents import Assumptions
     monkeypatch.setenv("GASOPS_STATE_DIR",str(tmp_path))
-    app=AppTest.from_string("from gasops_app.workbench import balancing\nbalancing()",default_timeout=30)
+    app=AppTest.from_string("from gasops_app.workbench import _scenario_panel\n_scenario_panel()",default_timeout=30)
     data=synthetic()
     app.session_state["balancing_view"]="Scenario di mercato"
     app.session_state["scenario_model"]="Scenario aggregato esistente"
