@@ -104,6 +104,32 @@ def test_essential_rejected_without_fallback_avoids_second_groq_request(monkeypa
     assert model.last_sections==[]
 
 
+@pytest.mark.parametrize("lng,accepted",[("83,55",True),("1,97",False)])
+def test_economical_briefing_checks_each_acer_quote_with_one_request(monkeypatch,lng,accepted):
+    from gasops_app.assistant_sources import ACER
+    calls=[];reserved=[];cache=resilience.SynthesisCache()
+    text=f"Prezzo GNL UE: {lng} €/MWh il 04/12/2026 e differenziale GNL–TTF: 1,97 €/MWh il 03/12/2026."
+    response=json.dumps({"sections":[{"id":"risk","text":text,"references":["S1"]}]})
+    monkeypatch.setattr(llm.requests,"post",lambda *a,**kw:calls.append(kw["json"]) or Response(response))
+    report=run()
+    report.assumptions.update(full_briefing=True,essential_briefing=True,public_operational_context={
+        ACER:{"status":"available","unit":"€/MWh","values":{
+            "eu":{"status":"available","value":83.55,"period":"2026-12-04"},
+            "benchmark":{"status":"available","value":1.97,"period":"2026-12-03"}}}})
+    model=llm.CompatibleReasoner(PRIMARY,reserve=lambda:reserved.append(True) or True,
+                               synthesis_cache=cache,economical=True)
+    if accepted:
+        narrative,_=model.summarize(report)
+        assert text in narrative and report.ai_sections[0]["references"]==["src:"+ACER]
+        assert len(cache.items)==1 and model.validation_rejections==0
+    else:
+        with pytest.raises(InvalidSynthesis,match="Seconda richiesta"):model.summarize(report)
+        assert not cache.items and not model.last_sections
+        assert model.validation_rejections==model.same_provider_repair_skipped==1
+    assert len(calls)==len(reserved)==model.calls==1
+    assert calls[0]["max_completion_tokens"]==1536
+
+
 def test_essential_rejected_still_switches_to_authorized_free_provider(monkeypatch):
     calls=[]
     def post(url,**kwargs):

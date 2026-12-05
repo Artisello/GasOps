@@ -58,3 +58,46 @@ def test_monthly_reference_and_local_igi_unchanged():
     assert src.requested_sources("Prezzo IGI")== (src.GME,)
     assert src.requested_sources("Prezzo PSV")== (src.PSV_QUOTE,)
     assert src.requested_sources("Differenziale GNL–TTF ACER")== (src.ACER,)
+
+
+MULTI_PRICE={src.PRICE:PUBLIC[src.PRICE],src.ACER:{"status":"available","unit":"€/MWh","values":{
+    "eu":{"status":"available","value":83.55,"period":"2026-12-04"},
+    "nwe":{"status":"available","value":83.69,"period":"2026-12-04"},
+    "south":{"status":"available","value":82.99,"period":"2026-12-04"},
+    "benchmark":{"status":"available","value":1.97,"period":"2026-12-03"}}}}
+
+
+@pytest.mark.parametrize("text",[
+    "Prezzo GNL UE: 83,55 €/MWh e differenziale GNL–TTF: 1,97 €/MWh.",
+    "Differenziale GNL–TTF: 1,97 €/MWh, mentre il prezzo GNL UE è 83,55 €/MWh.",
+    "Prezzo GNL UE: 83,55 €/MWh il 04/12/2026 e differenziale GNL–TTF: 1,97 €/MWh il 03/12/2026.",
+    "Prezzo GNL UE: 83,55 €/MWh, prezzo GNL Nord-Ovest: 83,69 €/MWh e prezzo GNL Sud: 82,99 €/MWh il 04/12/2026.",
+    "CMEM,m: 88,36 €/MWh a ottobre 2026 e prezzo GNL UE: 83,55 €/MWh il 04/12/2026.",
+])
+def test_each_explicit_price_in_a_sentence_keeps_its_indicator_and_period(text):
+    verify_measurements([{"text":text,"references":["src:"+key for key in MULTI_PRICE]}],
+                        {},model_context(MULTI_PRICE))
+
+
+@pytest.mark.parametrize("text",[
+    "Prezzo GNL UE: 1,97 €/MWh e differenziale GNL–TTF: 83,55 €/MWh.",
+    "Prezzo GNL UE: 83,55 €/MWh e differenziale GNL–TTF: 83,55 €/MWh.",
+    "Prezzo GNL UE: 83,69 €/MWh e prezzo GNL Nord-Ovest: 83,55 €/MWh.",
+    "Prezzo GNL UE: 83,55 €/MWh il 03/12/2026 e differenziale GNL–TTF: 1,97 €/MWh il 04/12/2026.",
+    "Prezzo GNL UE: 83,55 €/MWh e differenziale GNL–TTF: 1,97 €/MWh il 04/12/2026.",
+    "Prezzo GNL UE: 83,55 €/MWh e differenziale GNL–TTF: 1,97 €/MWh il 03/12/2026.",
+    "Prezzo GNL UE: 83,55 €/MWh e TTF day-ahead: 1,97 €/MWh.",
+    "Prezzo GNL UE: 83,55 €/MWh e IGI GME: 88,36 €/MWh.",
+    "Prezzo GNL UE: 83,55 €/MWh e prezzo elettrico: 83,55 €/MWh.",
+    "Prezzo GNL UE e differenziale GNL–TTF: 83,55 €/MWh e 1,97 €/MWh rispettivamente.",
+])
+def test_multiple_prices_cannot_hide_swapped_unknown_or_ambiguous_values(text):
+    with pytest.raises(InvalidSynthesis):
+        verify_measurements([{"text":text,"references":["src:"+key for key in MULTI_PRICE]}],
+                            {},model_context(MULTI_PRICE))
+
+
+def test_multiple_prices_still_require_the_actual_cited_source():
+    with pytest.raises(InvalidSynthesis):
+        verify_measurements([{"text":"CMEM,m: 88,36 €/MWh e prezzo GNL UE: 83,55 €/MWh.",
+                              "references":["src:"+src.ACER]}],{},model_context(MULTI_PRICE))
