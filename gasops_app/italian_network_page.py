@@ -213,16 +213,8 @@ def _mode_selector(layout):
     key = "net_reading_"+layout
     st.session_state[key] = current
     with st.container(key="net_mode_"+layout):
-        if layout=="full":
-            st.radio("Lettura della mappa",READING_MODES,key=key,horizontal=True,label_visibility="collapsed",
-                     format_func=MODE_LABELS.__getitem__,on_change=_reading_selection,args=(key,))
-            return current
-        controls,help_col = st.columns([5,1.35],gap="small",vertical_alignment="center")
-        with controls:
-            st.radio("Lettura della mappa",READING_MODES,key=key,horizontal=True,label_visibility="collapsed",
-                     format_func=MODE_LABELS.__getitem__,on_change=_reading_selection,args=(key,))
-        with help_col, st.popover("Info",icon=":material/info:",width="stretch"):
-            _reading_help()
+        st.radio("Lettura della mappa",READING_MODES,key=key,horizontal=True,label_visibility="collapsed",
+                 format_func=MODE_LABELS.__getitem__,on_change=_reading_selection,args=(key,))
     return current
 
 
@@ -650,14 +642,20 @@ def overview_panel():
             render_legend((c for c in CATEGORIES if any(i.category == c for i in visible)),reading,flow_lens=flow_lens,offshore=any(i.metadata.get("offshore") for i in visible))
             if reading=="FLOW":
                 _flow_coverage(visible,intelligence,flow_lens)
-            st.caption("SciGRID 2021 · collegamenti storici schematici · CC BY 4.0 · Natural Earth, pubblico dominio")
-            st.caption("Offshore: Global Gas Infrastructure Tracker, Global Energy Monitor · routes 7c8c404 (19/11/2026) · CC BY 4.0 · estratto approssimativo, non certificato")
+            with st.popover("Guida e fonti della mappa",icon=":material/info:"):
+                _reading_help()
+                st.caption("SciGRID 2021 · collegamenti storici schematici · CC BY 4.0 · Natural Earth, pubblico dominio")
+                st.caption("Offshore: Global Gas Infrastructure Tracker, Global Energy Monitor · routes 7c8c404 (19/11/2026) · CC BY 4.0 · estratto approssimativo, non certificato")
+            st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
+                      width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
         with detail.container(key="network_home_detail"):
-            with st.popover("Cerca infrastruttura",icon=":material/search:",width="stretch"):
-                st.session_state["net_overview_infrastructure"] = identifier
-                st.selectbox("Infrastruttura",[i.id for i in sorted(choices,key=lambda i:i.name)],
-                    key="net_overview_infrastructure",format_func=lambda key:search_labels[key],
-                    disabled=not choices,on_change=_widget_selection,args=("net_overview_infrastructure",))
+            if not archive:
+                from .gme_market_page import overview_kpis
+                overview_kpis(status.gas_day,compact=True)
+            st.session_state["net_overview_infrastructure"] = identifier
+            st.selectbox("Infrastruttura",[i.id for i in sorted(choices,key=lambda i:i.name)],
+                key="net_overview_infrastructure",format_func=lambda key:search_labels[key],
+                disabled=not choices,on_change=_widget_selection,args=("net_overview_infrastructure",))
             if len(directions)>1:
                 direction = st.radio("Direzione da consultare",directions,key="net_overview_direction",horizontal=True,
                     format_func=arrow_text)
@@ -667,11 +665,7 @@ def overview_panel():
                         displayed=visible,reading=reading)
             else:
                 _empty_selection(reading)
-    st.button("Esplora la rete",icon=":material/arrow_forward:",key="net_overview_open",
-              width="stretch",on_click=_open_full,args=(identifier,first,day,direction))
     if not archive:
-        from .gme_market_page import overview_kpis
-        overview_kpis(status.gas_day,compact=True)
         from .gas_market_context_page import panel as gas_market_context
         from .access import terna_session_allowed
         gas_market_context(status,state,store,now,current=chosen is None,
@@ -681,6 +675,8 @@ def overview_panel():
         from .morning_briefing_page import panel as morning_panel
         morning_panel(morning_projection,now)
     if st.toggle("Dettagli operativi",key="system_show_operational_details",value=False):
+        with st.expander("Segnalazioni operative · "+str(len(status.attention))):
+            system.attention(status,network,_open_full,compact=True)
         system.early_warning(status)
         system.programmed_actual(status)
         system.revision_reconciliation(status)
@@ -703,8 +699,6 @@ def overview_panel():
                     from .deployment_acceptance import export
                     st.download_button("Esporta collaudo deployment",export(deployment_evidence),
                         "igor-deployment-acceptance.json","application/json",key="deployment_acceptance_export",on_click="ignore")
-    with st.expander("Segnalazioni operative · "+str(len(status.attention))):
-        system.attention(status,network,_open_full,compact=True)
     system.balance(status,compact=True)
 
 

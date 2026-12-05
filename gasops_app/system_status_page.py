@@ -62,7 +62,7 @@ def header(status, *, include_metrics=True, compact=False):
             st.date_input("Giorno gas", value=status.gas_day,
                 max_value=status.active_gas_day, min_value=status.active_gas_day.replace(year=2000, month=1, day=1),
                 key=DAY_KEY, format="DD/MM/YYYY", on_change=_remember_day)
-        with settings, st.popover("Soglie", icon=":material/tune:", width="stretch"):
+        with settings, st.popover("Soglie", icon=None if compact else ":material/tune:", width="stretch"):
             if compact and status.snapshot_id:
                 st.caption("Fotografia "+status.snapshot_id[:12]+" · "+local_time(status.captured_at))
             st.caption("Soglie per gli indicatori, non limiti ufficiali.")
@@ -76,15 +76,16 @@ def header(status, *, include_metrics=True, compact=False):
             with st.container(key="system_day_nav"):
                 previous, following, latest = st.columns([1,1,2],gap="small")
                 earliest = status.active_gas_day.replace(year=2000,month=1,day=1)
-                previous.button("Precedente",icon=":material/chevron_left:",key="system_day_prev",
+                previous.button("−1 giorno",key="system_day_prev",
                     disabled=status.gas_day<=earliest,width="stretch",on_click=_choose_day,
                     args=(max(earliest,status.gas_day-timedelta(days=1)),),help="Giorno gas precedente")
-                following.button("Successivo",icon=":material/chevron_right:",key="system_day_next",
+                following.button("+1 giorno",key="system_day_next",
                     disabled=status.gas_day>=status.active_gas_day,width="stretch",on_click=_choose_day,
                     args=(min(status.active_gas_day,status.gas_day+timedelta(days=1)),),help="Giorno gas successivo")
-                latest.button("Ultimo concluso",icon=":material/today:",key="system_day_latest",
-                    disabled=status.gas_day==status.last_completed_gas_day,width="stretch",
-                    on_click=_choose_day,args=(status.last_completed_gas_day,))
+                available=status.latest_observed_gas_day
+                latest.button("Ultimo dato",key="system_day_latest",
+                    disabled=available is None or status.gas_day==available,width="stretch",
+                    on_click=_choose_day,args=(available,),help="Ultimo giorno con osservazioni disponibili, anche storiche")
     if include_metrics:
         metrics(status)
 
@@ -434,9 +435,9 @@ def storage_intelligence(status):
 def operational_priorities(status, *, compact=False):
     data=status.operational_priorities
     if not data:return
-    st.subheader("Priorità operative")
+    st.subheader("Da sapere" if compact else "Priorità operative")
     if compact:
-        st.caption(f'{data["groups"]} verifiche · {data["gas_day"]}')
+        st.caption(f'{data["groups"]} segnalazioni raggruppate · {data["gas_day"]}')
     else:
         st.caption(f'{data["groups"]} verifiche raggruppate · {data["signals"]} segnali · {data["gas_day"]}')
     labels={0:"Verifica immediata",1:"Priorità alta",2:"Qualità da verificare",3:"Approfondimento",4:"Lacuna strutturale"}
@@ -451,7 +452,7 @@ def operational_priorities(status, *, compact=False):
     if compact:
         for g in data["rows"][:3]:
             st.markdown("**"+g["title"]+"** · "+labels[g["rank"]])
-            st.caption(g["next_check"])
+            st.caption(g["signals"][0]["detail"])
     else:
         for g in data["rows"][:5]:show(g)
     if not data["rows"]:st.caption("Nessuna verifica generata dalle evidenze disponibili; copertura non certificata.")

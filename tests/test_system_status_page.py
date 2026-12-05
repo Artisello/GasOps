@@ -40,7 +40,8 @@ def test_system_status_has_four_kpis_nine_components_and_keeps_demo_separate(off
     assert sum(h.count('class="gas-balance-cell"') for h in bodies) == 9
     assert app.date_input(key=DAY_KEY).value == date(2026,11,20)
     assert any("2/9 componenti" in c.value for c in app.caption)
-    assert any("Indicatori di attenzione calcolati da I.G.O.R." == c.value for c in app.caption)
+    assert not app.toggle(key="system_show_operational_details").value
+    assert not any("Indicatori di attenzione calcolati da I.G.O.R." == c.value for c in app.caption)
     assert sum("Bilancio non riconciliabile" in c.value for c in app.caption)==1
     assert len(app.get("deck_gl_json_chart")) == 1
     assert not any(b.key == "net_refresh" for b in app.button)
@@ -58,6 +59,7 @@ def test_finding_opens_verified_point_with_same_day_and_preserves_evidence(offli
     app.session_state[ARCHIVE_KEY] = True
     app.session_state["unrelated_evidence"] = {"sha":"keep"}
     app.run()
+    app.toggle(key="system_show_operational_details").set_value(True).run()
     app.button(key="system_attention_"+finding.id).click().run()
     assert not app.exception and app.selectbox(key="operational_platform").value == "MAP"
     assert app.selectbox(key="net_infrastructure").value == finding.infrastructure_id
@@ -104,6 +106,7 @@ def test_cold_overview_does_not_implicitly_render_bundled_evidence(offline, monk
     assert not app.exception and app.date_input(key=DAY_KEY).value == date(2026,11,20)
     assert any("0/9 componenti" in c.value for c in app.caption)
     assert scheduled and "first" not in scheduled[0]
+    assert app.button(key="system_day_latest").disabled
     app.checkbox(key=ARCHIVE_KEY+"_overview").check().run()
     assert not app.exception and app.date_input(key=DAY_KEY).value == date(2026,11,20)
     assert any("Snapshot storico incluso" in c.value for c in app.caption)
@@ -131,8 +134,10 @@ def test_quick_day_controls_keep_calendar_and_requested_day_synchronized(offline
     assert app.session_state[REQUESTED_DAY]==app.session_state[SELECTED_DAY]==original-timedelta(days=1)
     app.button(key="system_day_next").click().run()
     assert not app.exception and app.date_input(key=DAY_KEY).value==original
+    assert app.button(key="system_day_latest").disabled
+    app.button(key="system_day_prev").click().run()
     app.button(key="system_day_latest").click().run()
-    assert not app.exception and app.date_input(key=DAY_KEY).value==date(2026,11,21)
+    assert not app.exception and app.date_input(key=DAY_KEY).value==original
     assert app.button(key="system_day_latest").disabled
 
 
