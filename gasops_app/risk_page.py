@@ -144,13 +144,19 @@ def _results(result,base,r,unit):
 def risk_page(*, auto_demo=False):
     header("Simulazione rischi", "")
     from .gme_market import api_configured as gme_configured
-    if gme_configured():
-        from .workspace import picker
-        if picker("Analisi del rischio", ("Simula uno scenario", "Rischio prezzo IGI"),
-                  key="risk_workspace") == "Rischio prezzo IGI":
-            from .gme_market_page import risk
-            risk()
-            return
+    from .workspace import picker
+    choices=("Simula uno scenario","Stress Test Italia")+(("Rischio prezzo IGI",) if gme_configured() else ())
+    if st.session_state.get("risk_workspace") not in choices:
+        st.session_state.pop("risk_workspace",None)
+    view=picker("Analisi del rischio",choices,key="risk_workspace")
+    if view=="Stress Test Italia":
+        from .security_scenario_page import panel
+        panel()
+        return
+    if view=="Rischio prezzo IGI":
+        from .gme_market_page import risk
+        risk()
+        return
     st.caption("Scenario ipotetico · non rischio ufficiale")
     state=assumptions()
     data=st.session_state.get("active_bundle")

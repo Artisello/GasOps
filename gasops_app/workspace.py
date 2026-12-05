@@ -8,12 +8,8 @@ from .visuals import chip
 INTENT = "bso_workspace_intent"
 INTENTS = {
     "balancing": ("balancing", {"balancing_view": "Cockpit", "cockpit_context":"SYSTEM VIEW"}),
-    "settlement": ("balancing", {"balancing_view": "Controllo giornaliero",
-                                  "balancing_daily_mode": "Settlement e rettifiche",
-                                  "daily_desk_data_mode": "Dati importati", "daily_desk_section": "Giornate"}),
-    "settlement_example": ("balancing", {"balancing_view": "Controllo giornaliero",
-                                          "balancing_daily_mode": "Settlement e rettifiche",
-                                          "daily_desk_data_mode": "Esempio guidato", "daily_desk_section": "Giornate"}),
+    "settlement": ("balancing", {"balancing_view":"Cockpit","cockpit_context":"SYSTEM VIEW","cockpit_readout":"Pubblicazioni"}),
+    "settlement_example": ("balancing", {"balancing_view":"Cockpit","cockpit_context":"SYSTEM VIEW","cockpit_readout":"Pubblicazioni"}),
     "operations": ("kpi", {"bso_view": "Registro operativo", "bso_mode": "Dati importati",
                             "bso_register_section": "Scadenze", "bso_task_filter": "Priorità"}),
 }
@@ -68,7 +64,7 @@ def _availability(key):
     saved = st.session_state.get(state)
     count = len(saved.get(field, ())) if saved else 0
     if key == "balancing":
-        return ("Dati pubblici e stime importate" if count else "Dati pubblici", "historical")
+        return ("Dati pubblici e stime disponibili" if count else "Dati pubblici", "historical")
     if count:
         noun = ("attività importata" if count == 1 else "attività importate") if key == "operations" else (
             "versione importata" if count == 1 else "versioni importate")
@@ -90,29 +86,25 @@ def render(*, show_example=True):
 
 
 def getting_started():
-    saved=st.session_state.get("settlement_desk_csv_v1",{})
-    if not (saved.get("rows") and saved.get("authorized") is True and saved.get("origin")=="user_upload"):
-        st.button("Prova un bilancio di esempio", key="workspace_example",
-                  icon=":material/play_arrow:", on_click=open_workspace, args=("settlement_example",))
     with st.popover("Info · da dove iniziare",icon=":material/info:"):
         from .bso_reference import render_terms
-        st.markdown("**Sistema gas** per le stime aggregate della rete. **Bilanci e rettifiche** per il saldo del partecipante. "
+        st.markdown("**Bilanciamento** per quantità pubblicate, confronti e revisioni del sistema gas. "
                     "**Fatture e garanzie** per confronti documentali e credito. **Operazioni gas** per attività e scadenze.")
         st.caption("Le stime del sistema e i bilanci individuali hanno perimetri diversi: non sono intercambiabili.")
         st.markdown("**SAS**: sbilanciamento atteso del sistema. **DS**: sbilanciamento del partecipante. "
                     "**MWh e GWh** misurano energia: 1 GWh = 1.000 MWh.")
         render_terms("home", "bso_home_term")
-        st.caption("Esporta i file della sessione per conservarli.")
+        st.caption("La vista Bilanciamento consulta le fonti già disponibili e non richiede file o operazioni all’utente.")
 
 
 def guide(key):
     instructions = {
-        "system": ("Importa le pubblicazioni Jarvis nel modello CSV indicato.",
+        "system": ("Consulta le pubblicazioni già disponibili.",
                    "Scegli il giorno gas e confronta le stime del sistema.",
-                   "Verifica la data della pubblicazione ed esporta lo storico."),
-        "settlement": ("Importa bilanci e prezzi, oppure scegli l’esempio guidato.",
+                   "Esamina date, provenienza e revisioni."),
+        "settlement": ("Consulta quantità e prezzi delle fonti collegate.",
                        "Leggi le eccezioni e confronta le rettifiche della giornata.",
-                       "Esporta il controllo e il registro completo per la verifica."),
+                       "Apri i dettagli del giorno e delle pubblicazioni."),
         "operations": ("Importa il registro delle attività, oppure seleziona Demo.",
                        "Scegli area e mese: parti dalle attività scadute e prossime.",
                        "Esporta l’agenda; il calendario pubblico Snam resta un riferimento separato."),

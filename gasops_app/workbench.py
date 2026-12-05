@@ -227,40 +227,12 @@ def _aggregate_scenario_panel() -> None:
 
 
 def balancing() -> None:
-    from .workspace import apply_intent, guide, picker
+    from .workspace import apply_intent
+    from .balancing_cockpit_page import panel
     apply_intent("balancing")
-    header("Bilanciamento", "")
-    view=picker("Vista bilanciamento",["Cockpit","Controllo giornaliero","Stato sistema","Sbilanciamento del partecipante","Scenario di mercato"],
-                key="balancing_view",labels={"Cockpit":"Sistema e utenti","Controllo giornaliero":"Bilanci e rettifiche",
-                    "Stato sistema":"Dati Snam","Sbilanciamento del partecipante":"Calcola saldo utente","Scenario di mercato":"Simula scenario"})
-    if view=="Cockpit":
-        from .balancing_cockpit_page import panel
-        panel()
-    elif view=="Scenario di mercato":
-        _scenario_panel()
-    elif view=="Sbilanciamento del partecipante":
-        _settlement_panel()
-    elif view=="Stato sistema":
-        guide("system")
-        from .operational_sources_page import _jarvis_panel
-        _jarvis_panel(prefix="balancing")
-    else:
-        source,tool=st.columns([2,1],vertical_alignment="bottom")
-        labels={"Settlement e rettifiche":"Bilanci e rettifiche","Riconciliazione infrastrutture":"Allocazioni (G+1)",
-                "Aggiustamenti":"Aggiustamenti","Quadratura rete":"Quadratura rete"}
-        mode=tool.selectbox("Tipo di controllo",tuple(labels),key="balancing_daily_mode",format_func=labels.__getitem__)
-        if mode=="Riconciliazione infrastrutture":
-            from .interface_reconciliation_page import panel
-            panel()
-        elif mode=="Aggiustamenti":
-            from .adjustments_page import panel
-            panel(expanded=True)
-        elif mode=="Quadratura rete":
-            from .operating_rules_page import network_panel
-            network_panel(expanded=True)
-        else:
-            from .settlement_desk_page import panel
-            panel(source_controls=source)
+    # Old bookmarks/session choices cannot reopen operational or upload forms.
+    st.session_state["balancing_view"]="Cockpit"
+    panel()
 
 
 def regulatory() -> None:
