@@ -286,7 +286,7 @@ def _panel_period(kind, segment, prefix, cutoff, day):
     return period
 
 
-def panel(kind=None, *, prefix="gme", day=None):
+def panel(kind=None, *, prefix="gme", day=None, fixed_day=False):
     if kind is None:
         st.subheader("Mercato GME · gas ed elettricità")
         kind = st.selectbox("Dataset", tuple(k for k in g.DATASETS if k!="pun")+("pun",),
@@ -297,7 +297,11 @@ def panel(kind=None, *, prefix="gme", day=None):
     if len(spec.segments) > 1:
         segment = st.selectbox("Segmento", spec.segments, key=prefix+"_segment_"+kind)
     if g.api_configured():
-        period = _panel_period(kind,segment,prefix,cutoff,day)
+        if fixed_day and day is not None:
+            ending=min(day,cutoff)
+            period=_window(kind,segment,ending,31 if kind in ("igi","prices","pun") else 7)[2:] if ending>=g.FIRST_DAY else None
+        else:
+            period = _panel_period(kind,segment,prefix,cutoff,day)
         if period:
             _automatic_sources(((kind,segment,*period),))
         item = snapshot(kind,segment,api_only=True)
@@ -727,7 +731,7 @@ def balancing(day):
                         format_func=lambda key: g.DATASETS[key].label, key="gme_balance_kind")
     if kind == "mpl":
         st.caption("La ricerca usa le date di sessione. Gli esiti mostrati si riferiscono al giorno gas selezionato.")
-    panel(kind, prefix="gme_balance", day=day)
+    panel(kind, prefix="gme_balance", day=day,fixed_day=True)
 
 
 def _valuation(item, day, key, balance=None):

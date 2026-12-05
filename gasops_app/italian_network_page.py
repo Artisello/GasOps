@@ -473,13 +473,13 @@ def _open_full(identifier, first, last, direction=None):
 
 
 def _open_stress(identifier,day):
-    from .workbench import balancing
+    from .risk_page import risk_page
     closed=_last_completed(utc_now())
-    st.session_state.update(balancing_view="Scenario di mercato",scenario_model="Stress Test Italia",
+    st.session_state.update(risk_workspace="Stress Test Italia",scenario_model="Stress Test Italia",
         sos_mode="Dati pubblici",sos_public_day=max(closed-timedelta(days=91),min(day,closed+timedelta(days=1))))
     st.session_state[SELECTED]=identifier
     st.session_state.pop("sos_seen_map",None)
-    st.switch_page(st.Page(balancing,title="Bilanciamento",icon=":material/balance:",url_path="balancing"))
+    st.switch_page(st.Page(risk_page,title="Simulazione rischi",icon=":material/query_stats:",url_path="risk"))
 
 
 def _status_state(context, saved, now, day, *, all_srg=False):

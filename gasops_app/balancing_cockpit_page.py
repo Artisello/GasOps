@@ -1,4 +1,4 @@
-"""Gas-day-first cockpit inside the existing balancing route; no remote fetches."""
+"""Consultation-only gas-day evidence; no file workflows or operational actions."""
 from datetime import date, timedelta
 from html import escape
 import pandas as pd
@@ -13,18 +13,10 @@ from .italian_network_map import display_name
 from .italian_network import direction_name
 from .direction_ui import arrow_text, direction_header, paired_flow_html
 from .models import utc_now
-from .operational_sources import attributed_csv
 from .session import database
-from .visuals import kpi_grid, plot, info
+from .visuals import kpi_grid, plot, info, header
 from .italiano import data_it
 from .workspace import picker
-
-
-def _tools(user=None,day=None):
-    st.session_state.update(balancing_view="Controllo giornaliero",balancing_daily_mode="Settlement e rettifiche",
-                            daily_desk_data_mode="Dati importati",daily_desk_section="Giornata" if user and day else "Giornate")
-    if user and day:
-        st.session_state.update(daily_desk_user=user,daily_desk_month=(day.year,day.month),daily_desk_day=day.isoformat())
 
 
 def _workflow(steps):
@@ -37,14 +29,6 @@ def _workflow(steps):
             '@media(max-width:1100px){.st-key-cockpit_compare [data-testid="stHorizontalBlock"]{flex-direction:column}'
             '.st-key-cockpit_compare [data-testid="stColumn"]{width:100%!important;flex:1 1 auto!important}}</style>'
             '<ol class="igor-cockpit-flow" aria-label="Dalla nomination al settlement">'+items+'</ol>')
-
-
-def _export(frame,name,key):
-    if frame.empty:return
-    try:
-        csv=attributed_csv({"frame":frame},per_row_source=True,max_rows=5000)
-        st.download_button("Esporta "+name,csv,"igor-"+key+".csv","text/csv",key=key,on_click="ignore")
-    except ValueError as exc:st.caption(str(exc))
 
 
 def _day(default,now,context,*,earliest=None,layout=None):
@@ -85,13 +69,16 @@ def _public(day_layout=None):
     freshness=temporal_evidence(now=now,gas_day=day,current_day=closed,valid=len(valid),expected=len(selected),
         retrieved_at=min(valid.retrieved_at,default=None),cached=bool(len(valid) and valid.cached.eq(True).all()),
         failed=bool(selected.failed.any()),partial=bool(selected.partial.any()))
-    kpi_grid([("Posizione di sistema",position["value"],position["unit"],position["status"],1,""),
-              ("Direzioni confrontabili",sum(r["comparable"] for r in rows),"/ "+str(len(rows)),"Confronto tra programma e misure",0,""),
-              ("Dati utilizzabili",len(valid),"",freshness_label(freshness),0,"")])
-    st.caption(m.ESTIMATED+" · "+position["note"])
-    from .imbalance_valuation_page import panel as valuation_panel
-    valuation_panel(day,now,session)
-    _workflow(m.workflow(rows))
+    cards=[("Direzioni con dati",sum(r["available"]>0 for r in rows),"/ "+str(len(rows)),"Punti e direzioni verificati",0,""),
+           ("Confronti completi",sum(r["comparable"] for r in rows),"/ "+str(len(rows)),"Nomina, rinomina, allocazione e flusso",0,"")]
+    if position["value"] is not None:
+        cards.append(("Residuo stimato SRG",position["value"],position["unit"],position["status"],1,""))
+    kpi_grid(cards)
+    st.caption("Stato delle osservazioni · "+freshness_label(freshness))
+    st.caption((m.ESTIMATED if position["value"] is not None else "Posizione di sistema · Non calcolabile")+" · "+position["note"])
+    with st.expander("Come leggere nomine e misure"):
+        _workflow(m.workflow(rows))
+        st.caption("Disponibilità delle osservazioni, non attività da eseguire. I confronti sono descrittivi; non certificano un saldo o un settlement.")
     available_assets={r["infrastructure_id"] for r in rows if r["available"]}
     options=[r["point_direction"] for r in rows if r["infrastructure_id"] in available_assets]
     by_point={r["point_direction"]:r for r in rows}
@@ -131,11 +118,35 @@ def _compare(rows,by_point,point,day):
         st.caption("Nessun punto con associazione verificata.")
         return
     with st.container(key="cockpit_compare"):
-        with st.container(key="cockpit_reconciliation_table"):
+        if point:
+            chart_col, readout_col = st.columns([1.25,1],gap="medium")
+            with chart_col:
+                from .balancing_charts import point_indicators
+                st.markdown("**"+escape(display_name(by_point[point]["point"]))+"**")
+                st.html(direction_header(by_point[point]["point_type"],by_point[point]["direction"]))
+                st.caption(by_point[point]["state"])
+                if by_point[point]["available"]:
+                    plot(point_indicators(by_point[point]),key="cockpit_point_chart")
+                else:
+                    st.caption("Nessuna quantità pubblicata utilizzabile per questa direzione e questo giorno gas.")
+            with readout_col:
+                if by_point[point]["point_type"]=="Bidirezionale":
+                    paired=[r for r in rows if r["infrastructure_id"]==by_point[point]["infrastructure_id"]]
+                    st.caption("Flusso fisico · entrambe le direzioni")
+                    st.html(paired_flow_html({r["direction"]:r["Physical Flow"] for r in paired},
+                        active=by_point[point]["direction"]))
+                differences=[(label,by_point[point][field],"GWh/d","Scarto descrittivo · stesso punto e periodo",1,"")
+                    for label,field in (("Rinomina − nomina","delta_renomination_nomination"),
+                        ("Allocazione − rinomina","delta_allocation_renomination"),("Flusso − allocazione","delta_physical_allocation"))
+                    if by_point[point][field] is not None]
+                if differences:kpi_grid(differences)
+                st.button("Apri punto sulla mappa",icon=":material/map:",width="stretch",key="cockpit_map",on_click=_open_full,
+                    args=(by_point[point]["infrastructure_id"],day,day,by_point[point]["direction"]))
+        with st.expander("Confronto su tutti i punti"),st.container(key="cockpit_reconciliation_table"):
             title,options,help_col=st.columns([3,1.3,1],vertical_alignment="center")
             title.markdown("**Dalla nomina al flusso fisico**")
             extended=options.toggle("Scostamenti",key="cockpit_show_deltas",help="Differenze tra passaggi consecutivi: nomina, rinomina, allocazione e flusso.")
-            with help_col:
+            with help_col,st.popover("Come leggere",icon=":material/info:",width="stretch"):
                 info("Info riconciliazione", "Nomina: quantità programmata. Rinomina: programma aggiornato. Allocazione: quantità attribuita agli utenti. Flusso fisico: misura della rete.",
                      "Scostamenti: differenze tra passaggi consecutivi. I valori devono riferirsi allo stesso giorno gas e alla stessa direzione. N/D significa dato non disponibile, non zero.")
             names={"point":"Punto","point_type":"Tipologia","direction":"Direzione dati","Nomination":"Nomina","Renomination":"Rinomina",
@@ -153,24 +164,7 @@ def _compare(rows,by_point,point,day):
                 column_order=list(display.columns) if extended else [c for c in display.columns if not c.startswith("Δ")],
                 column_config={"Punto":st.column_config.TextColumn(width="medium"),"Tipologia":st.column_config.TextColumn(width="medium"),"Direzione dati":st.column_config.TextColumn(width="medium"),
                     **{c:st.column_config.NumberColumn(format="%.1f",width="small") for c in number_columns}})
-            st.caption("GWh/d · una riga per direzione · N/D ≠ zero · CSV completo di fonti e versioni.")
-        if point:
-            chart_col, readout_col = st.columns([1.25,1],gap="medium")
-            with chart_col:
-                from .balancing_charts import point_indicators
-                st.markdown("**"+escape(display_name(by_point[point]["point"]))+"**")
-                st.html(direction_header(by_point[point]["point_type"],by_point[point]["direction"]))
-                st.caption(by_point[point]["state"])
-                plot(point_indicators(by_point[point]),key="cockpit_point_chart")
-            with readout_col:
-                if by_point[point]["point_type"]=="Bidirezionale":
-                    paired=[r for r in rows if r["infrastructure_id"]==by_point[point]["infrastructure_id"]]
-                    st.caption("Flusso fisico · entrambe le direzioni")
-                    st.html(paired_flow_html({r["direction"]:r["Physical Flow"] for r in paired},
-                        active=by_point[point]["direction"]))
-                st.button("Apri punto sulla mappa",icon=":material/map:",width="stretch",key="cockpit_map",on_click=_open_full,
-                    args=(by_point[point]["infrastructure_id"],day,day,by_point[point]["direction"]))
-        _export(pd.DataFrame(rows),"riconciliazione con provenienza","cockpit_reconciliation")
+            st.caption("GWh/d · una riga per direzione · N/D ≠ zero · fonti e versioni nella vista Pubblicazioni.")
 
 
 def _publications(frame,point,day,now):
@@ -183,18 +177,23 @@ def _publications(frame,point,day,now):
             st.caption("Archivio vintage non valido escluso; osservazioni correnti conservate.")
         audit=[r for r in audit if point is None or r["point_direction"]==point]
         if audit:
-            st.dataframe(pd.DataFrame(audit),hide_index=True,width="stretch")
-            _export(pd.DataFrame(audit),"audit del punto","cockpit_audit")
+            display=pd.DataFrame(audit)
+            primary=[c for c in ("indicator","new_value","unit","publication_timestamp","retrieved_at","old_value","reason","quality_flag") if c in display]
+            st.dataframe(display,hide_index=True,width="stretch",
+                column_order=primary+[c for c in display if c not in primary],
+                column_config={"indicator":"Indicatore","new_value":st.column_config.NumberColumn("Valore",format="%.3f"),
+                    "unit":"Unità","publication_timestamp":"Pubblicato","retrieved_at":"Acquisito",
+                    "old_value":st.column_config.NumberColumn("Valore precedente",format="%.3f"),
+                    "reason":"Variazione","quality_flag":"Qualità","source_id":"ID fonte","point_direction":"Punto / direzione"})
         else:st.caption("Nessuna pubblicazione o acquisizione disponibile nel giorno selezionato.")
         jarvis=m.jarvis_audit(st.session_state,day,now)
         if jarvis:
             st.markdown("**Pubblicazioni aggregate Jarvis · fonte dichiarata**")
             st.dataframe(pd.DataFrame(jarvis),hide_index=True,width="stretch")
-            _export(pd.DataFrame(jarvis),"audit Jarvis","cockpit_jarvis_audit")
         versions=st.session_state.get("jarvis_public_snapshot_v1",{}).get("versions")
         if isinstance(versions,pd.DataFrame) and (versions.gas_day==day).any():
             from .linepack_page import panel as linepack_panel
-            linepack_panel(versions,day,now,"cockpit")
+            linepack_panel(versions,day,now,"cockpit",allow_export=False)
         native=st.session_state.get("jarvis_native_v1",{}).get("frame")
         if isinstance(native,pd.DataFrame):
             native=native.loc[native.gas_day==day.isoformat()]
@@ -227,54 +226,19 @@ def _sources(status,selected,position,day,now,notices):
             for c in status.components],hide_index=True,width="stretch",
             column_config={"Valore":st.column_config.NumberColumn(format="%.1f",width="small")})
         health=gas_health(selected,day,day,now)
-        render_rows(health,key="cockpit_health",kpis=False)
+        render_rows(health,key="cockpit_health",kpis=False,download=False)
         if position["evidence"]:st.dataframe(pd.DataFrame(position["evidence"]),hide_index=True,width="stretch")
-        st.caption("Gli import Jarvis sono dichiarati, non attestazioni indipendenti di autenticità. Nessuna fonte attuale abilita un saldo ufficiale Snam.")
+        st.caption("Le pubblicazioni Jarvis conservano la provenienza dichiarata. Nessuna fonte attuale attesta un saldo ufficiale Snam o la posizione individuale di un partecipante.")
         st.caption("Vintage portabili: timestamp di acquisizione dichiarati, non pubblicazioni originali. Non sovrascrivono la riconciliazione corrente.")
         for note in notices:st.caption(note)
 
 
-def _portfolio(day_layout=None):
-    now=utc_now()
-    saved=m.authorized_portfolio(st.session_state)
-    if saved is None:
-        _day(st.session_state.get("cockpit_day_system",closed_gas_day(now)),now,"portfolio",layout=day_layout)
-        st.metric("Posizione portafoglio","Non calcolabile")
-        st.caption("Nessun bilancio importato con autorizzazione d’uso registrata. I dati pubblici e gli esempi non alimentano questa vista.")
-        _workflow(m.workflow([],{}))
-        st.button("Apri importazioni e controlli",on_click=_tools,key="cockpit_import")
-        return
-    users=sorted({r.user for r in saved["rows"]})
-    user=st.selectbox("Portafoglio / shipper · ID fittizio",users,key="cockpit_shipper")
-    days=[r.day for r in saved["rows"] if r.user==user]
-    default=min(max(days),closed_gas_day(now))
-    day=_day(default,now,"portfolio",layout=day_layout)
-    result=m.portfolio_day(st.session_state,user,day,now)
-    kpi_grid([("Posizione portafoglio",result["value"],"MWh",result["status"],2,""),
-              ("Importo calcolato",result["cash"],"€","Solo giornata utilizzabile · non fattura",2,""),
-              ("Versioni importate",len(result["versions"]),"","Solo shipper e giorno selezionati",0,"")])
-    _workflow(m.workflow([],result))
-    if result["control"]:
-        st.caption(" · ".join(result["control"]["issues"]) or "Controlli del motore esistente superati; nessuna dichiarazione di settlement eseguito.")
-    if result["reconciliation"]:
-        st.markdown("**Riconciliazione DS / importo comunicato**")
-        st.dataframe([result["reconciliation"]],hide_index=True,width="stretch")
-    else:st.caption("Estratto indipendente autorizzato assente: riconciliazione non disponibile.")
-    if result["evidence"]:
-        st.markdown("**Versioni e provenienza**")
-        st.dataframe(pd.DataFrame(result["evidence"]),hide_index=True,width="stretch")
-        _export(pd.DataFrame(result["evidence"]),"audit del portafoglio","cockpit_portfolio_audit")
-    st.caption("Il registro importato non contiene nomination, renomination o misure fisiche per punto: questi passaggi restano non disponibili.")
-    st.button("Apri il giorno nel settlement",on_click=_tools,args=(user,day),key="cockpit_settlement")
-
-
 def panel():
-    for key in ("cockpit_day_system","cockpit_day_portfolio"):
-        if key in st.session_state:
-            st.session_state[key]=st.session_state[key]
-    selection,day=st.columns([2,1],vertical_alignment="bottom")
-    with selection:
-        context=picker("Contesto",("SYSTEM VIEW","PORTFOLIO / SHIPPER VIEW"),key="cockpit_context",
-                       labels={"SYSTEM VIEW":"Sistema gas","PORTFOLIO / SHIPPER VIEW":"Dati dell’utente (importati)"})
-    if context=="SYSTEM VIEW":_public(day)
-    else:_portfolio(day)
+    # Read-only system evidence, regardless of earlier portfolio/session state.
+    st.session_state["cockpit_context"]="SYSTEM VIEW"
+    if "cockpit_day_system" in st.session_state:
+        st.session_state["cockpit_day_system"]=st.session_state["cockpit_day_system"]
+    with st.container(key="balancing_header"):
+        title,day=st.columns([2,1],vertical_alignment="center")
+        with title:header("Bilanciamento","Esplora nomine, misure e pubblicazioni del sistema gas italiano.")
+    _public(day)

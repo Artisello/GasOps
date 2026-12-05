@@ -29,7 +29,7 @@ def test_home_requires_no_market_or_remote_request(monkeypatch):
     assert "workspace_example" not in {b.key for b in app.button}
     app.radio(key="overview_workspace").set_value("Scrivania BSO").run()
     assert not app.exception
-    assert "workspace_example" in {b.key for b in app.button}
+    assert "workspace_example" not in {b.key for b in app.button}
     assert not {"workspace_open_balancing","workspace_open_settlement","workspace_open_operations"} & {b.key for b in app.button}
     assert "settlement_desk_csv_v1" not in app.session_state
     assert not any(b.key=="analysis_launch" for b in app.button)
@@ -43,15 +43,15 @@ def test_intent_opens_the_requested_scope_once_and_preserves_evidence(monkeypatc
     assert workspace.INTENT in state
     workspace.apply_intent("balancing")
     assert workspace.INTENT not in state
-    assert state["balancing_view"]=="Controllo giornaliero"
-    assert state["daily_desk_data_mode"]=="Esempio guidato"
+    assert state["balancing_view"]=="Cockpit"
+    assert state["cockpit_context"]=="SYSTEM VIEW"
     state["balancing_view"]="Stato sistema"
     workspace.apply_intent("balancing")
     assert state["balancing_view"]=="Stato sistema"
     assert state["settlement_desk_csv_v1"] is evidence
 
 
-def test_home_example_reaches_settlement_without_replacing_imports(monkeypatch):
+def test_home_workspace_opens_readonly_balance_without_replacing_imports(monkeypatch):
     monkeypatch.setattr(session,"_configuration",lambda:None)
     rows=sample_rows()
     imported=merge_csv(None,archive_csv([*rows,replace(rows[1],version=3,withdrawn=rows[1].withdrawn+25)]).encode())
@@ -60,29 +60,14 @@ def test_home_example_reaches_settlement_without_replacing_imports(monkeypatch):
     app.session_state["settlement_desk_csv_v1"]=saved
     app.run()
     app.radio(key="overview_workspace").set_value("Scrivania BSO").run()
-    app.button(key="workspace_example").click().run()
-    assert not app.exception
-    assert app.radio(key="balancing_view").value=="Controllo giornaliero"
-    assert app.radio(key="daily_desk_data_mode").value=="Esempio guidato"
+    assert not any(b.key=="workspace_example" for b in app.button)
+    links={e.proto.page:e.proto.page_script_hash for e in app.get("page_link")}
+    app._page_hash=links["balancing"]
+    app.run()
+    assert not app.exception and app.session_state["balancing_view"]=="Cockpit"
     assert app.session_state["settlement_desk_csv_v1"]["sha"]==saved["sha"]
-    assert any("57.000,00" in h.proto.body for h in app.get("html"))
-    assert app.radio(key="daily_desk_filter").value=="Rettifiche"
-    assert len(app.dataframe[0].value)==1
-    assert not app.get("plotly_chart")
-    app.button(key="daily_desk_example_day").click().run()
-    assert app.radio(key="daily_desk_section").value=="Giornata"
-    assert app.selectbox(key="daily_desk_day").value=="2026-09-05"
-    assert len(app.dataframe[0].value)==2 and "Versione" in app.dataframe[0].value
-    app.radio(key="daily_desk_section").set_value("Grafici").run()
-    assert not app.exception and len(app.get("plotly_chart"))==2
-    app.radio(key="daily_desk_section").set_value("Giornate").run()
-    assert app.radio(key="daily_desk_filter").value=="Rettifiche"
-    app.radio(key="daily_desk_filter").set_value("Tutte").run()
-    assert not app.exception and len(app.dataframe[0].value)==30
-    app.radio(key="daily_desk_data_mode").set_value("Dati importati").run()
-    assert not app.exception
-    assert any("56.050,00" in h.proto.body for h in app.get("html"))
-    assert len(app.session_state["settlement_desk_csv_v1"]["rows"])==61
+    assert not app.get("file_uploader") and not app.get("form")
+    assert not app.number_input and not app.text_input
 
 
 def test_navigation_uses_the_operational_scope(monkeypatch):

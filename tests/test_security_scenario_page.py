@@ -139,10 +139,10 @@ def test_legacy_aggregate_requires_explicit_demo_and_keeps_its_calculation(offli
 def test_real_navigation_preserves_selected_entry_and_returns_from_map(offline,monkeypatch,mode):
     monkeypatch.setenv("GASOPS_APP_MODE",mode)
     app=AppTest.from_file(ROOT/"app.py",default_timeout=30)
-    app.session_state["balancing_view"]="Scenario di mercato"
+    app.session_state["risk_workspace"]="Stress Test Italia"
     app.run()
     links={e.proto.page:e.proto.page_script_hash for e in app.get("page_link")}
-    app._page_hash=links["balancing"];app.run()
+    app._page_hash=links["risk"];app.run()
     assert not app.exception
     point=security_entries(assets()[0])[-1].point_direction
     app.selectbox(key="sos_entry").set_value(point).run()
@@ -151,5 +151,5 @@ def test_real_navigation_preserves_selected_entry_and_returns_from_map(offline,m
     assert not app.exception and app.selectbox(key="operational_platform").value=="MAP"
     assert app.session_state[SELECTED]==identifier and app.session_state["net_direction"]=="entry"
     app.button(key="net_stress_full").click().run()
-    assert not app.exception and app.radio(key="scenario_model").value=="Stress Test Italia"
+    assert not app.exception and app.radio(key="risk_workspace").value=="Stress Test Italia"
     assert app.radio(key="sos_mode").value=="Dati pubblici" and app.session_state[SELECTED]==identifier
