@@ -77,7 +77,7 @@ def test_invalid_fallback_synthesis_not_accepted(monkeypatch):
     monkeypatch.setattr("gasops_app.llm.requests.post",lambda url,**kw:Response(503) if url==PRIMARY.endpoint else Response(200,"not-json"))
     reasoner=CompatibleReasoner(PRIMARY,reserve=lambda:True,fallback=SECOND,synthesis_cache=r.SynthesisCache())
     with pytest.raises(ModelUnavailable):reasoner.interpret("Consumo?",{Agent.MARKET:RESULT})
-    assert reasoner.synthesis_cache is None
+    assert not reasoner.synthesis_cache.items
 
 def test_no_failover_for_other_tasks(monkeypatch):
     calls=[]

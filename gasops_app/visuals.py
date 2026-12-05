@@ -304,4 +304,8 @@ def ai_readout(run: Run, *, section_ids=None, usage=True, compact=False):
             note+=" · Conteggio token completo non fornito dal provider"
         if "provider_elapsed_ms" in usage:
             note+=f" · Tempo provider: {usage['provider_elapsed_ms']/1000:.2f} s"
+        if usage.get("synthesis_cache_hits"):
+            note+=" · Risposta validata riutilizzata dalla cache di sessione"
+        if usage.get("token_preflight_blocked"):
+            note+=" · Richiesta evitata: token residui del provider insufficienti"
         info("Utilizzo AI",note)

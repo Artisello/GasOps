@@ -284,7 +284,7 @@ def assistant_reasoner() -> CompatibleReasoner | None:
             cache=SynthesisCache()
             st.session_state["assistant_validated_synthesis_v1"]=cache
     fallback,free_only,readiness=_fallback_decision(config)
-    model=CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache,fallback=fallback,free_only=free_only)
+    model=CompatibleReasoner(config,reserve=None if config.local else _reserve_remote_request,synthesis_cache=cache,fallback=fallback,free_only=free_only,economical=True)
     model.configuration_diagnostic=readiness
     return model
 
