@@ -513,11 +513,16 @@ def _overview_mix(context):
 
 
 def overview() -> None:
-    from .workspace import getting_started
     from .italian_network_page import panel as network_panel
     with st.container(key="network_home_title"):
         header("I.G.O.R. - Sistema Gas Italiano", "")
     network_panel(mode="overview")
+    with st.expander("Altre analisi",expanded=False):
+        _overview_workspace()
+
+
+def _overview_workspace():
+    from .workspace import getting_started
     view = st.radio("Altri strumenti", ["Nessuno", "Scrivania BSO", "Mercato in sintesi"],
                     horizontal=True, key="overview_workspace")
     if view == "Nessuno":

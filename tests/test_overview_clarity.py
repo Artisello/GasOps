@@ -77,10 +77,14 @@ def test_secondary_evidence_is_collapsed_but_complete_and_exportable(offline):
     assert not app.exception
     secondary=[e for e in app.expander if e.label.startswith(("Bilancio giornaliero ·","Qualità delle fonti ·"))
                or e.label=="Capacità e dati commerciali"]
-    assert len(secondary)==3 and all(not e.proto.expanded for e in secondary)
+    assert len(secondary)==2 and all(not e.proto.expanded for e in secondary)
+    assert not app.toggle(key="system_show_operational_details").value
+    assert not any(e.label.startswith("Segnalazioni operative ·") for e in app.expander)
+    app.toggle(key="system_show_operational_details").set_value(True).run()
+    assert not app.exception
     findings=next(e for e in app.expander if e.label.startswith("Segnalazioni operative ·"))
     assert not findings.proto.expanded
-    assert not app.toggle(key="system_show_operational_details").value
+    assert app.toggle(key="system_show_operational_details").value
     assert any(b.key and b.key.startswith("system_attention_") for b in app.button)
     assert any(b.proto.label=="Scarica evidenze qualità" for b in app.get("download_button"))
     assert sum(h.proto.body.count('class="gas-balance-cell"') for h in app.get("html"))==9
@@ -88,6 +92,37 @@ def test_secondary_evidence_is_collapsed_but_complete_and_exportable(offline):
     commercial=next(d.value for d in app.dataframe if "Periodo e validità" in d.value.columns)
     assert "Capacità tecnica firm" in set(commercial.Indicatore) and {"Valore","Unità"}<=set(commercial)
     assert app.get("download_button") and [t.label for t in app.tabs]==["Dati","Storico","Eventi","Fonti"]
+
+
+def test_gme_is_rendered_once_before_direct_point_selection_without_api_calls(offline,monkeypatch):
+    from gasops_app import gme_market_page
+    timeline=[]
+    original=view.st.selectbox
+    def select(*a,**kw):
+        if kw.get("key")=="net_overview_infrastructure":timeline.append("point")
+        return original(*a,**kw)
+    def prices(day,*,compact=False):
+        assert compact
+        timeline.append("GME")
+    monkeypatch.setattr(view.st,"selectbox",select)
+    monkeypatch.setattr(gme_market_page,"overview_kpis",prices)
+    monkeypatch.setattr(view.acquisition,"schedule",lambda *a,**kw:None)
+    app=AppTest.from_string(SCRIPT,default_timeout=30).run()
+    assert not app.exception and timeline==["GME","point"]
+    assert not any("Cerca infrastruttura" in str(e.proto) for e in app.get("popover"))
+
+
+def test_optional_workspaces_are_collapsed_and_do_not_load_market_by_default(offline,monkeypatch):
+    from gasops_app import dashboard
+    def forbidden(*a,**kw):raise AssertionError("Optional market loaded on overview")
+    monkeypatch.setattr(dashboard,"source_filters",forbidden)
+    app=AppTest.from_string("from gasops_app.dashboard import overview\noverview()",default_timeout=30)
+    app.session_state[ARCHIVE_KEY]=True
+    app.run()
+    assert not app.exception
+    tools=next(e for e in app.expander if e.label=="Altre analisi")
+    assert not tools.proto.expanded and app.radio(key="overview_workspace").value=="Nessuno"
+    assert not any(b.key=="analysis_launch" for b in app.button)
 
 
 def test_wider_targets_do_not_duplicate_markers_or_enable_hidden_objects():
