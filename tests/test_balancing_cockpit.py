@@ -74,6 +74,57 @@ def test_duplicates_directions_units_and_publication_phases_are_guarded(network)
     assert "provvisorio" in r["state"] and "non riconciliazione definitiva" in r["note"]
 
 
+@pytest.mark.parametrize("day",[DAY,date(2026,3,28),date(2026,10,24)])
+def test_d1_reuses_exact_gas_day_rates_and_preserves_zero(network,day):
+    current=frame(network,day)
+    previous=frame(network,day-timedelta(days=1))
+    previous.loc[previous.indicator=="Physical Flow","value"]=D(5)
+    row=target(network,pd.concat([previous,current]),day)
+    assert row["physical_d1"]==5 and row["delta_physical_d1"]==-5
+    evidence=json.loads(row["evidence"])["Physical Flow D−1"]
+    assert datetime.fromisoformat(evidence["period_from"])==gas_day_bounds(day-timedelta(days=1))[0]
+    assert evidence["source_id"]
+    previous.loc[previous.indicator=="Physical Flow","value"]=D(0)
+    unchanged=target(network,pd.concat([previous,current]),day)
+    assert unchanged["physical_d1"]==0 and unchanged["delta_physical_d1"]==0
+    row=target(network,pd.concat([current,current.assign(gas_day=day-timedelta(days=2))]),day)
+    assert row["physical_d1"] is None and row["delta_physical_d1"] is None
+
+
+@pytest.mark.parametrize("defect",["missing_day","direction","unit","period","conflict","duplicate"])
+def test_d1_withholds_missing_or_incompatible_previous_observations(network,defect):
+    current=frame(network)
+    previous=frame(network,DAY-timedelta(days=1))
+    mask=previous.indicator=="Physical Flow"
+    if defect=="missing_day":previous=previous.loc[~mask]
+    elif defect=="direction":previous.loc[mask,"direction"]="exit"
+    elif defect=="unit":previous.loc[mask,"unit"]="MWh/d"
+    elif defect=="period":previous.loc[mask,"period_to"]=gas_day_bounds(DAY)[0]+timedelta(hours=1)
+    elif defect=="conflict":previous.loc[mask,"quality_status"]="conflict"
+    else:
+        other=previous.loc[mask].copy();other["value"]=D(42)
+        previous=pd.concat([previous,other])
+    row=target(network,pd.concat([previous,current]))
+    assert row["physical_d1"] is None and row["delta_physical_d1"] is None
+
+
+def test_excluded_conflict_is_explained_without_turning_it_into_zero(network):
+    data=frame(network)
+    data.loc[data.indicator=="Allocation",["value","quality_status"]]=[None,"conflict"]
+    row=target(network,data)
+    assert row["Allocation"] is None and row["delta_physical_allocation"] is None
+    assert "Allocazione: Valori in conflitto" in row["note"]
+
+
+def test_previous_day_evidence_does_not_inflate_current_coverage(network):
+    current=frame(network)
+    previous=frame(network,DAY-timedelta(days=1))
+    selected=pd.concat([previous,current.loc[current.indicator=="Physical Flow"].assign(value=None,usable=False)])
+    row=target(network,selected)
+    assert row["physical_d1"]==0 and row["delta_physical_d1"] is None
+    assert row["available"]==0 and row["state"]=="Non disponibile"
+
+
 @pytest.mark.parametrize("day,hours",[(date(2026,3,28),23),(date(2026,10,24),25)])
 def test_dst_compares_identical_instants_without_rescaling_a_daily_rate(network,day,hours):
     data=frame(network,day)
