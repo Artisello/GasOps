@@ -39,7 +39,7 @@ def risk():
 
 def regulatory():
     from .document_page import document_page
-    document_page(ready_example=True)
+    document_page(visitor_first=True)
 
 
 def connections():

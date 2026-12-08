@@ -117,6 +117,10 @@ def test_every_feature_route_is_reachable_offline_and_preserves_imports(monkeypa
             assert app.chat_input(key="assistant_question").disabled
         if path=="risk":
             assert RISK_WORKSPACE_KEY in app.session_state
+        if path=="regulatory":
+            assert app.text_input(key="document_library_query")
+            assert not app.radio and not app.get("file_uploader")
+            assert not any(b.label=="Apri PDF pubblici" for b in app.button)
         if path=="security-of-supply":
             assert app.selectbox(key="operational_platform").value=="MAP"
 
